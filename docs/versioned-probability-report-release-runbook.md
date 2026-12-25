@@ -103,7 +103,7 @@ EvalRun：
 
 ```bash
 make report-explain-eval-real \
-  DATASET='data/golden/report-explain-hunan-2025-v0.2.2' \
+  DATASET='data/golden/report-explain-hunan-2025-v0.2.3' \
   OUTCOMES='/authorized/real-model-outcomes.jsonl' \
   OUTPUT='/authorized/report-explain-real-baseline.json' \
   DSN='postgresql://...'

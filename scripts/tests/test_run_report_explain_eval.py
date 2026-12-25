@@ -20,7 +20,7 @@ V2_DATASET = (
     ROOT
     / "data"
     / "golden"
-    / "report-explain-hunan-2025-v0.2.2-draft"
+    / "report-explain-hunan-2025-v0.2.3-draft"
 )
 
 
@@ -60,13 +60,13 @@ class ReportExplainEvalCliTests(unittest.TestCase):
             )
             self.assertEqual(
                 payload["dataset"]["version"],
-                "report-explain-hunan-2025-v0.2.2-draft",
+                "report-explain-hunan-2025-v0.2.3-draft",
             )
             self.assertEqual(
                 payload["dataset"]["owner_status"],
                 "PENDING_SIGNOFF",
             )
-            self.assertEqual(len(payload["case_results"]), 11)
+            self.assertEqual(len(payload["case_results"]), 12)
             self.assertEqual(payload["hard_gate_status"], "PASS")
             self.assertEqual(
                 payload["release_gate_status"],
@@ -75,7 +75,7 @@ class ReportExplainEvalCliTests(unittest.TestCase):
             self.assertFalse(payload["authoritative_quality"])
             self.assertEqual(
                 payload["metrics"]["answer_quality_case_count"],
-                10,
+                11,
             )
             self.assertEqual(
                 payload["metrics"]["answer_quality_pass_rate"],

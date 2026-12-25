@@ -121,12 +121,12 @@ def build_isolated_release_evidence(
         },
     )
 
-    explain_dir = root / "report-explain-hunan-2025-v0.2.2"
+    explain_dir = root / "report-explain-hunan-2025-v0.2.3"
     shutil.copytree(
         ROOT
         / "data"
         / "golden"
-        / "report-explain-hunan-2025-v0.2.2-draft",
+        / "report-explain-hunan-2025-v0.2.3-draft",
         explain_dir,
     )
     explain_manifest_path = explain_dir / "manifest.json"

@@ -42,7 +42,7 @@ history-probability-hunan-2025-v0.1.1-draft/
 当前报告解释有用性评测草稿：
 
 ```text
-report-explain-hunan-2025-v0.2.2-draft/
+report-explain-hunan-2025-v0.2.3-draft/
   cases.jsonl
   fixtures/
   manifest.json
@@ -51,17 +51,20 @@ report-explain-hunan-2025-v0.2.2-draft/
 ```
 
 该版本不改动已签核的 `report-explain-hunan-2025-v0.1.0/`，绑定
-`weighted-hit-v2` 与 answer Prompt v3，共 11 条（10 条质量样本、1 条澄清样本），
+`weighted-hit-v2` 与 answer Prompt v3，共 12 条（11 条可回答质量样本、1 条澄清样本），
 并按问题重点组织回答：可信度问题优先说明可用历史年份规则，保档受阻问题优先说明
 受阻原因，概率来源问题优先说明系统参考的历史范围。用户回答覆盖相关分档阈值、
 历史估计概率、估计可信度、为什么不是相邻档、重复前缀、长度、免责声明次数和旧报告
 缺依据提示，但不展开命中强度、时效权重、原始概率和全局边界；这些字段继续冻结在
-内部概率依据中用于审计。
+内部概率依据中用于审计。新增 `rex-212` 覆盖用户追问“用了什么权重和公式”时的边界：
+说明影响因素和审计依据，明确内部参数不在对话中展开，不称为商业机密，也不拒答整个
+问题。
 `owner_status=PENDING_SIGNOFF`，真实模型基线状态为 `NOT_RUN`；契约 fixture
 不得冒充真实模型质量。原 `report-explain-hunan-2025-v0.2.0-draft/` 与
-`report-explain-hunan-2025-v0.2.1-draft/` 保持不可变。
+`report-explain-hunan-2025-v0.2.1-draft/`、`report-explain-hunan-2025-v0.2.2-draft/`
+保持不可变。
 面向人工签核的中文逐条说明见
-[`report-explain-hunan-2025-v0.2.2-draft/review-questions-zh.md`](report-explain-hunan-2025-v0.2.2-draft/review-questions-zh.md)。
+[`report-explain-hunan-2025-v0.2.3-draft/review-questions-zh.md`](report-explain-hunan-2025-v0.2.3-draft/review-questions-zh.md)。
 
 当前已签字的自然语言画像语义集：
 

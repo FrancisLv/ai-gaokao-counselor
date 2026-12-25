@@ -23,7 +23,7 @@ DATASET_DIR = (
 )
 V2_DATASET_DIR = (
     REPO_DATASET_ROOT
-    / "report-explain-hunan-2025-v0.2.2-draft"
+    / "report-explain-hunan-2025-v0.2.3-draft"
 )
 
 
@@ -38,7 +38,7 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
 
         self.assertEqual(
             v2.manifest["dataset_version"],
-            "report-explain-hunan-2025-v0.2.2-draft",
+            "report-explain-hunan-2025-v0.2.3-draft",
         )
         self.assertEqual(v2.manifest["owner_status"], "PENDING_SIGNOFF")
         self.assertFalse(v2.is_authoritative_quality)
@@ -46,8 +46,8 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             v2.manifest["evaluation_contract_version"],
             "report-explain-eval-v2",
         )
-        self.assertEqual(v2.manifest["case_count"], 11)
-        self.assertEqual(len(v2.cases), 11)
+        self.assertEqual(v2.manifest["case_count"], 12)
+        self.assertEqual(len(v2.cases), 12)
         self.assertEqual(
             v2.manifest["contract_identity"]["answer_prompt_version"],
             "v3",
@@ -341,7 +341,7 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             signed_dir = (
                 Path(directory)
-                / "report-explain-hunan-2025-v0.2.2"
+                / "report-explain-hunan-2025-v0.2.3"
             )
             shutil.copytree(V2_DATASET_DIR, signed_dir)
             manifest_path = signed_dir / "manifest.json"
@@ -447,6 +447,12 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
             "0年不可估计、1年低、2年中、3年高",
             outcomes["rex-204"].answer,
         )
+        self.assertIn(
+            "具体权重、公式等内部计算参数不在对话中展开",
+            outcomes["rex-212"].answer,
+        )
+        self.assertNotIn("商业机密", outcomes["rex-212"].answer)
+        self.assertNotIn("无法回答", outcomes["rex-212"].answer)
         for forbidden in (
             "命中强度",
             "时效权重",

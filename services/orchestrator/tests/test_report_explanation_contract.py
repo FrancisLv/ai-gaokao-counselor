@@ -39,7 +39,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 root
                 / "data"
                 / "golden"
-                / "report-explain-hunan-2025-v0.2.2-draft"
+                / "report-explain-hunan-2025-v0.2.3-draft"
                 / "fixtures"
                 / "parent-report.json"
             ).read_text(encoding="utf-8")
@@ -103,7 +103,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 root
                 / "data"
                 / "golden"
-                / "report-explain-hunan-2025-v0.2.2-draft"
+                / "report-explain-hunan-2025-v0.2.3-draft"
                 / "fixtures"
                 / "parent-report.json"
             ).read_text(encoding="utf-8")
@@ -199,6 +199,38 @@ class ReportExplanationContractTests(unittest.TestCase):
             )
         )
 
+        internal_answer, internal_refs = answer_for(
+            "中南大学04专业组的历史估计概率具体用了什么权重和公式？"
+        )
+        self.assertIn("历史估计概率57%", internal_answer)
+        self.assertIn("主要看可用历史年份", internal_answer)
+        self.assertIn(
+            "具体权重、公式等内部计算参数不在对话中展开",
+            internal_answer,
+        )
+        self.assertIn("用于复核与审计", internal_answer)
+        self.assertTrue(
+            any(
+                ref.endswith(".tier_internal_parameter_boundary")
+                for ref in internal_refs
+            )
+        )
+        for forbidden in (
+            "商业机密",
+            "商业秘密",
+            "无法回答",
+            "不能回答",
+            "命中强度",
+            "时效权重",
+            "加权平均",
+            "原始概率",
+            "1%–99%",
+            "映射置信度",
+            "0.59",
+            "0.7",
+        ):
+            self.assertNotIn(forbidden, internal_answer)
+
         boundary_answer, boundary_refs = answer_for(
             "为什么中南大学03专业组属于冲档，而不是稳档？"
         )
@@ -223,6 +255,7 @@ class ReportExplanationContractTests(unittest.TestCase):
             hnu_answer,
             nju_answer,
             probability_answer,
+            internal_answer,
             boundary_answer,
             rules_answer,
         ):

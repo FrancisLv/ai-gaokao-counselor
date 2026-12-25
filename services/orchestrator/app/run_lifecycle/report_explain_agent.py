@@ -173,11 +173,16 @@ _TIER_PROBABILITY_QUESTION_PATTERN = re.compile(
     r"(?:概率|历史估计概率).*(?:怎么算|如何算|怎么得出|如何得出|怎么来|从哪来)|"
     r"(?:怎么算|如何算|怎么得出|如何得出).*(?:概率)"
 )
+_TIER_INTERNAL_PARAMETER_QUESTION_PATTERN = re.compile(
+    r"权重|公式|内部参数|参数细节|具体参数|计算过程|"
+    r"具体.{0,8}(?:怎么算|如何算|怎么计算|如何计算)"
+)
 _TIER_FOCUS_RULES = "TIER_RULES"
 _TIER_FOCUS_BOUNDARY = "TIER_BOUNDARY"
 _TIER_FOCUS_CONFIDENCE = "CONFIDENCE_REASON"
 _TIER_FOCUS_GATE = "GATE_REASON"
 _TIER_FOCUS_PROBABILITY = "PROBABILITY_SUMMARY"
+_TIER_FOCUS_INTERNAL_DETAIL = "INTERNAL_PARAMETER_BOUNDARY"
 _TIER_FOCUS_LEGACY = "LEGACY_NOTICE"
 _TIER_ALLOWED_ORGANIZATION_PHRASES = tuple(
     sorted(
@@ -1195,6 +1200,14 @@ class ReportExplanationAgent:
                     _DIRECT_TIER_REASON_PATTERN.search(question)
                     is not None
                     or _TIER_FULL_RULE_QUESTION_PATTERN.search(question)
+                    is not None
+                    or _TIER_CONFIDENCE_QUESTION_PATTERN.search(question)
+                    is not None
+                    or _TIER_PROBABILITY_QUESTION_PATTERN.search(question)
+                    is not None
+                    or _TIER_INTERNAL_PARAMETER_QUESTION_PATTERN.search(
+                        question
+                    )
                     is not None
                 )
             )
@@ -2461,6 +2474,8 @@ def _tier_answer_focus(
         return _TIER_FOCUS_RULES
     if _TIER_CONFIDENCE_QUESTION_PATTERN.search(question):
         return _TIER_FOCUS_CONFIDENCE
+    if _TIER_INTERNAL_PARAMETER_QUESTION_PATTERN.search(question):
+        return _TIER_FOCUS_INTERNAL_DETAIL
     if _TIER_PROBABILITY_QUESTION_PATTERN.search(question):
         return _TIER_FOCUS_PROBABILITY
     safe = _number_or_none(basis.get("safe_threshold"))
@@ -2670,6 +2685,26 @@ def _tier_confidence_short_text(
     return (
         f"估计可信度：{confidence}"
         f"（{_tier_year_availability_text(valid_years)}）"
+    )
+
+
+def _tier_internal_parameter_boundary_text(
+    *,
+    probability: float,
+    basis: Mapping[str, Any],
+) -> str:
+    window = _positive_int_or_none(basis.get("window_years"))
+    history_span = (
+        f"近{window}年" if window is not None else "近几年"
+    )
+    return (
+        f"历史估计概率{_whole_percent_text(probability)}"
+        f"是系统根据{history_span}历史录取情况估算的，"
+        "主要看可用历史年份、与你当前位次的差距以及"
+        "跨年对应关系是否稳定。"
+        "具体权重、公式等内部计算参数不在对话中展开；"
+        "当前报告已固化该版本的数据、可信度和分档判断依据，"
+        "用于复核与审计。"
     )
 
 
@@ -2922,6 +2957,34 @@ def _build_tier_explanation_skeleton(
                     data_quality_risks=data_quality_risks,
                     eligibility=eligibility,
                     skip_low_mapping_risk=True,
+                ),
+                evidence_ids=combined_evidence,
+            )
+            block_specs.extend(
+                (
+                    ("REASON", focus_fact_id),
+                    ("FACT", support_fact_id),
+                )
+            )
+        elif focus == _TIER_FOCUS_INTERNAL_DETAIL:
+            focus_fact_id = add_fact(
+                "tier_internal_parameter_boundary",
+                _tier_internal_parameter_boundary_text(
+                    probability=probability,
+                    basis=basis,
+                ),
+                evidence_ids=candidate_evidence,
+            )
+            support_fact_id = add_fact(
+                "tier_confidence_risk",
+                _tier_supporting_risk_text(
+                    tier=tier,
+                    probability=probability,
+                    basis=basis,
+                    gate=gate,
+                    confidence=confidence,
+                    data_quality_risks=data_quality_risks,
+                    eligibility=eligibility,
                 ),
                 evidence_ids=combined_evidence,
             )
