@@ -36,6 +36,8 @@ history-probability-hunan-2025-v0.1.1-draft/
 `owner_status=PENDING_SIGNOFF`，通过硬门禁也
 只输出 `BLOCKED_PENDING_SIGNOFF`，不得据此直接切换生产默认算法。完整契约见
 [历史概率评测契约](../../docs/specs/history-probability-evaluation.md)。
+面向人工签核的中文逐条说明见
+[`history-probability-hunan-2025-v0.1.1-draft/review-cases-zh.md`](history-probability-hunan-2025-v0.1.1-draft/review-cases-zh.md)。
 
 当前报告解释有用性评测草稿：
 
@@ -52,6 +54,8 @@ report-explain-hunan-2025-v0.2.0-draft/
 覆盖分档阈值、概率依据、估计可信度、为什么不是相邻档、重复前缀、长度、免责声明
 次数和旧报告缺依据提示。`owner_status=PENDING_SIGNOFF`，真实模型基线状态为
 `NOT_RUN`；契约 fixture 不得冒充真实模型质量。
+面向人工签核的中文逐条说明见
+[`report-explain-hunan-2025-v0.2.0-draft/review-questions-zh.md`](report-explain-hunan-2025-v0.2.0-draft/review-questions-zh.md)。
 
 当前已签字的自然语言画像语义集：
 
