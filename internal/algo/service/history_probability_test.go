@@ -696,6 +696,59 @@ func TestService_EstimateProb_V2CanBeDefaultedByVersionedConfig(t *testing.T) {
 	}
 }
 
+func TestService_EstimateProb_V2UsesExplicitParameterVersion(t *testing.T) {
+	key := biz.GroupKey{UniversityCode: "U1", MajorGroup: "(203)"}
+	admission := &historyProbabilityAdmissionRepo{
+		candidates: []biz.Candidate{{
+			UniversityCode: "U1",
+			MajorGroup:     "(203)",
+			SubjectReq:     []string{"首选物理，再选不限"},
+		}},
+		history: map[biz.GroupKey][]biz.AdmissionRecord{
+			key: {
+				{Year: 2024, GroupMinRank: 550, TotalCount: 1000, MappingMethod: "EXACT_CODE", MappingConfidence: 1},
+				{Year: 2023, GroupMinRank: 550, TotalCount: 1000, MappingMethod: "EXACT_CODE", MappingConfidence: 1},
+			},
+		},
+	}
+	svc := newHistoryProbabilityService(admission, &conf.Algo{
+		ProbabilityAlgorithmVersion: "weighted-hit-v1",
+		ProbabilityParameterVersion: "server-default-v2",
+	})
+	request := historyProbabilityRequest()
+	request.ProbabilityAlgorithmVersion = probabilityAlgorithmV2
+	request.ProbabilityParameterVersion = "weighted-hit-v2-release-r1"
+
+	reply, err := svc.EstimateProb(context.Background(), request)
+	if err != nil {
+		t.Fatalf("EstimateProb(v2 explicit parameter): %v", err)
+	}
+	candidates := historyCandidates(reply)
+	if len(candidates) != 1 {
+		t.Fatalf("候选数 = %d, want 1", len(candidates))
+	}
+	if got := candidates[0].GetProb().GetProbabilityParameterVersion(); got != "weighted-hit-v2-release-r1" {
+		t.Fatalf("parameter_version = %q, want release 显式身份", got)
+	}
+	if got := reply.GetBasis().GetProbabilityParameterVersion(); got != "weighted-hit-v2-release-r1" {
+		t.Fatalf("AuditBasis.parameter_version = %q, want release 显式身份", got)
+	}
+
+	legacyRequest := historyProbabilityRequest()
+	legacyRequest.ProbabilityAlgorithmVersion = "weighted-hit-v1"
+	legacyRequest.ProbabilityParameterVersion = "ignored-for-v1"
+	legacyReply, err := svc.EstimateProb(context.Background(), legacyRequest)
+	if err != nil {
+		t.Fatalf("EstimateProb(v1 with ignored parameter): %v", err)
+	}
+	legacyCandidates := historyCandidates(legacyReply)
+	if len(legacyCandidates) != 1 ||
+		legacyCandidates[0].GetProb().GetProbabilityAlgorithmVersion() != "" ||
+		legacyCandidates[0].GetProb().GetProbabilityParameterVersion() != "" {
+		t.Fatalf("v1 不应携带 v2 参数字段: %+v", legacyCandidates)
+	}
+}
+
 func newHistoryProbabilityBufconnClient(
 	t *testing.T,
 	svc *Service,

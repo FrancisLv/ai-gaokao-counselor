@@ -605,8 +605,9 @@ message 不得拼接供应商原始正文。
 | 项 | 值／行为 |
 | --- | --- |
 | 角色 | `report_explain` |
+| 契约版本 | 由父报告绑定 release 的 `runtime_config.report_explain_contract_version` 决定；旧 release 无配置时为 `report-explain-v1`，新 release 显式为 `report-explain-v2` |
 | 规划 Prompt/Schema | `m5b_report_explain_plan@v4` / `m5b_report_explain_plan_v1@v3`；提供四个白名单只读工具、候选解析结果、有限对话上下文和当前轮次 |
-| 回答 Prompt/Schema | `m5b_report_explain_answer@v3` / `m5b_report_explain_answer_v1@v1`；分档问题须按确定性答案骨架逐项引用事实，模型只能做有限中文组织 |
+| 回答 Prompt/Schema | `report-explain-v1`：`m5b_report_explain_answer@v2` / `m5b_report_explain_answer_v1@v1`；`report-explain-v2`：`m5b_report_explain_answer@v3` / `m5b_report_explain_answer_v1@v1`。新契约的分档问题须按确定性答案骨架逐项引用事实，模型只能做有限中文组织 |
 | 数据分类 | `PRINCIPAL_DATA`；只发送用户问题、有限近期消息、必要引用标识、最小报告事实与工具结果，不发送敏感资格或健康信息 |
 | logical call ID | 规划：`report-explain:{run_id}:plan:{round_no}`；回答：`report-explain:{run_id}:answer` |
 | 工具边界 | 仅允许 `get_report_overview`、`get_candidate_explanation_bundle`、`search_bound_policy` 与 `get_evidence_detail`；最多两轮工具决策、六次不重复调用 |
@@ -619,5 +620,6 @@ message 不得拼接供应商原始正文。
 | 无证据与降级 | 没有有效证据、范围不匹配时返回 `INSUFFICIENT_EVIDENCE`，不让模型补写政策结论；检索不可用或模型越界时返回带稳定原因的降级证据不足结果 |
 | 失败 | 角色/路由/模型/Prompt/Schema 未注册、预算不足或敏感输入时在调用 provider 前失败关闭；模型不可用、超时、Schema 失败、保证录取、SQL、资格/排序/概率改写、未知事实或非法工具计划均退出正常回答路径 |
 
-`seed_llm_release.py` 为 release 注册 `report_explain` 路由、上述 Prompt/Schema 和最小
-`PRINCIPAL_DATA` 允许范围；模型 key 仍只存在于 LLM Gateway。
+已发布 release 的 Prompt/Schema 不原地修改。`manage_versioned_release.py prepare`
+只在新的 `STAGING` release 中补齐所选契约版本所需记录；模型 key 仍只存在于
+LLM Gateway。

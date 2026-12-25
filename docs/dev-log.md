@@ -16389,3 +16389,61 @@ v6 ACTIVE policy。
   宣称正式质量通过。
 - 真实模型基线仍需在签核版本、授权 release、模型凭据、预算与人工逐条审阅
   齐备后独立执行；当前状态为 `NOT_RUN`，契约 fixture 不替代真实模型质量。
+
+## 502. 显式启用版本化概率/解释契约并保留回滚（#140）
+
+**日期与范围**：2026-12-25。完成父规格 #135 的 #140：新概率算法与报告解释契约
+可按 release 显式发布、切换和回滚；证据不完整时失败关闭，默认路径与历史报告均不
+改写。本次没有执行真实生产切换，仓库中的评测集/真实模型状态仍不会被自动签字。
+
+### 实现
+
+- `runtime_config` 成为 release manifest 的显式版本配置：
+  `probability_algorithm_version`、`probability_parameter_version` 与
+  `report_explain_contract_version`。没有任何配置的历史 release 解析为
+  `weighted-hit-v1` + `report-explain-v1`；存在但缺失、未知或不一致的配置失败关闭。
+- `EstimateProbRequest` 兼容新增 `probability_parameter_version=12`。Orchestrator
+  从 run 绑定 release 传入算法/参数版本，并校验 v2 响应及候选的版本与 release 一致；
+  旧 v1 路径忽略 v2 参数并继续返回空身份。
+- 报告解释契约显式分流：`report-explain-v1` 使用 answer Prompt `v2` 且不启用新分档
+  骨架，`report-explain-v2` 使用 answer Prompt `v3` 和确定性分档骨架。服务端按父
+  报告绑定 release 选择契约，不原地改已发布 release 的 Prompt/Schema。
+- 新增 `runtime_release_operation` 迁移与不可变触发器：记录 `PUBLISH / ACTIVATE /
+  ROLLBACK`、操作人、目标/前一 release、三类版本、证据引用和 bundle hash。
+  active release 优先取最新 `ACTIVATE/ROLLBACK` 目标；无记录时才兼容回退到最新
+  `PUBLISHED`。
+- 新增 `scripts/manage_versioned_release.py`（Makefile 提供 prepare/activate/
+  rollback/status）：`prepare` 创建内容哈希 STAGING release，复制基础 release 的
+  范围、组件、政策/模型配置、已发布规则和省级激活并重映射规则版本键；
+  `activate` 校验五类证据并持久化发布/切换；`rollback` 只追加回退记录，不改旧
+  release、历史 run、历史结果或历史解释。
+- 启用门禁要求五类证据同时存在且身份/哈希匹配：已签核算法 golden、分布 PASS
+  报告、持久化 `REAL_MODEL` 报告解释 EvalRun、`COMPLETED` 真实模型基线状态与
+  `APPROVED` 人工签核。`PENDING_SIGNOFF`、`CONTRACT_STUB`、`NOT_RUN`、fixture、
+  版本不匹配或未持久化 EvalRun 全部阻断。
+- 补齐 ADR-0119/0120/0121、release 切换 runbook、算法/运行契约、LLM Gateway
+  契约、评测规格与 gap-analysis。
+
+### 验证
+
+- 真实隔离测试库 `ai_gaokao_ticket120_test`：
+  - 报告概率依据、active release 切换/回滚、算法预览：33 项通过（1 项按既有条件
+    跳过）；
+  - 报告解释会话、gRPC 传输与历史 release 选择：82 项通过；
+  - `prepare → 未完成基线失败关闭 → activate → rollback` 与
+    `已发布规则/省级激活随 release 复制及版本键重映射`：2 项通过。
+- `make build check test`：sqlc 一致性、全仓 build、vet、wireinject 与全部 Go
+  测试通过；`go test ./internal/algo/... ./cmd/history-probability-eval` 通过。
+- `make history-probability-eval`：9/9、`hard_gate=PASS`、仍为
+  `BLOCKED_PENDING_SIGNOFF`，v1→v2 识别 2 条档位变化。
+- `make report-explain-v2-eval`：11 项契约通过、`hard_gate=PASS`、仍为
+  `BLOCKED_CONTRACT_ONLY` 且 `authoritative_quality=false`。
+- 离线 Python：orchestrator 606 项通过（300 项因无测试 DSN 跳过），scripts
+  777 项通过（39 项跳过）；`make py-check` 通过；`git diff --check` 通过。
+
+### 尚未执行
+
+- 当前正式算法/解释 golden 仍未签核，真实模型基线仍为 `NOT_RUN`，因此没有可用的
+  五类正式证据，也没有切换生产默认 release。
+- 真实模型基线必须由独立执行和人工逐条审阅产生；本次新增的临时目录测试夹具只验证
+  门禁与数据库事务，不构成真实质量证明。

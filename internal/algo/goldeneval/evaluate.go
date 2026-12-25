@@ -197,6 +197,22 @@ func evaluateCase(item GoldenCase, manifest DatasetManifest) CaseResult {
 	} else if diff == "" && included {
 		diff = compareObservedV2(item.ExpectedV2, defaultObserved)
 	}
+	if diff == "" && actual != nil && actual.Included {
+		switch {
+		case actual.ProbabilityAlgorithmVersion != manifest.PrimaryAlgorithmVersion:
+			diff = fmt.Sprintf(
+				"probability_algorithm_version=%q, want %q",
+				actual.ProbabilityAlgorithmVersion,
+				manifest.PrimaryAlgorithmVersion,
+			)
+		case actual.ProbabilityParameterVersion != manifest.ProbabilityParameterVersion:
+			diff = fmt.Sprintf(
+				"probability_parameter_version=%q, want %q",
+				actual.ProbabilityParameterVersion,
+				manifest.ProbabilityParameterVersion,
+			)
+		}
+	}
 
 	legacy, legacyErr := runCase(
 		item.Input,
@@ -295,6 +311,10 @@ func runCase(
 		},
 	}
 	svc := buildService(admission, rank, manifest, parameters)
+	parameterVersion := ""
+	if algorithmVersion == manifest.PrimaryAlgorithmVersion {
+		parameterVersion = manifest.ProbabilityParameterVersion
+	}
 	reply, err := svc.EstimateProb(context.Background(), &algov1.EstimateProbRequest{
 		ReleaseId:                   input.ReleaseID,
 		Province:                    input.Province,
@@ -304,6 +324,7 @@ func runCase(
 		Score:                       input.User.Score,
 		Subjects:                    append([]string(nil), input.Subjects...),
 		ProbabilityAlgorithmVersion: algorithmVersion,
+		ProbabilityParameterVersion: parameterVersion,
 	})
 	if err != nil {
 		return nil, err

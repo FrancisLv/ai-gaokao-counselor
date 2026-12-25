@@ -219,6 +219,63 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
             )))
         self.assertEqual(raised.exception.reason, "MODEL_SCHEMA_FAILED")
 
+    def test_legacy_release_uses_legacy_answer_contract(self):
+        import asyncio
+
+        channel = FakeChannel([
+            chat_response({
+                "action": "READY_TO_ANSWER",
+                "tool_calls": [],
+            }),
+            chat_response({
+                "status": "ANSWERED",
+                "blocks": [{
+                    "kind": "SUMMARY",
+                    "text": "旧报告解释 [[fact:report.total_groups]]。",
+                }],
+                "limitations": [],
+                "suggested_followups": [],
+            }),
+        ])
+        model = GrpcReportExplanationModel(channel)
+        plan = asyncio.run(model.plan(ReportPlanRequest(
+            principal_id="principal-1",
+            session_id="session-1",
+            run_id="run-legacy",
+            release_id="release-legacy",
+            parent_result_version="parent-1",
+            question="这份方案有哪些风险？",
+            round_no=1,
+            previous_tool_calls_json="[]",
+            tool_results_json="[]",
+            candidate_context_json='{"status":"NOT_REQUIRED"}',
+            conversation_context_json='{"recent_messages":[]}',
+            report_explain_contract_version="report-explain-v1",
+        )))
+        answer = asyncio.run(model.answer(ReportAnswerRequest(
+            principal_id="principal-1",
+            session_id="session-1",
+            run_id="run-legacy",
+            release_id="release-legacy",
+            parent_result_version="parent-1",
+            question="这份方案有哪些风险？",
+            facts_json='[{"fact_id":"report.total_groups","text":"1 个院校专业组"}]',
+            conversation_context_json='{"recent_messages":[]}',
+            report_explain_contract_version="report-explain-v1",
+        )))
+
+        self.assertEqual(plan.action, "READY_TO_ANSWER")
+        self.assertEqual(answer.status, "ANSWERED")
+        answer_request = channel.chat.requests[1][0]
+        self.assertEqual(
+            answer_request.prompt_template_version,
+            "v2",
+        )
+        self.assertNotIn(
+            "answer_skeleton_json",
+            answer_request.prompt_variables,
+        )
+
     def test_malformed_plan_and_answer_outputs_are_rejected(self):
         import asyncio
 

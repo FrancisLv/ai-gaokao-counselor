@@ -35,6 +35,15 @@ data/golden/report-explain-hunan-2025-v0.2.0-draft/
 10 条可回答质量样本与 1 条报告外候选澄清样本。`owner_status=PENDING_SIGNOFF`，
 不得原地改写，也不得在签核前宣称真实模型质量通过。
 
+Prompt/Schema 通过 release manifest 的 `report_explain_contract_version` 显式绑定：
+旧路径 `report-explain-v1` 使用 answer Prompt `v2`，新路径
+`report-explain-v2` 使用 answer Prompt `v3`；Plan Prompt `v4` / Schema `v3` 与
+Answer Schema `v1` 保持各自已发布身份。运行时只按父报告绑定 release 解析版本，
+不会把旧 release 原地升级到新 Prompt。真实模型基线只有在签核数据集、
+`REAL_MODEL` EvalRun 持久化、人工逐条审阅、基线状态 `COMPLETED` 和人工发布签核
+身份全部匹配时才可用于显式切换；详见
+[release 切换 runbook](../versioned-probability-report-release-runbook.md)。
+
 以下为 v0.1.0 已签核目录的产物；v0.2.0-draft 使用相同的 manifest/cases/fixtures
 结构，当前不包含签核记录与面试审阅文件：
 

@@ -90,6 +90,9 @@ Run
 - `state_version` 每次对外可见状态变化递增，用于乐观并发控制。
 - `lease_epoch` 每次 worker 取得执行权递增；旧 epoch 不得提交状态、事件或结果。
 - `release_id` 在 `SubmitRun` 时绑定当前有效 release；绑定后不可变。范围变化必须创建新 run。
+  active release 优先取 `runtime_release_operation` 最新的 `ACTIVATE/ROLLBACK` 目标；
+  没有任何操作记录时才兼容回退到原“最新 PUBLISHED”选择。所选目标必须仍为
+  `PUBLISHED` 且未撤销，否则失败关闭。
 - `result_version` 属于 run，发布后不可变。
 - LLM 预算作用域固定为 `principal_id + session_id`；创建新 run、修订或重试都不重置额度。
 
@@ -408,6 +411,7 @@ expires_at
 | `wishlist_draft_version` | 绑定正式结果的不可变拟填院校专业组草稿版本、用户组顺序、组内专业、算法风险摘要、幂等键与内容摘要；不属于正式推荐结果 |
 | `data_retention_policy` | 版本化 7/30/180 天保留策略与 DELETE/DEIDENTIFY 动作 |
 | `data_retention_sweep` / `data_retention_ledger` | 保留清理的非敏感审计、逐资源结果与行数 |
+| `runtime_release_operation` | 概率算法/报告解释契约的不可变发布、切换与回滚记录，绑定操作人、版本和证据引用 |
 
 事务要求：
 
@@ -417,6 +421,8 @@ expires_at
 - 结果发布必须同时校验 lease epoch、state_version、confirmed profile 和 release 有效性。
 - 正式发布必须从 `run_formal_gate_artifact` 复核资格摘要、release manifest 配置、
   Verifier 版本和 `applicable_as_of`；缺失、摘要不一致或 artifact hash 冲突均 fail closed。
+- release manifest 的 `runtime_config` 显式绑定概率算法版本、参数版本和报告解释
+  契约版本；缺少时按历史旧路径解析，存在但不完整、未知或与响应不一致时失败关闭。
 - `applicable_as_of` 固定取持久化 `run.created_at` 的日期，不取 worker 当前时钟；
   同一 run 在不同日期重建 artifact 时摘要必须稳定。
 - `V1_FORMAL` 必须在同一事务写入结果、证据包、验证报告、`run.state=SUCCEEDED`、
@@ -448,6 +454,7 @@ expires_at
 | `IDEMPOTENCY_CONFLICT` | 同幂等键对应不同请求 |
 | `RELEASE_REVOKED` | 绑定 release 已撤销 |
 | `RELEASE_UNAVAILABLE` | Submit 时没有可绑定的有效 release |
+| `RELEASE_RUNTIME_CONFIG_INVALID` | release manifest 的运行时版本配置不完整或不受支持 |
 | `RELEASE_MISMATCH` | 正式证据包与 run 绑定的 release 不一致 |
 | `FORMAL_GATE_ARTIFACT_MISSING` | 本 run 缺少权威资格/配置 artifact |
 | `FORMAL_GATE_ARTIFACT_MISMATCH` | 权威 artifact hash 不一致 |

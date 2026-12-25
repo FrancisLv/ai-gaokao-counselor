@@ -162,6 +162,19 @@ Orchestrator 不重算概率或分档，而是将同 release 的 `weighted-hit-v
 `weighted-hit-v1`。完整契约见
 [历史概率评测契约](./specs/history-probability-evaluation.md)。
 
+显式启用由一个独立的版本化 release 完成：release manifest 的 `runtime_config`
+同时固定 `probability_algorithm_version`、`probability_parameter_version` 和
+`report_explain_contract_version`。RunLifecycle 从 run 绑定的 release 读取这些值，
+在 `EstimateProbRequest` 中显式传递算法与参数版本，并拒绝响应身份与 release 不一致
+的结果。旧 release 缺少 `runtime_config` 时继续使用 `weighted-hit-v1` 与
+`report-explain-v1`。
+
+`manage_versioned_release.py activate` 只有在算法 golden、分布门禁、真实模型解释
+评测、真实模型基线和人工签核全部存在且身份匹配时才发布并切换；缺失、fixture、
+`PENDING_SIGNOFF`、`NOT_RUN` 或哈希不匹配都失败关闭。回滚通过追加 `ROLLBACK`
+记录指向旧 release，不修改历史 release、run、报告或解释。运营步骤与证据格式见
+[release 切换 runbook](./versioned-probability-report-release-runbook.md)。
+
 ### 输出结果
 
 每个学校会给你：

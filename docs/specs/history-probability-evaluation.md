@@ -107,3 +107,17 @@ go run ./cmd/history-probability-eval \
 
 输出文件独占创建；相同内容重放幂等，不同内容拒绝覆盖。常规测试不调用真实模型；
 数据集签核后仍需由 Francis 确认分布检查结果与生产切换决策。
+
+## 7. 与 release 切换的关系
+
+`weighted-hit-v2` 不会因部署代码或评测草稿通过而自动成为默认算法。服务端仍以
+`configs/algo.yaml` 的 `weighted-hit-v1` 为默认；只有在新 release manifest 的
+`runtime_config` 中显式写入 `weighted-hit-v2`、参数版本和
+`report-explain-v2`，并且算法 golden、分布门禁、真实模型解释评测、真实模型基线与
+人工签核全部通过后，`manage_versioned_release.py activate` 才发布并切换该 release。
+
+`EstimateProbRequest` 以兼容新增字段显式携带算法与参数版本；Orchestrator 从 run
+绑定的 release manifest 传入并校验响应身份。旧 release 无 `runtime_config` 时仍
+请求 `weighted-hit-v1`，不会读取当前默认配置补写旧报告。发布、切换和回滚的不可变
+操作账本与证据格式见
+[release 切换 runbook](../versioned-probability-report-release-runbook.md)。

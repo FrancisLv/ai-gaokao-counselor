@@ -8,6 +8,119 @@ from run_lifecycle_support import RunLifecyclePostgresTest
 
 
 class SubmitRunTests(RunLifecyclePostgresTest):
+    async def test_runtime_release_operation_controls_switch_and_rollback(self):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+
+        old_release = await self.seed_release(
+            release_id="rel-runtime-op-v1",
+        )
+        new_release = await self.seed_release(
+            release_id="rel-runtime-op-v2",
+        )
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                UPDATE release
+                SET published_at = NOW() - INTERVAL '2 days'
+                WHERE release_id = %s
+                """,
+                (old_release,),
+            )
+            await conn.execute(
+                """
+                UPDATE release
+                SET published_at = NOW() - INTERVAL '1 day'
+                WHERE release_id = %s
+                """,
+                (new_release,),
+            )
+            await conn.execute(
+                """
+                INSERT INTO runtime_release_operation (
+                    scope, operation_type, release_id,
+                    previous_release_id, operator_id,
+                    probability_algorithm_version,
+                    probability_parameter_version,
+                    report_explain_contract_version,
+                    evidence_refs, evidence_bundle_sha256
+                ) VALUES (
+                    'default', 'ACTIVATE', %s, %s, 'Francis',
+                    'weighted-hit-v2', 'weighted-hit-v2-defaults',
+                    'report-explain-v2', '[]'::jsonb, %s
+                )
+                """,
+                (new_release, old_release, "a" * 64),
+            )
+        finally:
+            await conn.close()
+
+        lifecycle = RunLifecycle(self.dsn)
+        self.addAsyncCleanup(lifecycle.close)
+        command = SubmitRunCommand(
+            principal_id="principal-runtime-switch",
+            session_id=None,
+            task_kind="GENERATE_PLAN",
+            input=StructuredProfileInput(
+                province="湖南",
+                application_year=2025,
+                category="物理类",
+                batch="本科批",
+                score=600,
+                subjects=("物理", "化学", "生物"),
+            ),
+            idempotency_key="runtime-switch-new",
+        )
+        switched = await lifecycle.SubmitRun(command)
+        switched_view = await lifecycle.GetRun(
+            principal_id="principal-runtime-switch",
+            run_id=switched.run_id,
+        )
+        self.assertEqual(switched_view.release_id, new_release)
+
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO runtime_release_operation (
+                    scope, operation_type, release_id,
+                    previous_release_id, operator_id,
+                    probability_algorithm_version,
+                    probability_parameter_version,
+                    report_explain_contract_version,
+                    evidence_refs, evidence_bundle_sha256
+                ) VALUES (
+                    'default', 'ROLLBACK', %s, %s, 'Francis',
+                    'weighted-hit-v1', '', 'report-explain-v1',
+                    '[]'::jsonb, %s
+                )
+                """,
+                (old_release, new_release, "b" * 64),
+            )
+        finally:
+            await conn.close()
+        rolled_back = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-runtime-switch",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=command.input,
+                idempotency_key="runtime-switch-old",
+            )
+        )
+        rolled_back_view = await lifecycle.GetRun(
+            principal_id="principal-runtime-switch",
+            run_id=rolled_back.run_id,
+        )
+        self.assertEqual(
+            rolled_back_view.release_id,
+            old_release,
+        )
+
     async def test_data_revision_change_marks_queued_run_stale(self):
         from app.run_lifecycle import (
             RunLifecycle,

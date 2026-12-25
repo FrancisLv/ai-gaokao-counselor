@@ -23,7 +23,7 @@ algo:
   target_ratio: { rush: 0.3, stable: 0.4, safe: 0.3 }
   per_category_limit: 0      # 0=全量（Q1）
   utility_weights: { tier: 0.25, major: 0.25, location: 0.25, strength: 0.25 }  # Q19：四维默认权重（缺失兜底 0.25，不强制 Σ=1）
-  probability_algorithm_version: weighted-hit-v1 # 新口径完成 golden set 签核后再显式切换为 weighted-hit-v2
+  probability_algorithm_version: weighted-hit-v1 # 保底默认；新口径须由已签核 release manifest 显式切换为 weighted-hit-v2
   probability_parameter_version: ""
   critical_margin: 0.002
   hit_strength_band_width: 0.02
