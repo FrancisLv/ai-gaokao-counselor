@@ -250,6 +250,7 @@ message EstimateProbRequest {
   int32           per_category_limit = 9; // 每档最多返回数量（默认 0=全量，后端不截断；Q1）
   string          release_id         = 10; // run 在 Submit 时绑定的不可变发布清单
   string          probability_algorithm_version = 11; // 显式选择算法版本；空值使用服务端配置默认
+  string          probability_parameter_version = 12; // 显式绑定 v2 参数身份；v1 忽略
 }
 message EstimateProbReply {
   // 分档候选池（院校专业组），每组含进档概率、冲稳保分类、组内专业明细。

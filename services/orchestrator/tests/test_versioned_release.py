@@ -1,0 +1,442 @@
+"""版本化发布证据门禁；所有测试证据只写入隔离临时目录。"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[3]
+RELEASE_ID = "rel_vp_" + "a" * 24
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.write_text(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def _runtime():
+    from app.run_lifecycle.release_runtime import (
+        CURRENT_RELEASE_RUNTIME_CONFIG,
+    )
+
+    return CURRENT_RELEASE_RUNTIME_CONFIG
+
+
+def build_isolated_release_evidence(
+    root: Path,
+    *,
+    release_id: str = RELEASE_ID,
+    golden_dir: Path | None = None,
+) -> dict[str, Path]:
+    from app.run_lifecycle.report_explain_contract import (
+        report_explain_contract_identity,
+    )
+    from eval.report_explain_eval import (
+        build_contract_stub_outcomes,
+        build_report_explain_eval_run,
+        evaluate_report_explain_cases,
+        load_report_explain_eval_dataset,
+    )
+
+    runtime = _runtime()
+    if golden_dir is None:
+        golden_dir = (
+            root / "history-probability-hunan-2025-v0.1.0"
+        )
+        shutil.copytree(
+            ROOT
+            / "data"
+            / "golden"
+            / "history-probability-hunan-2025-v0.1.0-draft",
+            golden_dir,
+        )
+    golden_manifest_path = golden_dir / "manifest.json"
+    golden_manifest = json.loads(
+        golden_manifest_path.read_text(encoding="utf-8")
+    )
+    if golden_manifest.get("owner_status") != "SIGNED_OFF":
+        golden_manifest["dataset_version"] = golden_dir.name
+        golden_manifest["owner_status"] = "SIGNED_OFF"
+        golden_manifest["signed_off_at"] = (
+            "2026-12-25T18:00:00+08:00"
+        )
+        _write_json(golden_manifest_path, golden_manifest)
+
+    distribution_path = root / "history-probability-gate.json"
+    _write_json(
+        distribution_path,
+        {
+            "schema_version": "history-probability-eval-run-v1",
+            "dataset_version": golden_manifest["dataset_version"],
+            "dataset_sha256": golden_manifest["dataset_sha256"],
+            "owner_status": "SIGNED_OFF",
+            "execution_mode": "OFFLINE_DETERMINISTIC",
+            "algorithm_version": (
+                runtime.probability_algorithm_version
+            ),
+            "parameter_version": (
+                runtime.probability_parameter_version
+            ),
+            "legacy_algorithm_version": "weighted-hit-v1",
+            "hard_gate_status": "PASS",
+            "release_gate_status": "PASS",
+            "authoritative_quality": True,
+            "git_sha": "b" * 40,
+            "worktree_dirty": False,
+            "metrics": {
+                "failed_case_count": 0,
+                "distribution_gate_finding_count": 0,
+            },
+            "checks": {
+                "monotonicity": True,
+                "probability_bounds": True,
+                "confidence_mapping": True,
+                "single_year_safe_gate": True,
+                "legacy_v1_compatibility": True,
+            },
+            "distribution": {
+                "gate_findings": [],
+                "monotonicity_passed": True,
+            },
+        },
+    )
+
+    explain_dir = root / "report-explain-hunan-2025-v0.2.0"
+    shutil.copytree(
+        ROOT
+        / "data"
+        / "golden"
+        / "report-explain-hunan-2025-v0.2.0-draft",
+        explain_dir,
+    )
+    explain_manifest_path = explain_dir / "manifest.json"
+    explain_manifest = json.loads(
+        explain_manifest_path.read_text(encoding="utf-8")
+    )
+    explain_manifest["dataset_version"] = explain_dir.name
+    explain_manifest["owner_status"] = "SIGNED_OFF"
+    explain_manifest["release_id"] = release_id
+    explain_manifest["signed_off_at"] = "2026-12-25T18:00:00+08:00"
+    _write_json(explain_manifest_path, explain_manifest)
+    dataset = load_report_explain_eval_dataset(explain_dir)
+    outcomes = build_contract_stub_outcomes(dataset)
+    answerable_ids = {
+        case["case_id"]
+        for case in dataset.cases
+        if case["expected"]["human_answerable"]
+    }
+    outcomes = {
+        case_id: (
+            replace(
+                outcome,
+                model_call_count=1,
+                provider_attempt_count=1,
+                human_reviewed=True,
+                human_answer_quality_pass=True,
+            )
+            if case_id in answerable_ids
+            else outcome
+        )
+        for case_id, outcome in outcomes.items()
+    }
+    report = evaluate_report_explain_cases(
+        dataset,
+        outcomes,
+        execution_mode="REAL_MODEL",
+    )
+    eval_payload = build_report_explain_eval_run(
+        dataset,
+        report,
+        run_identity={
+            "git_sha": "c" * 40,
+            "source_tree_sha256": "d" * 64,
+            "worktree_dirty": False,
+            "release_id": release_id,
+            "environment": "isolated-test",
+            "hardware_profile": "test",
+            "python_version": "3.11",
+            **report_explain_contract_identity(
+                runtime.report_explain_contract_version
+            ),
+        },
+        generated_at=datetime.now(timezone.utc).replace(
+            microsecond=0
+        ).isoformat(),
+    )
+    explain_eval_path = root / "report-explain-real-eval.json"
+    _write_json(explain_eval_path, eval_payload)
+
+    baseline_path = root / "real-model-baseline-status.json"
+    _write_json(
+        baseline_path,
+        {
+            "schema_version": (
+                "report-explain-real-baseline-status-v1"
+            ),
+            "status": "COMPLETED",
+            "execution_mode": "REAL_MODEL",
+            "release_id": release_id,
+            "eval_run_id": eval_payload["eval_run_id"],
+            "result_sha256": eval_payload["result_sha256"],
+            "dataset": {
+                "version": dataset.manifest["dataset_version"],
+                "sha256": dataset.manifest["dataset_sha256"],
+            },
+            "contract": report_explain_contract_identity(
+                runtime.report_explain_contract_version
+            ),
+        },
+    )
+
+    signoff_path = root / "release-signoff.json"
+    _write_json(
+        signoff_path,
+        {
+            "schema_version": (
+                "versioned-report-release-signoff-v1"
+            ),
+            "decision": "APPROVED",
+            "release_id": release_id,
+            "probability_algorithm_version": (
+                runtime.probability_algorithm_version
+            ),
+            "probability_parameter_version": (
+                runtime.probability_parameter_version
+            ),
+            "report_explain_contract_version": (
+                runtime.report_explain_contract_version
+            ),
+            "signed_by": "Francis",
+            "signed_at": "2026-12-25T18:30:00+08:00",
+            "evidence_sha256": {
+                "algorithm_golden": _sha256(
+                    golden_manifest_path
+                ),
+                "distribution_gate": _sha256(
+                    distribution_path
+                ),
+                "report_explain_eval": _sha256(
+                    explain_eval_path
+                ),
+                "real_model_baseline": _sha256(
+                    baseline_path
+                ),
+            },
+        },
+    )
+    return {
+        "algorithm_golden": golden_dir,
+        "distribution_gate": distribution_path,
+        "report_explain_eval": explain_eval_path,
+        "real_model_baseline": baseline_path,
+        "human_signoff": signoff_path,
+    }
+
+
+class VersionedReleaseEvidenceTests(unittest.TestCase):
+    def test_release_manifest_id_is_content_addressed(self):
+        from eval.versioned_release import (
+            build_release_manifest,
+            validate_algorithm_golden,
+            versioned_release_id,
+        )
+
+        runtime = _runtime()
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = build_isolated_release_evidence(
+                Path(directory)
+            )
+            golden = validate_algorithm_golden(
+                evidence["algorithm_golden"],
+                runtime,
+            )
+            manifest = build_release_manifest(
+                base_release_id="rel_base",
+                base_manifest_sha256="e" * 64,
+                runtime=runtime,
+                golden=golden,
+            )
+            first = versioned_release_id(manifest)
+            second = versioned_release_id(
+                dict(reversed(list(manifest.items())))
+            )
+
+        self.assertRegex(first, r"^rel_vp_[0-9a-f]{24}$")
+        self.assertEqual(first, second)
+
+    def test_matching_signed_real_evidence_passes_activation_gate(self):
+        from eval.versioned_release import (
+            validate_activation_evidence,
+        )
+
+        runtime = _runtime()
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = build_isolated_release_evidence(
+                Path(directory)
+            )
+            activation = validate_activation_evidence(
+                release_id=RELEASE_ID,
+                runtime=runtime,
+                **evidence,
+            )
+
+        self.assertEqual(activation.release_id, RELEASE_ID)
+        self.assertEqual(len(activation.refs), 5)
+        self.assertRegex(
+            activation.evidence_bundle_sha256,
+            r"^[0-9a-f]{64}$",
+        )
+
+    def test_activation_fails_closed_for_unsigned_fixture_or_mismatch(self):
+        from eval.versioned_release import (
+            VersionedReleaseEvidenceError,
+            validate_activation_evidence,
+        )
+
+        runtime = _runtime()
+
+        def mutate_json(path: Path, **updates) -> None:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload.update(updates)
+            _write_json(path, payload)
+
+        cases = (
+            (
+                "pending_algorithm_signoff",
+                lambda evidence: mutate_json(
+                    evidence["algorithm_golden"] / "manifest.json",
+                    owner_status="PENDING_SIGNOFF",
+                ),
+                RELEASE_ID,
+            ),
+            (
+                "failed_distribution_gate",
+                lambda evidence: mutate_json(
+                    evidence["distribution_gate"],
+                    release_gate_status="FAIL",
+                ),
+                RELEASE_ID,
+            ),
+            (
+                "contract_stub_explanation_eval",
+                lambda evidence: mutate_json(
+                    evidence["report_explain_eval"],
+                    authoritative_quality=False,
+                ),
+                RELEASE_ID,
+            ),
+            (
+                "not_run_real_baseline",
+                lambda evidence: mutate_json(
+                    evidence["real_model_baseline"],
+                    status="NOT_RUN",
+                ),
+                RELEASE_ID,
+            ),
+            (
+                "wrong_signoff_decision",
+                lambda evidence: mutate_json(
+                    evidence["human_signoff"],
+                    decision="REJECTED",
+                ),
+                RELEASE_ID,
+            ),
+            (
+                "release_identity_mismatch",
+                lambda evidence: None,
+                "rel_vp_" + "f" * 24,
+            ),
+        )
+        for name, mutate, release_id in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as directory:
+                    evidence = build_isolated_release_evidence(
+                        Path(directory)
+                    )
+                    mutate(evidence)
+                    with self.assertRaises(
+                        VersionedReleaseEvidenceError
+                    ):
+                        validate_activation_evidence(
+                            release_id=release_id,
+                            runtime=runtime,
+                            **evidence,
+                        )
+
+    def test_release_manifest_must_match_activation_identity(self):
+        from eval.versioned_release import (
+            VersionedReleaseEvidenceError,
+            build_release_manifest,
+            canonical_manifest_sha256,
+            validate_activation_evidence,
+            validate_release_manifest,
+            versioned_release_id,
+        )
+
+        runtime = _runtime()
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = build_isolated_release_evidence(
+                Path(directory)
+            )
+            activation = validate_activation_evidence(
+                release_id=RELEASE_ID,
+                runtime=runtime,
+                **evidence,
+            )
+            golden = next(
+                ref
+                for ref in activation.refs
+                if ref.kind == "ALGORITHM_GOLDEN"
+            )
+            manifest = build_release_manifest(
+                base_release_id="rel_base",
+                base_manifest_sha256="e" * 64,
+                runtime=runtime,
+                golden=golden,
+            )
+            release_id = versioned_release_id(manifest)
+            activation = replace(
+                activation,
+                release_id=release_id,
+            )
+            validate_release_manifest(
+                manifest,
+                release_id=release_id,
+                manifest_sha256=canonical_manifest_sha256(
+                    manifest
+                ),
+                activation=activation,
+            )
+            with self.assertRaises(
+                VersionedReleaseEvidenceError
+            ):
+                validate_release_manifest(
+                    manifest,
+                    release_id="rel_vp_" + "0" * 24,
+                    manifest_sha256=canonical_manifest_sha256(
+                        manifest
+                    ),
+                    activation=activation,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

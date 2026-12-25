@@ -16,6 +16,7 @@ type UserQuery struct {
 	Score                       float64  // 高考分数
 	Subjects                    []string // 选科组合，如 ["物理", "化学", "生物"]
 	ProbabilityAlgorithmVersion string   // 显式概率算法版本；空值使用服务端配置默认
+	ProbabilityParameterVersion string   // v2 显式参数身份；v1 忽略
 	// 以下由 rank 模块计算后回填
 	Rank       int     // 位次
 	Percentile float64 // 百分位

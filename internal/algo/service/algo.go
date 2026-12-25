@@ -75,6 +75,7 @@ func (s *Service) EstimateProb(ctx context.Context, req *algov1.EstimateProbRequ
 		Score:                       float64(req.GetScore()),
 		Subjects:                    req.GetSubjects(),
 		ProbabilityAlgorithmVersion: req.GetProbabilityAlgorithmVersion(),
+		ProbabilityParameterVersion: req.GetProbabilityParameterVersion(),
 	}, fromPbUserProfile(req.GetProfile()))
 	if err != nil {
 		return nil, toKratosErr(err)

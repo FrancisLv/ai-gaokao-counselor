@@ -29,7 +29,8 @@ SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
 .PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery charter-urls charter-manifest charter-import charter-extract charter-extract-worker major-category-discovery major-category-discovery-worker \
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
-.PHONY: report-explain-eval report-explain-v2-eval report-explain-eval-real history-probability-eval
+.PHONY: report-explain-eval report-explain-v2-eval report-explain-eval-real history-probability-eval \
+        versioned-release-prepare versioned-release-activate versioned-release-rollback versioned-release-status
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -189,6 +190,7 @@ report-explain-v2-eval: api-py ## 报告解释 v0.2 草稿的有用性与卫生�
 report-explain-eval-real: api-py ## 评测已授权真实模型 outcomes；需 OUTCOMES
 	@test -n "$(OUTCOMES)" || (echo '需设置 OUTCOMES'; exit 1)
 	$(PY) scripts/run_report_explain_eval.py \
+		$(if $(DATASET),--dataset "$(DATASET)",) \
 		--outcomes "$(OUTCOMES)" \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-real-baseline.json)" \
 		$(if $(DSN),--dsn "$(DSN)",)
@@ -197,6 +199,53 @@ history-probability-eval: ## 运行历史估计概率 golden set、单调性/边
 	go run ./cmd/history-probability-eval \
 		--dataset data/golden/history-probability-hunan-2025-v0.1.0-draft \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/history-probability-v01-report.json)"
+
+versioned-release-prepare: api-py ## 创建版本化概率/解释 STAGING release；需 DSN/BASE_RELEASE_ID/ACTOR/ALGORITHM_GOLDEN
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(BASE_RELEASE_ID)" || (echo '需设置 BASE_RELEASE_ID'; exit 1)
+	@test -n "$(ACTOR)" || (echo '需设置 ACTOR'; exit 1)
+	@test -n "$(ALGORITHM_GOLDEN)" || (echo '需设置 ALGORITHM_GOLDEN'; exit 1)
+	$(PY) scripts/manage_versioned_release.py prepare \
+		--dsn "$(DSN)" \
+		--base-release-id "$(BASE_RELEASE_ID)" \
+		--actor "$(ACTOR)" \
+		--algorithm-golden "$(ALGORITHM_GOLDEN)" \
+		$(if $(PARAMETER_VERSION),--parameter-version "$(PARAMETER_VERSION)",) \
+		$(if $(REPORT_EXPLAIN_CONTRACT),--report-explain-contract "$(REPORT_EXPLAIN_CONTRACT)",)
+
+versioned-release-activate: api-py ## 校验五类证据后发布并切换 release；需 DSN/RELEASE_ID/ACTOR 及全部证据路径
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(RELEASE_ID)" || (echo '需设置 RELEASE_ID'; exit 1)
+	@test -n "$(ACTOR)" || (echo '需设置 ACTOR'; exit 1)
+	@test -n "$(ALGORITHM_GOLDEN)" || (echo '需设置 ALGORITHM_GOLDEN'; exit 1)
+	@test -n "$(DISTRIBUTION_GATE)" || (echo '需设置 DISTRIBUTION_GATE'; exit 1)
+	@test -n "$(REPORT_EXPLAIN_EVAL)" || (echo '需设置 REPORT_EXPLAIN_EVAL'; exit 1)
+	@test -n "$(REAL_MODEL_BASELINE)" || (echo '需设置 REAL_MODEL_BASELINE'; exit 1)
+	@test -n "$(HUMAN_SIGNOFF)" || (echo '需设置 HUMAN_SIGNOFF'; exit 1)
+	$(PY) scripts/manage_versioned_release.py activate \
+		--dsn "$(DSN)" \
+		--release-id "$(RELEASE_ID)" \
+		--actor "$(ACTOR)" \
+		--algorithm-golden "$(ALGORITHM_GOLDEN)" \
+		--distribution-gate "$(DISTRIBUTION_GATE)" \
+		--report-explain-eval "$(REPORT_EXPLAIN_EVAL)" \
+		--real-model-baseline "$(REAL_MODEL_BASELINE)" \
+		--human-signoff "$(HUMAN_SIGNOFF)"
+
+versioned-release-rollback: api-py ## 追加回退记录到指定/上一个 release；需 DSN/ACTOR/REASON
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(ACTOR)" || (echo '需设置 ACTOR'; exit 1)
+	@test -n "$(REASON)" || (echo '需设置 REASON'; exit 1)
+	$(PY) scripts/manage_versioned_release.py rollback \
+		--dsn "$(DSN)" \
+		--actor "$(ACTOR)" \
+		--reason "$(REASON)" \
+		$(if $(TO_RELEASE_ID),--to-release-id "$(TO_RELEASE_ID)",) \
+		$(if $(EVIDENCE),--evidence "$(EVIDENCE)",)
+
+versioned-release-status: api-py ## 读取当前 active release；需 DSN
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	$(PY) scripts/manage_versioned_release.py status --dsn "$(DSN)"
 
 rule-set-mapping-eval: api-py ## 规则集省份映射 golden set 的离线评测
 	$(PY) scripts/run_charter_rule_set_mapping_eval.py --output /tmp/charter-rule-set-mapping-eval.json

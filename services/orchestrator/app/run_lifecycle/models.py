@@ -179,6 +179,7 @@ class ExplainResultPayload(TypedDict, total=False):
     result_version: str
     result_kind: str
     parent_result_version: str
+    report_explain_contract_version: str
     answer: str
     status: str
     blocks: list[dict[str, Any]]

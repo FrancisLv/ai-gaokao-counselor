@@ -22,12 +22,9 @@ from app.run_lifecycle.models import ReportExplanationCitationView
 from app.run_lifecycle.report_explain_contract import (
     ALLOWED_TOOL_FOCUSES,
     ALLOWED_TOOL_NAMES,
-    ANSWER_PROMPT_KEY,
-    ANSWER_PROMPT_VERSION,
-    ANSWER_SCHEMA_KEY,
-    ANSWER_SCHEMA_VERSION,
     AVAILABLE_TOOLS_JSON,
     CANDIDATE_TOOL_NAME,
+    CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
     EVIDENCE_DETAIL_TOOL_NAME,
     MAX_TOOL_CALLS,
     MAX_TOOL_CALLS_PER_ROUND,
@@ -35,14 +32,11 @@ from app.run_lifecycle.report_explain_contract import (
     MAX_EVIDENCE_DETAIL,
     MAX_POLICY_EVIDENCE,
     OVERVIEW_TOOL_NAME,
-    PLAN_PROMPT_KEY,
-    PLAN_PROMPT_VERSION,
-    PLAN_SCHEMA_KEY,
-    PLAN_SCHEMA_VERSION,
     POLICY_SEARCH_TOOL_NAME,
     REPORT_EXPLAIN_ROLE,
     answer_schema,
     plan_schema,
+    report_explain_prompt_contract,
 )
 from app.run_lifecycle.report_explanation import (
     build_deterministic_report_explanation,
@@ -289,6 +283,9 @@ class ReportPlanRequest:
     tool_results_json: str
     candidate_context_json: str
     conversation_context_json: str
+    report_explain_contract_version: str = (
+        CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,6 +299,9 @@ class ReportAnswerRequest:
     facts_json: str
     conversation_context_json: str
     answer_skeleton_json: str = "[]"
+    report_explain_contract_version: str = (
+        CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
+    )
 
 
 class ReportExplanationModel(Protocol):
@@ -909,6 +909,9 @@ class GrpcReportExplanationModel:
         self._timeout_ms = timeout_ms
 
     async def plan(self, request: ReportPlanRequest) -> ReportToolPlan:
+        contract = report_explain_prompt_contract(
+            request.report_explain_contract_version
+        )
         response = await self._chat(
             llmgw_pb2.ChatRequest(
                 trace=common_pb2.Trace(
@@ -938,10 +941,10 @@ class GrpcReportExplanationModel:
                     f"report-explain:{request.run_id}:plan:"
                     f"{request.round_no}"
                 ),
-                prompt_template_key=PLAN_PROMPT_KEY,
-                prompt_template_version=PLAN_PROMPT_VERSION,
-                response_schema_key=PLAN_SCHEMA_KEY,
-                response_schema_version=PLAN_SCHEMA_VERSION,
+                prompt_template_key=contract.plan_prompt_key,
+                prompt_template_version=contract.plan_prompt_version,
+                response_schema_key=contract.plan_schema_key,
+                response_schema_version=contract.plan_schema_version,
                 data_classification="PRINCIPAL_DATA",
                 data_class=llmgw_pb2.PRINCIPAL_DATA,
                 prompt_variables={
@@ -970,6 +973,20 @@ class GrpcReportExplanationModel:
         self,
         request: ReportAnswerRequest,
     ) -> ReportAnswerDraft:
+        contract = report_explain_prompt_contract(
+            request.report_explain_contract_version
+        )
+        prompt_variables = {
+            "parent_result_version": request.parent_result_version,
+            "facts_json": request.facts_json,
+            "conversation_context_json": (
+                request.conversation_context_json
+            ),
+        }
+        if contract.supports_tier_basis_skeleton:
+            prompt_variables["answer_skeleton_json"] = (
+                request.answer_skeleton_json
+            )
         response = await self._chat(
             llmgw_pb2.ChatRequest(
                 trace=common_pb2.Trace(
@@ -998,24 +1015,13 @@ class GrpcReportExplanationModel:
                 logical_call_id=(
                     f"report-explain:{request.run_id}:answer"
                 ),
-                prompt_template_key=ANSWER_PROMPT_KEY,
-                prompt_template_version=ANSWER_PROMPT_VERSION,
-                response_schema_key=ANSWER_SCHEMA_KEY,
-                response_schema_version=ANSWER_SCHEMA_VERSION,
+                prompt_template_key=contract.answer_prompt_key,
+                prompt_template_version=contract.answer_prompt_version,
+                response_schema_key=contract.answer_schema_key,
+                response_schema_version=contract.answer_schema_version,
                 data_classification="PRINCIPAL_DATA",
                 data_class=llmgw_pb2.PRINCIPAL_DATA,
-                prompt_variables={
-                    "parent_result_version": (
-                        request.parent_result_version
-                    ),
-                    "facts_json": request.facts_json,
-                    "conversation_context_json": (
-                        request.conversation_context_json
-                    ),
-                    "answer_skeleton_json": (
-                        request.answer_skeleton_json
-                    ),
-                },
+                prompt_variables=prompt_variables,
             ),
             metadata=(("x-principal-id", request.principal_id),),
         )
@@ -1109,7 +1115,13 @@ class ReportExplanationAgent:
         eligibility_artifact: Mapping[str, Any] | None = None,
         applicable_as_of: date | None = None,
         conversation_context: Mapping[str, Any] | None = None,
+        report_explain_contract_version: str = (
+            CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
+        ),
     ) -> ReportExplanationOutcome:
+        contract = report_explain_prompt_contract(
+            report_explain_contract_version
+        )
         fallback = lambda reason: build_deterministic_report_explanation(
             result_version=result_version,
             parent_result_version=parent_result_version,
@@ -1154,6 +1166,7 @@ class ReportExplanationAgent:
             )
             if (
                 not policy_question_required
+                and contract.supports_tier_basis_skeleton
                 and _DIRECT_TIER_REASON_PATTERN.search(question)
                 is not None
             )
@@ -1222,6 +1235,7 @@ class ReportExplanationAgent:
             "parent_result_version": str(parent_result_version),
             "question": question,
             "conversation_context_json": conversation_context_json,
+            "report_explain_contract_version": contract.contract_version,
         }
 
         async def plan_node(state: _GraphState) -> _GraphState:

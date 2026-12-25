@@ -23,6 +23,18 @@ from test_run_lifecycle_algorithm_preview import FakeAlgoClient
 TIER_QUESTION = "为什么北京工业大学 （203）专业组属于稳档？"
 
 
+def versioned_runtime_manifest() -> dict:
+    return {
+        "runtime_config": {
+            "probability_algorithm_version": "weighted-hit-v2",
+            "probability_parameter_version": (
+                "weighted-hit-v2-defaults"
+            ),
+            "report_explain_contract_version": "report-explain-v2",
+        }
+    }
+
+
 class TierRewriteModel:
     def __init__(self, answer):
         self._answer = answer
@@ -50,6 +62,25 @@ class TierRewriteModel:
         if isinstance(item, Exception):
             raise item
         return item
+
+
+class LegacyTwoRoundModel(TierRewriteModel):
+    async def plan(self, request):
+        self.plan_requests.append(request)
+        if len(self.plan_requests) > 1:
+            return ReportToolPlan(action="READY_TO_ANSWER")
+        context = json.loads(request.candidate_context_json)
+        return ReportToolPlan(
+            action="CALL_TOOL",
+            tool_calls=(
+                ReportToolCall(
+                    name="get_candidate_explanation_bundle",
+                    arguments={
+                        "candidate_ref": context["candidate_ref"],
+                    },
+                ),
+            ),
+        )
 
 
 def _missing_required_basis_answer(request):
@@ -292,6 +323,12 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
             subjects=("物理", "化学", "生物"),
         )
 
+    async def _seed_versioned_release(self) -> str:
+        return await self.seed_release(
+            release_id=f"rel-vp-{uuid4().hex}",
+            manifest=versioned_runtime_manifest(),
+        )
+
     async def test_formal_report_exposes_frozen_probability_basis_through_get_run(
         self,
     ):
@@ -303,12 +340,13 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         )
         from app.run_lifecycle.worker import RunLifecycleWorker
 
-        await self.seed_release()
+        await self._seed_versioned_release()
+        algo = BasisAwareAlgoClient()
         lifecycle = RunLifecycle(
             self.dsn,
             auto_profile=True,
             worker_owner="report-basis-worker",
-            algo_client=BasisAwareAlgoClient(),
+            algo_client=algo,
         )
         self.addAsyncCleanup(lifecycle.close)
         worker = RunLifecycleWorker(lifecycle, poll_interval=0.01)
@@ -351,6 +389,19 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
 
         self.assertEqual(completed.state, "SUCCEEDED")
         self.assertIsNotNone(completed.formal_result)
+        estimate_request = next(
+            request
+            for name, request in algo.calls
+            if name == "EstimateProb"
+        )
+        self.assertEqual(
+            estimate_request.probability_algorithm_version,
+            "weighted-hit-v2",
+        )
+        self.assertEqual(
+            estimate_request.probability_parameter_version,
+            "weighted-hit-v2-defaults",
+        )
         candidate = next(
             section
             for section in completed.formal_result.report["sections"]
@@ -473,7 +524,7 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
     async def test_why_tier_question_returns_useful_deterministic_skeleton(
         self,
     ):
-        await self.seed_release()
+        await self._seed_versioned_release()
         parent = await self._generate_formal_parent(
             principal_id="principal-tier-skeleton",
         )
@@ -535,13 +586,18 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertLessEqual(len(explanation.answer), 250)
         self.assertLessEqual(len(explanation.blocks), 4)
         self.assertEqual(len(model.answer_requests), 1)
+        self.assertEqual(
+            model.answer_requests[0].report_explain_contract_version,
+            "report-explain-v2",
+        )
 
     async def test_old_report_keeps_original_tier_and_reports_missing_basis(
         self,
     ):
-        await self.seed_release()
+        release_id = await self._seed_versioned_release()
         parent = await self._publish_legacy_two_group_formal(
             principal_id="principal-old-report",
+            release_id=release_id,
         )
         view, lifecycle = await self._explain_tier_question(
             "principal-old-report",
@@ -575,10 +631,43 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(old_203["strategy_tier"], "稳")
         self.assertNotIn("probability_basis", old_203)
 
+    async def test_legacy_release_uses_legacy_explanation_contract(self):
+        parent = await self._publish_legacy_two_group_formal(
+            principal_id="principal-legacy-contract",
+        )
+        model = LegacyTwoRoundModel(
+            lambda request: ReportExplainUnavailable(
+                "legacy-contract-observed"
+            )
+        )
+        await self._explain_tier_question(
+            "principal-legacy-contract",
+            parent=parent,
+            model=model,
+        )
+
+        self.assertEqual(len(model.plan_requests), 2)
+        self.assertEqual(
+            {
+                request.report_explain_contract_version
+                for request in model.plan_requests
+            },
+            {"report-explain-v1"},
+        )
+        self.assertEqual(len(model.answer_requests), 1)
+        self.assertEqual(
+            model.answer_requests[0].report_explain_contract_version,
+            "report-explain-v1",
+        )
+        self.assertEqual(
+            model.answer_requests[0].answer_skeleton_json,
+            "[]",
+        )
+
     async def test_tier_explanation_rejects_model_answer_missing_required_basis(
         self,
     ):
-        await self.seed_release()
+        await self._seed_versioned_release()
         parent = await self._generate_formal_parent(
             principal_id="principal-incomplete-tier-rewrite",
         )
@@ -603,7 +692,7 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
     async def test_tier_explanation_publishes_limited_model_reorganization(
         self,
     ):
-        await self.seed_release()
+        await self._seed_versioned_release()
         parent = await self._generate_formal_parent(
             principal_id="principal-valid-tier-rewrite",
         )
@@ -637,7 +726,7 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
     async def test_tier_explanation_rejects_model_invented_reason(
         self,
     ):
-        await self.seed_release()
+        await self._seed_versioned_release()
         parent = await self._generate_formal_parent(
             principal_id="principal-invented-tier-reason",
         )
@@ -657,7 +746,7 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
     async def test_tier_explanation_uses_skeleton_when_model_rewrite_fails(
         self,
     ):
-        await self.seed_release()
+        await self._seed_versioned_release()
         parent = await self._generate_formal_parent(
             principal_id="principal-tier-model-failure",
         )
@@ -683,7 +772,7 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
     async def test_three_year_tier_explanation_stays_within_length_budget(
         self,
     ):
-        await self.seed_release()
+        await self._seed_versioned_release()
         parent = await self._generate_formal_parent(
             principal_id="principal-three-year-tier",
             algo_client=ThreeYearStableAlgoClient(),
@@ -793,7 +882,12 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         )
         return view, lifecycle
 
-    async def _publish_legacy_two_group_formal(self, *, principal_id: str):
+    async def _publish_legacy_two_group_formal(
+        self,
+        *,
+        principal_id: str,
+        release_id: str | None = None,
+    ):
         from app.run_lifecycle import (
             RunLifecycle,
             StructuredProfileInput,
@@ -801,7 +895,8 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         )
         from app.run_lifecycle.profile import build_profile_fields
 
-        await self.seed_release()
+        if release_id is None:
+            release_id = await self.seed_release()
         lifecycle = RunLifecycle(self.dsn)
         submitted = await lifecycle.SubmitRun(
             SubmitRunCommand(
@@ -880,13 +975,14 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
                     verification_report_sha256
                 )
                 VALUES (
-                    %s, %s, 'rel_legacy_v1', %s, 'V1_FORMAL', %s,
+                    %s, %s, %s, %s, 'V1_FORMAL', %s,
                     '[]'::jsonb, '[]'::jsonb, %s, %s, %s
                 )
                 """,
                 (
                     result_version,
                     submitted.run_id,
+                    release_id,
                     profile_version,
                     Jsonb(
                         {

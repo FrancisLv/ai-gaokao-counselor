@@ -559,7 +559,10 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
         *,
         status: str = "PUBLISHED",
         release_id: str | None = None,
+        manifest: dict | None = None,
     ) -> str:
+        from psycopg.types.json import Jsonb
+
         value = release_id or (
             "rel_legacy_v1" if status == "PUBLISHED" else f"rel-{uuid4().hex}"
         )
@@ -568,12 +571,18 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
             await conn.execute(
                 """
                 INSERT INTO release (release_id, status, manifest, manifest_sha256, published_at)
-                VALUES (%s, %s, %s::jsonb, %s, CASE WHEN %s = 'PUBLISHED' THEN NOW() ELSE NULL END)
+                VALUES (%s, %s, %s, %s, CASE WHEN %s = 'PUBLISHED' THEN NOW() ELSE NULL END)
                 ON CONFLICT (release_id) DO UPDATE
                 SET status = EXCLUDED.status,
                     published_at = COALESCE(EXCLUDED.published_at, release.published_at)
                 """,
-                (value, status, '{"components": {}}', "test-sha256", status),
+                (
+                    value,
+                    status,
+                    Jsonb(manifest or {"components": {}}),
+                    "test-sha256",
+                    status,
+                ),
             )
             if status == "PUBLISHED":
                 await conn.execute(

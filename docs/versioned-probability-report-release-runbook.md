@@ -1,0 +1,169 @@
+# 历史概率与报告解释 release 切换 Runbook
+
+本文说明如何在不改写历史 release、run、报告或解释的前提下，显式启用
+`weighted-hit-v2` 与 `report-explain-v2`，以及如何回退旧路径。
+
+## 1. 固定版本身份
+
+| release manifest 字段 | 旧路径默认 | 新路径 |
+| --- | --- | --- |
+| `probability_algorithm_version` | `weighted-hit-v1` | `weighted-hit-v2` |
+| `probability_parameter_version` | 空字符串 | `weighted-hit-v2-defaults`（或新签核参数版本） |
+| `report_explain_contract_version` | `report-explain-v1` | `report-explain-v2` |
+
+缺少 `runtime_config` 的历史 release 一律按旧路径解释，不补写新字段。新 release 的
+`runtime_config` 必须同时包含上述三项；任一未知或缺失都失败关闭。
+
+解释契约映射：
+
+| 契约版本 | Plan Prompt / Schema | Answer Prompt / Schema | 模型路由 |
+| --- | --- | --- | --- |
+| `report-explain-v1` | `m5b_report_explain_plan@v4` / `v3` | `m5b_report_explain_answer@v2` / `v1` | `report-explain-deepseek-v1` |
+| `report-explain-v2` | `m5b_report_explain_plan@v4` / `v3` | `m5b_report_explain_answer@v3` / `v1` | `report-explain-deepseek-v1` |
+
+## 2. 启用前必须具备的五类证据
+
+以下证据都必须是正式版本；`PENDING_SIGNOFF`、`CONTRACT_STUB`、`NOT_RUN` 或模型替身
+不能通过门禁：
+
+1. **算法 golden**：已签核目录（非 `-draft`），manifest 为 `SIGNED_OFF`、
+   `immutable=true`，算法/参数与目标 release 一致，文件 hash 与
+   `dataset_sha256` 可复算，覆盖 #139 要求的 9 个场景。
+2. **分布门禁**：`history-probability-eval-run-v1` JSON，绑定同一 golden
+   `dataset_version/dataset_sha256`，`hard_gate_status=PASS`、
+   `release_gate_status=PASS`、`authoritative_quality=true`，分布 finding 为零。
+3. **真实模型解释评测**：`report-explain-eval-run-v2` JSON，
+   `execution.execution_mode=REAL_MODEL`、数据集 `SIGNED_OFF`、
+   `authoritative_quality=true`、release/contract 身份匹配，且已写入
+   `eval_run_record`，不是临时文件。
+4. **真实模型基线状态**：
+   `schema_version=report-explain-real-baseline-status-v1`、`status=COMPLETED`、
+   `execution_mode=REAL_MODEL`，并引用第 3 项相同的 `eval_run_id` 与
+   `result_sha256`。
+5. **人工签核**：JSON 记录签核人、时间、`decision=APPROVED`、三类版本以及前四项
+   文件 SHA-256。
+
+人工签核文件格式：
+
+```json
+{
+  "schema_version": "versioned-report-release-signoff-v1",
+  "decision": "APPROVED",
+  "release_id": "rel_vp_...",
+  "probability_algorithm_version": "weighted-hit-v2",
+  "probability_parameter_version": "weighted-hit-v2-defaults",
+  "report_explain_contract_version": "report-explain-v2",
+  "signed_by": "Francis",
+  "signed_at": "2026-12-25T18:30:00+08:00",
+  "evidence_sha256": {
+    "algorithm_golden": "<algorithm golden manifest.json 的 SHA-256>",
+    "distribution_gate": "<分布门禁报告的 SHA-256>",
+    "report_explain_eval": "<真实解释 EvalRun JSON 的 SHA-256>",
+    "real_model_baseline": "<真实模型基线状态 JSON 的 SHA-256>"
+  }
+}
+```
+
+## 3. 准备 STAGING release
+
+先完成算法 golden 签核和分布门禁报告，然后从当前有效的基础 release 准备新版：
+
+```bash
+make versioned-release-prepare \
+  DSN='postgresql://...' \
+  BASE_RELEASE_ID='rel_current' \
+  ACTOR='Francis' \
+  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.0'
+```
+
+该命令会：
+
+- 按 manifest 内容计算新的 `release_id=rel_vp_<sha256[:24]>`；
+- 创建 `STAGING` release，不修改基础 release；
+- 复制适用范围、组件、政策/模型配置、规则集链接、有效规则版本及当前的省级规则
+  激活记录（规则版本键重映射到新 release 的新版本号）；
+- 在目标 release 注册 `report-explain-v2` 所需的 Plan/Answer Prompt 与 Schema；
+- 确认基础 release 已配置 `report_explain` 模型路由。
+
+相同输入重放返回同一 release；manifest 冲突会失败，不覆盖已有内容。
+
+## 4. 执行并签核真实模型基线
+
+针对刚生成的 `RELEASE_ID` 创建签核版解释数据集和真实模型执行结果，并持久化
+EvalRun：
+
+```bash
+make report-explain-eval-real \
+  DATASET='data/golden/report-explain-hunan-2025-v0.2.0' \
+  OUTCOMES='/authorized/real-model-outcomes.jsonl' \
+  OUTPUT='/authorized/report-explain-real-baseline.json' \
+  DSN='postgresql://...'
+```
+
+真实执行必须由独立任务完成并包含人工逐条审阅；普通离线测试、契约 fixture 和模型
+替身不能作为启用证据。完成审阅后，把对应基线的
+`real-model-baseline-status.json` 更新为 `COMPLETED`，再生成上述人工签核 JSON。
+
+## 5. 发布并切换
+
+```bash
+make versioned-release-activate \
+  DSN='postgresql://...' \
+  RELEASE_ID='rel_vp_...' \
+  ACTOR='Francis' \
+  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.0' \
+  DISTRIBUTION_GATE='/authorized/history-probability-gate.json' \
+  REPORT_EXPLAIN_EVAL='/authorized/report-explain-real-baseline.json' \
+  REAL_MODEL_BASELINE='/authorized/real-model-baseline-status.json' \
+  HUMAN_SIGNOFF='/authorized/release-signoff.json'
+```
+
+`activate` 在一个事务内完成：
+
+1. 校验 release manifest 的 canonical hash 与内容哈希 `release_id`；
+2. 校验五类证据及身份/哈希；
+3. 校验目标 release 中 Plan/Answer Prompt、Schema 与代码契约摘要一致；
+4. 校验真实模型解释 EvalRun 已由 `eval_run_record` 持久化且身份一致；
+5. 写入追加式 `PUBLISH` 与 `ACTIVATE` 操作记录；
+6. 仅将目标 `STAGING` release 转为 `PUBLISHED`。
+
+任一门禁失败时事务回滚，目标 release 保持原状态，active release 不变。
+
+查看当前状态：
+
+```bash
+make versioned-release-status DSN='postgresql://...'
+```
+
+## 6. 回滚
+
+```bash
+make versioned-release-rollback \
+  DSN='postgresql://...' \
+  ACTOR='Francis' \
+  REASON='real-model regression' \
+  EVIDENCE='/authorized/rollback-evidence.json'
+```
+
+不指定 `TO_RELEASE_ID` 时回退到最近一次 `ACTIVATE/ROLLBACK` 的
+`previous_release_id`。回滚只追加 `ROLLBACK` 记录并切换后续新 run 使用的 active
+release：
+
+- 不修改旧 release 的 manifest/status；
+- 不重算或覆盖历史 run、结果、报告、解释；
+- 历史报告继续按其绑定 release 的冻结事实解释；
+- 回滚后的新 run 重新使用旧算法与旧解释契约。
+
+## 7. 失败关闭清单
+
+- `runtime_release_operation` 缺失或所选 release 非 `PUBLISHED`：
+  active release 选择失败，不回退猜测；
+- golden/分布报告未签核、失败、finding 非零或身份不匹配；
+- 解释 EvalRun 为 `CONTRACT_STUB`、`authoritative_quality=false`、缺少人工审阅、
+  未真实执行或未持久化；
+- 真实基线仍为 `NOT_RUN` 或未引用同一 EvalRun；
+- 人工签核缺失、驳回或任一证据文件哈希不匹配；
+- 目标 release 缺少/篡改契约 Prompt、Schema 或模型路由；
+- release manifest 与内容哈希 `release_id` 不一致。
+
+当前仓库只包含 draft 评测集与 `NOT_RUN` 状态文件，不代表上述正式切换证据已经存在。

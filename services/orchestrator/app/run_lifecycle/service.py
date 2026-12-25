@@ -152,6 +152,10 @@ from app.run_lifecycle.report import (
     build_formal_report,
     filter_stripped_report_claims,
 )
+from app.run_lifecycle.release_runtime import (
+    ReleaseRuntimeConfigError,
+    load_release_runtime_config,
+)
 from app.run_lifecycle.report_explanation import (
     build_deterministic_report_explanation,
     normalize_report_explanation_view,
@@ -6656,6 +6660,16 @@ class RunLifecycle:
         )
         user_profile = algo_pb2.UserProfile(**algo_input["profile"])
         release_id = row["release_id"]
+        try:
+            release_runtime = await load_release_runtime_config(
+                conn,
+                release_id,
+            )
+        except ReleaseRuntimeConfigError as exc:
+            raise RunLifecycleError(
+                ReleaseRuntimeConfigError.reason,
+                str(exc),
+            ) from exc
 
         try:
             rank = await self._algo_client.RankConvert(
@@ -6679,6 +6693,12 @@ class RunLifecycle:
                     subjects=algo_input["subjects"],
                     profile=user_profile,
                     release_id=release_id,
+                    probability_algorithm_version=(
+                        release_runtime.probability_algorithm_version
+                    ),
+                    probability_parameter_version=(
+                        release_runtime.probability_parameter_version
+                    ),
                 )
             )
             source_candidates = [
@@ -6698,6 +6718,34 @@ class RunLifecycle:
                 )
             if not source_candidates:
                 raise RunLifecycleError("NO_RELIABLE_DATA", "算法未返回可用候选")
+            if (
+                release_runtime.probability_algorithm_version
+                == "weighted-hit-v2"
+            ):
+                expected_parameter = (
+                    release_runtime.probability_parameter_version
+                )
+                if (
+                    estimate.basis.probability_algorithm_version
+                    != "weighted-hit-v2"
+                    or estimate.basis.probability_parameter_version
+                    != expected_parameter
+                ):
+                    raise RunLifecycleError(
+                        "VALIDATION_FAILED",
+                        "EstimateProb 返回算法版本与 release 绑定不一致",
+                    )
+                for item in source_candidates:
+                    if (
+                        item.prob.probability_algorithm_version
+                        != "weighted-hit-v2"
+                        or item.prob.probability_parameter_version
+                        != expected_parameter
+                    ):
+                        raise RunLifecycleError(
+                            "VALIDATION_FAILED",
+                            "候选概率版本与 release 绑定不一致",
+                        )
             source_by_identity: dict[tuple[str, str], float] = {}
             for item in source_candidates:
                 identity = self._candidate_identity(item)
@@ -8595,6 +8643,16 @@ class RunLifecycle:
         ):
             applicable_as_of = parent["gate_applicable_as_of"]
         try:
+            release_runtime = await load_release_runtime_config(
+                conn,
+                row["release_id"],
+            )
+        except ReleaseRuntimeConfigError as exc:
+            raise RunLifecycleError(
+                ReleaseRuntimeConfigError.reason,
+                str(exc),
+            ) from exc
+        try:
             scope = await self._report_explanation_scope(
                 conn,
                 parent["confirmed_profile_version"],
@@ -8615,6 +8673,9 @@ class RunLifecycle:
                 eligibility_artifact=eligibility_artifact,
                 applicable_as_of=applicable_as_of,
                 conversation_context=conversation_context,
+                report_explain_contract_version=(
+                    release_runtime.report_explain_contract_version
+                ),
             )
             await self._record_report_explanation_tool_traces(
                 conn,
@@ -8636,6 +8697,12 @@ class RunLifecycle:
                 degraded=True,
                 degradation_reason="REPORT_EXPLAIN_INTERNAL_ERROR",
             )
+        result_payload = {
+            **result_payload,
+            "report_explain_contract_version": (
+                release_runtime.report_explain_contract_version
+            ),
+        }
         answer = str(result_payload.get("answer") or "")
 
         async with conn.transaction():
@@ -10130,11 +10197,32 @@ class RunLifecycle:
             row = await (
                 await conn.execute(
                     """
-                    SELECT release_id
-                    FROM release
-                    WHERE status = 'PUBLISHED' AND revoked_at IS NULL
-                    ORDER BY published_at DESC NULLS LAST,
-                             created_at DESC, release_id DESC
+                    SELECT r.release_id
+                    FROM release r
+                    WHERE r.release_id = COALESCE(
+                        (
+                            SELECT operation.release_id
+                            FROM runtime_release_operation operation
+                            WHERE operation.scope = 'default'
+                              AND operation.operation_type IN (
+                                  'ACTIVATE',
+                                  'ROLLBACK'
+                              )
+                            ORDER BY operation.operation_id DESC
+                            LIMIT 1
+                        ),
+                        (
+                            SELECT fallback.release_id
+                            FROM release fallback
+                            WHERE fallback.status = 'PUBLISHED'
+                              AND fallback.revoked_at IS NULL
+                            ORDER BY published_at DESC NULLS LAST,
+                                     created_at DESC, release_id DESC
+                            LIMIT 1
+                        )
+                    )
+                      AND r.status = 'PUBLISHED'
+                      AND r.revoked_at IS NULL
                     LIMIT 1
                     FOR SHARE
                     """
@@ -10146,7 +10234,45 @@ class RunLifecycle:
                     """
                     SELECT r.release_id
                     FROM release r
-                    WHERE r.status = 'PUBLISHED'
+                    WHERE r.release_id = COALESCE(
+                        (
+                            SELECT operation.release_id
+                            FROM runtime_release_operation operation
+                            WHERE operation.scope = 'default'
+                              AND operation.operation_type IN (
+                                  'ACTIVATE',
+                                  'ROLLBACK'
+                              )
+                            ORDER BY operation.operation_id DESC
+                            LIMIT 1
+                        ),
+                        (
+                            SELECT fallback.release_id
+                            FROM release fallback
+                            WHERE fallback.status = 'PUBLISHED'
+                              AND fallback.revoked_at IS NULL
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM release_scope fallback_scope
+                                  WHERE fallback_scope.release_id =
+                                        fallback.release_id
+                                    AND fallback_scope.province = %s
+                                    AND fallback_scope.application_year = %s
+                                    AND (
+                                        %s = '不限'
+                                        OR fallback_scope.category = %s
+                                    )
+                                    AND (
+                                        %s = '不限'
+                                        OR fallback_scope.batch = %s
+                                    )
+                              )
+                            ORDER BY published_at DESC NULLS LAST,
+                                     created_at DESC, release_id DESC
+                            LIMIT 1
+                        )
+                    )
+                      AND r.status = 'PUBLISHED'
                       AND r.revoked_at IS NULL
                       AND EXISTS (
                           SELECT 1
@@ -10163,12 +10289,16 @@ class RunLifecycle:
                                 OR s.batch = %s
                             )
                       )
-                    ORDER BY r.published_at DESC NULLS LAST,
-                             r.created_at DESC, r.release_id DESC
                     LIMIT 1
                     FOR SHARE
                     """,
                     (
+                        province,
+                        application_year,
+                        category,
+                        category,
+                        batch,
+                        batch,
                         province,
                         application_year,
                         category,
