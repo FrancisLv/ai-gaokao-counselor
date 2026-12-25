@@ -16672,3 +16672,36 @@ v6 ACTIVE policy。
 - `make report-explain-v2-eval`：已签核 v0.2.3 12/12、`hard_gate=PASS`，
   `release_gate=BLOCKED_CONTRACT_ONLY`。
 - Go 代码未改动；`git diff --check` 通过。
+
+## 509. 签核历史概率与策略分档评测集 v0.1.1
+
+**日期与范围**：2026-12-25。Francis 已审阅
+`history-probability-hunan-2025-v0.1.1-draft` 的 10 条固定场景、24 个 cohort、
+v1 对照和分布/档位变化报告，确认通过并签署。
+
+### 产物
+
+- 新增不可变签字目录 `data/golden/history-probability-hunan-2025-v0.1.1/`：
+  - `owner_status=SIGNED_OFF`、`signed_off_at=2026-12-25T23:56:25+08:00`；
+  - `dataset_sha256`：
+    `bcf6c7d391b35308a7bca22bd8aa4dc787d4233261016d8306b91d6fb539adda`；
+  - `review-cases-zh.md` SHA-256：
+    `2028aa47545fd9953e6b27346385e4e9b9b6ec8effa2f49e383e1bf7abb0b2a5`；
+  - `signoff-record.md` SHA-256：
+    `c7b3716add18e2e7aa5611f09355f43db9e9da8d7a3466986b3e43b23207fd69`。
+- 原 `history-probability-hunan-2025-v0.1.0-draft/` 与
+  `history-probability-hunan-2025-v0.1.1-draft/` 保持不变。
+- `make history-probability-eval` 与 CLI 默认数据集切到已签核 `v0.1.1`；Go 测试同时
+  覆盖签核版 `release_gate=PASS` 和原 draft 仍为 `BLOCKED_PENDING_SIGNOFF`。
+- 同步更新历史概率评测契约、算法说明、golden README 与 gap-analysis。
+
+### 验证
+
+- `make history-probability-eval`：签核版 10/10、`hard_gate=PASS`、
+  `release_gate=PASS`、`authoritative_quality=true`，v2 分布门禁 0 finding，
+  v1→v2 识别 2 条档位变化。
+- `go test ./internal/algo/goldeneval ./cmd/history-probability-eval -count=1`：通过。
+- `make build check test`：sqlc 一致性、全仓构建、vet、wireinject 与全部 Go 单测
+  通过。
+- 算法 golden 签核只是发布五类证据之一；真实模型解释评测、真实模型基线、持久化
+  分布门禁和人工发布签核尚未完成，默认算法仍保持 `weighted-hit-v1`。

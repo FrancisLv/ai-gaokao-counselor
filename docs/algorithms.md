@@ -152,9 +152,10 @@ Orchestrator 不重算概率或分档，而是将同 release 的 `weighted-hit-v
 
 #### 版本化评测与切换门禁
 
-`data/golden/history-probability-hunan-2025-v0.1.1-draft/` 固定新口径的输入、算法版本、
+`data/golden/history-probability-hunan-2025-v0.1.1/` 固定新口径的输入、算法版本、
 参数和阈值，覆盖单年远高于线/刚过线、临界、两年、三年、缺年、低映射质量、计划备注
-异常、1% 边界和 0 年不可估计；原 `v0.1.0-draft` 保持不变。`make history-probability-eval` 通过 `svc-algo.EstimateProb` 公共
+异常、1% 边界和 0 年不可估计；原 `v0.1.0-draft` 与 `v0.1.1-draft` 保持不变。
+`make history-probability-eval` 通过 `svc-algo.EstimateProb` 公共
 入口检查单调性、1%–99% 边界、可信度映射、单年保档/稳拿保底门禁和 `weighted-hit-v1`
 兼容，并用固定 cohort 输出 v1→v2 概率分布与档位变化报告。
 

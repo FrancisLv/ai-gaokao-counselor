@@ -197,7 +197,7 @@ report-explain-eval-real: api-py ## 评测已授权真实模型 outcomes；需 O
 
 history-probability-eval: ## 运行历史估计概率 golden set、单调性/边界门禁与 v1→v2 分布报告
 	go run ./cmd/history-probability-eval \
-		--dataset data/golden/history-probability-hunan-2025-v0.1.1-draft \
+		--dataset data/golden/history-probability-hunan-2025-v0.1.1 \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/history-probability-v011-report.json)"
 
 versioned-release-prepare: api-py ## 创建版本化概率/解释 STAGING release；需 DSN/BASE_RELEASE_ID/ACTOR/ALGORITHM_GOLDEN

@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；数据集 `v0.1.1-draft` 待 Francis 签核；`v0.1.0-draft` 保持不可变 |
+| 状态 | 已实现；数据集 `v0.1.1` 已由 Francis 签核；`v0.1.0-draft` 与 `v0.1.1-draft` 保持不可变 |
 | 上游 | [spec #135](https://github.com/FrancisLv/ai-gaokao-counselor/issues/135)、[ticket #139](https://github.com/FrancisLv/ai-gaokao-counselor/issues/139) |
 | 关联 | [ADR-0028](../adr/0028-probability-tier-is-separate-from-history-depth.md)、[算法口径](../algorithms.md) |
 
@@ -30,18 +30,25 @@
 
 ## 2. 不可变产物
 
-草稿目录：
+当前签核目录：
 
 ```text
-data/golden/history-probability-hunan-2025-v0.1.1-draft/
+data/golden/history-probability-hunan-2025-v0.1.1/
   manifest.json
   cases.jsonl
   cohort.json
+  review-cases-zh.md
+  signoff-record.md
 ```
 
-`manifest.json` 固定 `owner_status=PENDING_SIGNOFF`、`immutable=true`、算法/参数身份、
+`manifest.json` 固定 `owner_status=SIGNED_OFF`、`immutable=true`、算法/参数身份、
 阈值和文件哈希。`dataset_sha256` 按 `cases.jsonl`、NUL 字节、`cohort.json`、NUL
-字节的顺序计算。草稿通过只能输出 `BLOCKED_PENDING_SIGNOFF`，且
+字节的顺序计算。已签核 golden 通过硬门禁和分布门禁后输出 `release_gate=PASS`、
+`authoritative_quality=true`，可作为发布启用证据之一；生产切换仍需算法分布门禁、
+真实模型解释评测、真实模型基线与人工发布签核全部匹配。
+
+原 `data/golden/history-probability-hunan-2025-v0.1.1-draft/` 保持
+`owner_status=PENDING_SIGNOFF`，继续输出 `BLOCKED_PENDING_SIGNOFF` 与
 `authoritative_quality=false`。
 
 ## 3. Golden Case 覆盖
@@ -108,12 +115,12 @@ make history-probability-eval \
 
 ```bash
 go run ./cmd/history-probability-eval \
-  --dataset data/golden/history-probability-hunan-2025-v0.1.1-draft \
+  --dataset data/golden/history-probability-hunan-2025-v0.1.1 \
   --output /tmp/history-probability-v011-report.json
 ```
 
 输出文件独占创建；相同内容重放幂等，不同内容拒绝覆盖。常规测试不调用真实模型；
-数据集签核后仍需由 Francis 确认分布检查结果与生产切换决策。
+数据集已签核，但生产切换仍需完整五类发布证据和人工发布签核。
 
 ## 7. 与 release 切换的关系
 

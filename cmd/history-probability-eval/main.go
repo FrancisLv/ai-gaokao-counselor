@@ -14,7 +14,7 @@ import (
 	"github.com/choucisan/ai-gaokao-counselor/internal/algo/goldeneval"
 )
 
-const defaultDataset = "data/golden/history-probability-hunan-2025-v0.1.1-draft"
+const defaultDataset = "data/golden/history-probability-hunan-2025-v0.1.1"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))

@@ -1,0 +1,44 @@
+{
+  "cohort_version": "history-probability-cohort-v1",
+  "release_id": "rel_history_probability_golden_v1",
+  "province": "湖南",
+  "report_year": 2025,
+  "category": "物理类",
+  "batch": "本科批",
+  "user": {
+    "score": 450,
+    "rank": 5000,
+    "total_count": 10000
+  },
+  "subjects": [
+    "物理",
+    "化学",
+    "生物"
+  ],
+  "candidates": [
+    {"candidate_id":"cohort-single-01","cohort_group":"single_year","university_name":"单年样本01","history":[{"year":2024,"group_min_rank":5020,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-02","cohort_group":"single_year","university_name":"单年样本02","history":[{"year":2024,"group_min_rank":5040,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-03","cohort_group":"single_year","university_name":"单年样本03","history":[{"year":2024,"group_min_rank":5060,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-04","cohort_group":"single_year","university_name":"单年样本04","history":[{"year":2024,"group_min_rank":5080,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-05","cohort_group":"single_year","university_name":"单年样本05","history":[{"year":2024,"group_min_rank":5100,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-06","cohort_group":"single_year","university_name":"单年样本06","history":[{"year":2024,"group_min_rank":5120,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-07","cohort_group":"single_year","university_name":"单年样本07","history":[{"year":2024,"group_min_rank":5140,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-08","cohort_group":"single_year","university_name":"单年样本08","history":[{"year":2024,"group_min_rank":5160,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-09","cohort_group":"single_year","university_name":"单年样本09","history":[{"year":2024,"group_min_rank":5180,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-single-10","cohort_group":"single_year","university_name":"单年样本10","history":[{"year":2024,"group_min_rank":5200,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-two-01","cohort_group":"two_year","university_name":"两年样本01","history":[{"year":2024,"group_min_rank":5200,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5100,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-two-02","cohort_group":"two_year","university_name":"两年样本02","history":[{"year":2024,"group_min_rank":5100,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":4700,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-two-03","cohort_group":"two_year","university_name":"两年样本03","history":[{"year":2024,"group_min_rank":5000,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":4900,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-two-04","cohort_group":"two_year","university_name":"两年样本04","history":[{"year":2024,"group_min_rank":4900,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5100,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-two-05","cohort_group":"two_year","university_name":"两年样本05","history":[{"year":2024,"group_min_rank":4800,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5000,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-two-06","cohort_group":"two_year","university_name":"两年样本06","history":[{"year":2024,"group_min_rank":5000,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5400,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-two-07","cohort_group":"two_year","university_name":"两年样本07","history":[{"year":2024,"group_min_rank":5400,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5300,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-three-01","cohort_group":"three_year","university_name":"三年样本01","history":[{"year":2024,"group_min_rank":5500,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":4700,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2022,"group_min_rank":5000,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-three-02","cohort_group":"three_year","university_name":"三年样本02","history":[{"year":2024,"group_min_rank":5500,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5500,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2022,"group_min_rank":5500,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-three-03","cohort_group":"three_year","university_name":"三年样本03","history":[{"year":2024,"group_min_rank":5000,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5000,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2022,"group_min_rank":5000,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-three-04","cohort_group":"three_year","university_name":"三年样本04","history":[{"year":2024,"group_min_rank":5200,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":4900,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2022,"group_min_rank":5000,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-three-05","cohort_group":"three_year","university_name":"三年样本05","history":[{"year":2024,"group_min_rank":4700,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5500,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2022,"group_min_rank":5100,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-three-06","cohort_group":"three_year","university_name":"三年样本06","history":[{"year":2024,"group_min_rank":5300,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":5300,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2022,"group_min_rank":4700,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]},
+    {"candidate_id":"cohort-three-07","cohort_group":"three_year","university_name":"三年样本07","history":[{"year":2024,"group_min_rank":5100,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2023,"group_min_rank":4700,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1},{"year":2022,"group_min_rank":5500,"total_count":10000,"mapping_method":"EXACT_CODE","mapping_confidence":1}]}
+  ]
+}
