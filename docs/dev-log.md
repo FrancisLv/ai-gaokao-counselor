@@ -16542,3 +16542,40 @@ v6 ACTIVE policy。
 - `make build check test`：sqlc 一致性、全仓构建、vet、wireinject 与全部 Go 单测
   通过；`git diff --check` 通过。
 - 真实模型基线仍为 `NOT_RUN`，未据 fixture 宣称真实模型质量。
+
+## 505. 分档解释按用户问题重点组织
+
+**日期与范围**：2026-12-25。验收指出，虽然 v0.2.1 已去掉公式和权重，但“可信度
+为什么只有中”等问题仍像固定模板，没有先回答用户真正问的内容。本轮在不覆盖
+`v0.2.0-draft`、`v0.2.1-draft` 的前提下新增 `v0.2.2-draft`。
+
+### 实现
+
+- 确定性代码先识别问题重点：
+  - 问可信度：优先解释“0年不可估计、1年低、2年中、3年高”与实际可用年份，
+    缺年只作为数据质量风险，不改变可信度等级；
+  - 问保档受阻：先说明未满足的是历史年份要求还是跨年稳定性，不先铺陈完整规则；
+  - 问概率来源：先说明系统根据近 3 年历史录取情况估算，不展开公式；
+  - 问相邻档：只展示相关门槛，不默认塞入三档完整规则；
+  - 明确询问完整冲稳保划分时，才展开 20% / 50% / 80% 三档规则。
+- 分档骨架增加 `focus_fact_id` 与 `focus=true` 标记。模型有限改写时，重点事实必须
+  紧随结论，不能埋到一般说明之后；越界或漏项仍回退确定性骨架。
+- 正常回答长度调整为约 100–250 字，避免为凑字数重复概率或加入废话。
+- 新增不可变 `data/golden/report-explain-hunan-2025-v0.2.2-draft/` 与中文审阅稿；
+  golden 按问题重点校验 `tier_confidence_reason`、`tier_gate_reason`、
+  `tier_probability_basis`、`tier_rule_boundary` 等事实引用。
+- 同步更新 Report Explanation 契约、ADR-0122、算法/发布文档、Makefile 与测试。
+
+### 验证
+
+- `make report-explain-v2-eval`：v0.2.2 11/11 通过、答案质量 `10/10`、
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`。
+- 报告解释契约与模型 adapter 测试通过：可信度问题先讲规则和年份、保档受阻问题先讲
+  原因、概率来源问题先讲历史范围，回答均不含内部概率计算术语。
+- 专用测试库 `ai_gaokao_ticket120_test`：报告解释、报告依据和版本化 release
+  33 项集成测试全部通过。
+- `make py-check py-test`：orchestrator 与 scripts 全量离线测试通过；scripts 777 项
+  通过、39 项按环境跳过。
+- `make build check test`：sqlc 一致性、全仓构建、vet、wireinject 与全部 Go 单测
+  通过；`git diff --check` 通过。
+- 真实模型基线仍为 `NOT_RUN`，未据 fixture 宣称真实模型质量。

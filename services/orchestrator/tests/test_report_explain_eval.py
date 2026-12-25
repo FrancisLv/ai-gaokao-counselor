@@ -23,7 +23,7 @@ DATASET_DIR = (
 )
 V2_DATASET_DIR = (
     REPO_DATASET_ROOT
-    / "report-explain-hunan-2025-v0.2.1-draft"
+    / "report-explain-hunan-2025-v0.2.2-draft"
 )
 
 
@@ -38,7 +38,7 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
 
         self.assertEqual(
             v2.manifest["dataset_version"],
-            "report-explain-hunan-2025-v0.2.1-draft",
+            "report-explain-hunan-2025-v0.2.2-draft",
         )
         self.assertEqual(v2.manifest["owner_status"], "PENDING_SIGNOFF")
         self.assertFalse(v2.is_authoritative_quality)
@@ -341,7 +341,7 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             signed_dir = (
                 Path(directory)
-                / "report-explain-hunan-2025-v0.2.1"
+                / "report-explain-hunan-2025-v0.2.2"
             )
             shutil.copytree(V2_DATASET_DIR, signed_dir)
             manifest_path = signed_dir / "manifest.json"
@@ -442,6 +442,10 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
         self.assertIn(
             "系统根据近3年历史录取情况估算",
             outcomes["rex-206"].answer,
+        )
+        self.assertIn(
+            "0年不可估计、1年低、2年中、3年高",
+            outcomes["rex-204"].answer,
         )
         for forbidden in (
             "命中强度",

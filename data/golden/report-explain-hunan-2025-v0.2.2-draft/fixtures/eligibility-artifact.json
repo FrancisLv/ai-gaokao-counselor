@@ -1,0 +1,57 @@
+{
+  "release_id": "rel_report_explain_eval_fixture_v2",
+  "profile_version": "00000000-0000-0000-0000-000000000001",
+  "verifier_version": "evidence-verifier-v1",
+  "applicable_as_of": "2025-06-01",
+  "algorithm_config_version": "weighted-hit-v2-defaults",
+  "algorithm_config_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+  "qualification": {
+    "status": "COMPLETE",
+    "coverage": [
+      {
+        "rule_type": "SUBJECT_REQUIREMENT",
+        "status": "FULL"
+      }
+    ],
+    "groups": [
+      {
+        "group_key": "1001|03",
+        "status": "PASS",
+        "majors": [],
+        "restrictions": []
+      },
+      {
+        "group_key": "1001|04",
+        "status": "PASS",
+        "majors": [],
+        "restrictions": []
+      },
+      {
+        "group_key": "5001|（203）",
+        "status": "PASS",
+        "majors": [],
+        "restrictions": []
+      },
+      {
+        "group_key": "2001|01",
+        "status": "PASS",
+        "majors": [],
+        "restrictions": []
+      },
+      {
+        "group_key": "3001|01",
+        "status": "PASS",
+        "majors": [],
+        "restrictions": []
+      },
+      {
+        "group_key": "4001|01",
+        "status": "PASS",
+        "majors": [],
+        "restrictions": []
+      }
+    ],
+    "conflict_count": 0,
+    "unknown_count": 0
+  }
+}

@@ -39,7 +39,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 root
                 / "data"
                 / "golden"
-                / "report-explain-hunan-2025-v0.2.1-draft"
+                / "report-explain-hunan-2025-v0.2.2-draft"
                 / "fixtures"
                 / "parent-report.json"
             ).read_text(encoding="utf-8")
@@ -90,7 +90,9 @@ class ReportExplanationContractTests(unittest.TestCase):
             )
         )
 
-    def test_tier_explanation_omits_internal_probability_mechanics(self):
+    def test_tier_explanation_focuses_on_question_without_internal_mechanics(
+        self,
+    ):
         from app.run_lifecycle.report_explain_agent import (
             ReportExplanationAgent,
         )
@@ -101,66 +103,145 @@ class ReportExplanationContractTests(unittest.TestCase):
                 root
                 / "data"
                 / "golden"
-                / "report-explain-hunan-2025-v0.2.1-draft"
+                / "report-explain-hunan-2025-v0.2.2-draft"
                 / "fixtures"
                 / "parent-report.json"
             ).read_text(encoding="utf-8")
         )
-        cases = (
-            (
-                "为什么北京工业大学（203）专业组属于稳档？",
-                "北京工业大学",
-            ),
-            (
-                "为什么南京大学01专业组历史估计概率99%仍只属于稳档？",
-                "南京大学",
-            ),
-        )
-        for question, university in cases:
-            with self.subTest(university=university):
-                result = asyncio.run(
-                    ReportExplanationAgent(None).explain(
-                        result_version=uuid4(),
-                        parent_result_version=uuid4(),
-                        principal_id="principal",
-                        session_id=uuid4(),
-                        run_id=uuid4(),
-                        release_id=payload["release_id"],
-                        question=question,
-                        parent_payload=payload,
-                        scope={
-                            "province": "湖南",
-                            "application_year": "2025",
-                            "category": "物理类",
-                            "batch": "本科批",
-                        },
-                        report_explain_contract_version=(
-                            "report-explain-v2"
-                        ),
-                    )
-                )
-                answer = result.payload["answer"]
 
-                self.assertIn("冲档20%–50%", answer)
-                self.assertIn("稳档50%–80%", answer)
-                self.assertIn("保档≥80%", answer)
-                self.assertIn("历史估计概率99%", answer)
-                self.assertIn("估计可信度", answer)
-                self.assertIn("不保证录取", answer)
-                for forbidden in (
-                    "命中强度",
-                    "时效权重",
-                    "加权平均",
-                    "原始概率",
-                    "1%–99%",
-                    "映射置信度",
-                    "0.59",
-                ):
-                    self.assertNotIn(forbidden, answer)
-                self.assertEqual(
-                    answer.count("冲档20%–50%"),
-                    1,
+        def answer_for(question: str) -> tuple[str, tuple[str, ...]]:
+            result = asyncio.run(
+                ReportExplanationAgent(None).explain(
+                    result_version=uuid4(),
+                    parent_result_version=uuid4(),
+                    principal_id="principal",
+                    session_id=uuid4(),
+                    run_id=uuid4(),
+                    release_id=payload["release_id"],
+                    question=question,
+                    parent_payload=payload,
+                    scope={
+                        "province": "湖南",
+                        "application_year": "2025",
+                        "category": "物理类",
+                        "batch": "本科批",
+                    },
+                    report_explain_contract_version=(
+                        "report-explain-v2"
+                    ),
                 )
+            )
+            return (
+                result.payload["answer"],
+                tuple(result.payload.get("fact_refs", ())),
+            )
+
+        bju_answer, bju_refs = answer_for(
+            "为什么北京工业大学（203）专业组属于稳档？"
+        )
+        bju_lines = bju_answer.splitlines()
+        self.assertEqual(len(bju_lines), 3)
+        self.assertIn("80%保档门槛", bju_lines[1])
+        self.assertIn("未达到保档最低2年要求", bju_lines[1])
+        self.assertIn("估计可信度：低", bju_lines[2])
+        self.assertIn("2024一年可用历史", bju_lines[2])
+        self.assertNotIn("冲档20%–50%", bju_answer)
+        self.assertTrue(
+            any(ref.endswith(".tier_gate_reason") for ref in bju_refs)
+        )
+
+        hnu_answer, hnu_refs = answer_for(
+            "为什么湖南大学01专业组属于保档，估计可信度只有中？"
+        )
+        hnu_lines = hnu_answer.splitlines()
+        self.assertTrue(hnu_lines[1].startswith("估计可信度：中"))
+        self.assertIn("0年不可估计、1年低、2年中、3年高", hnu_lines[1])
+        self.assertIn("2022、2024两年可用历史", hnu_lines[1])
+        self.assertIn("缺失2023年", hnu_lines[1])
+        self.assertIn("历史估计概率99%", hnu_lines[2])
+        self.assertIn("80%保档门槛", hnu_lines[2])
+        self.assertNotIn("冲档20%–50%", hnu_answer)
+        self.assertTrue(
+            any(
+                ref.endswith(".tier_confidence_reason")
+                for ref in hnu_refs
+            )
+        )
+
+        nju_answer, nju_refs = answer_for(
+            "为什么南京大学01专业组历史估计概率99%仍只属于稳档？"
+        )
+        nju_lines = nju_answer.splitlines()
+        self.assertIn("历史估计概率99%", nju_lines[1])
+        self.assertIn("跨年对应关系不够稳定", nju_lines[1])
+        self.assertIn("不能进入保档", nju_lines[1])
+        self.assertIn("估计可信度：高", nju_lines[2])
+        self.assertIn("2022、2023、2024三年可用历史", nju_lines[2])
+        self.assertTrue(
+            any(ref.endswith(".tier_gate_reason") for ref in nju_refs)
+        )
+
+        probability_answer, probability_refs = answer_for(
+            "为什么中南大学04专业组是稳档，历史估计概率怎么算出来的？"
+        )
+        probability_lines = probability_answer.splitlines()
+        self.assertEqual(len(probability_lines), 4)
+        self.assertIn("历史估计概率57%", probability_lines[1])
+        self.assertIn(
+            "系统根据近3年历史录取情况估算",
+            probability_lines[1],
+        )
+        self.assertIn("50%–80%稳档区间", probability_lines[2])
+        self.assertTrue(
+            any(
+                ref.endswith(".tier_probability_basis")
+                for ref in probability_refs
+            )
+        )
+
+        boundary_answer, boundary_refs = answer_for(
+            "为什么中南大学03专业组属于冲档，而不是稳档？"
+        )
+        self.assertIn("20%–50%冲档区间", boundary_answer)
+        self.assertNotIn("保档≥80%", boundary_answer)
+        self.assertTrue(
+            any(
+                ref.endswith(".tier_rule_boundary")
+                for ref in boundary_refs
+            )
+        )
+
+        rules_answer, _ = answer_for(
+            "北京工业大学（203）专业组的冲稳保怎么划分？"
+        )
+        self.assertIn("冲档20%–50%", rules_answer)
+        self.assertIn("稳档50%–80%", rules_answer)
+        self.assertIn("保档≥80%", rules_answer)
+
+        for answer in (
+            bju_answer,
+            hnu_answer,
+            nju_answer,
+            probability_answer,
+            boundary_answer,
+            rules_answer,
+        ):
+            self.assertIn("策略分档：", answer)
+            self.assertEqual(answer.count("策略分档："), 1)
+            self.assertEqual(answer.count("不保证录取"), 1)
+            self.assertLessEqual(len(answer), 250)
+            self.assertGreaterEqual(len(answer), 100)
+            for forbidden in (
+                "命中强度",
+                "时效权重",
+                "加权平均",
+                "原始概率",
+                "1%–99%",
+                "映射置信度",
+                "0.59",
+                "保档门禁",
+            ):
+                self.assertNotIn(forbidden, answer)
 
     def test_normalizes_supported_statuses_and_degradation(self):
         from app.run_lifecycle.report_explanation import (

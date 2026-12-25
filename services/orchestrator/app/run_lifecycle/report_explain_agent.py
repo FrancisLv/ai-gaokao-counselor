@@ -162,6 +162,23 @@ _DIRECT_TIER_REASON_PATTERN = re.compile(
     r"(?:属于|归为|评为|分到|放在|列为|是|为|在)\s*"
     r"(?:冲档?|稳档?|保档?|冲刺档|稳妥档|保底档)"
 )
+_TIER_FULL_RULE_QUESTION_PATTERN = re.compile(
+    r"冲稳保.*(?:怎么|如何|规则|划分|标准|区分)|"
+    r"(?:冲档|稳档|保档).*(?:怎么|如何).*(?:划分|区分|分)"
+)
+_TIER_CONFIDENCE_QUESTION_PATTERN = re.compile(
+    r"可信度|可信程度|可靠程度"
+)
+_TIER_PROBABILITY_QUESTION_PATTERN = re.compile(
+    r"(?:概率|历史估计概率).*(?:怎么算|如何算|怎么得出|如何得出|怎么来|从哪来)|"
+    r"(?:怎么算|如何算|怎么得出|如何得出).*(?:概率)"
+)
+_TIER_FOCUS_RULES = "TIER_RULES"
+_TIER_FOCUS_BOUNDARY = "TIER_BOUNDARY"
+_TIER_FOCUS_CONFIDENCE = "CONFIDENCE_REASON"
+_TIER_FOCUS_GATE = "GATE_REASON"
+_TIER_FOCUS_PROBABILITY = "PROBABILITY_SUMMARY"
+_TIER_FOCUS_LEGACY = "LEGACY_NOTICE"
 _TIER_ALLOWED_ORGANIZATION_PHRASES = tuple(
     sorted(
         (
@@ -169,6 +186,8 @@ _TIER_ALLOWED_ORGANIZATION_PHRASES = tuple(
             "该院校专业组",
             "历史估计概率",
             "数据质量风险",
+            "重点说明",
+            "补充说明",
             "分档结论",
             "分档规则",
             "风险提示",
@@ -190,6 +209,8 @@ _TIER_ALLOWED_ORGANIZATION_PHRASES = tuple(
             "因此",
             "据此",
             "同时",
+            "重点",
+            "补充",
             "并且",
             "而且",
             "但是",
@@ -437,6 +458,7 @@ class TierExplanationSkeleton:
     citations: tuple[ReportExplanationCitationView, ...]
     candidate_ref: str
     basis_recorded: bool
+    focus_fact_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1164,12 +1186,17 @@ class ReportExplanationAgent:
                 payload=parent_payload,
                 candidate_ref=candidate_resolution.candidate_ref,
                 eligibility_artifact=eligibility_artifact,
+                question=question,
             )
             if (
                 not policy_question_required
                 and contract.supports_tier_basis_skeleton
-                and _DIRECT_TIER_REASON_PATTERN.search(question)
-                is not None
+                and (
+                    _DIRECT_TIER_REASON_PATTERN.search(question)
+                    is not None
+                    or _TIER_FULL_RULE_QUESTION_PATTERN.search(question)
+                    is not None
+                )
             )
             else None
         )
@@ -2422,6 +2449,313 @@ def _collect_section_evidence(
     return tuple(evidence_ids)
 
 
+def _tier_answer_focus(
+    question: str,
+    *,
+    tier: str,
+    probability: float | None,
+    basis: Mapping[str, Any],
+    gate: Mapping[str, Any],
+) -> str:
+    if _TIER_FULL_RULE_QUESTION_PATTERN.search(question):
+        return _TIER_FOCUS_RULES
+    if _TIER_CONFIDENCE_QUESTION_PATTERN.search(question):
+        return _TIER_FOCUS_CONFIDENCE
+    if _TIER_PROBABILITY_QUESTION_PATTERN.search(question):
+        return _TIER_FOCUS_PROBABILITY
+    safe = _number_or_none(basis.get("safe_threshold"))
+    if (
+        tier == "稳"
+        and probability is not None
+        and safe is not None
+        and probability >= safe
+        and gate.get("safe_tier_eligible") is not True
+    ):
+        return _TIER_FOCUS_GATE
+    return _TIER_FOCUS_BOUNDARY
+
+
+def _tier_year_lists(
+    basis: Mapping[str, Any],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    valid_years = tuple(
+        str(year)
+        for year in _mapping_years(basis.get("valid_years"))
+    )
+    missing_years = tuple(
+        str(year)
+        for year in _mapping_years(basis.get("missing_years"))
+    )
+    return valid_years, missing_years
+
+
+def _tier_year_count_label(count: int) -> str:
+    return {1: "一", 2: "两", 3: "三"}.get(count, str(count))
+
+
+def _tier_year_availability_text(
+    valid_years: Sequence[str],
+) -> str:
+    if not valid_years:
+        return "目前没有可用历史年份"
+    if len(valid_years) == 1:
+        return f"目前只有{valid_years[0]}一年可用历史"
+    return (
+        f"{_year_values_text(valid_years)}"
+        f"{_tier_year_count_label(len(valid_years))}年可用历史"
+    )
+
+
+def _tier_data_quality_detail_text(
+    risks: Sequence[str],
+    missing_years: Sequence[str],
+) -> str:
+    labels = {
+        "LOW_MAPPING_CONFIDENCE": "跨年专业组对应关系不够稳定",
+        "PLAN_NOTE_ANOMALY": "招生计划备注异常",
+    }
+    parts: list[str] = []
+    for risk in risks:
+        if risk == "MISSING_HISTORY_YEARS":
+            parts.append(
+                f"缺失{_year_values_text(missing_years)}年"
+                if missing_years
+                else "缺失历史年份"
+            )
+        else:
+            parts.append(labels.get(risk, risk))
+    return "、".join(_unique(parts)) if parts else "无"
+
+
+def _tier_blocking_causes(
+    basis: Mapping[str, Any],
+    gate: Mapping[str, Any],
+) -> tuple[str, ...]:
+    causes: list[str] = []
+    for reason in _string_tuple(gate.get("blocking_reasons")):
+        if reason == "INSUFFICIENT_HISTORY_YEARS":
+            min_years = _positive_int_or_none(
+                basis.get("min_safe_guard_years")
+            )
+            causes.append(
+                f"未达到保档最低{min_years}年要求"
+                if min_years is not None
+                else "可用历史年份不足"
+            )
+        elif reason == "LOW_MAPPING_CONFIDENCE":
+            causes.append("跨年对应关系不够稳定")
+        else:
+            causes.append("保档条件不足")
+    return tuple(_unique(causes)) or ("保档条件不足",)
+
+
+def _tier_boundary_focus_text(
+    *,
+    tier: str,
+    probability: float,
+    basis: Mapping[str, Any],
+    gate: Mapping[str, Any],
+    include_probability: bool = True,
+    full_rules: bool = False,
+) -> str:
+    rush = _number_or_none(basis.get("rush_threshold"))
+    stable = _number_or_none(basis.get("stable_threshold"))
+    safe = _number_or_none(basis.get("safe_threshold"))
+    if rush is None or stable is None or safe is None:
+        return (
+            "当前报告未完整记录适用概率阈值，"
+            "不能推断相邻档边界。"
+        )
+    probability_prefix = (
+        f"历史估计概率{_whole_percent_text(probability)}"
+        if include_probability
+        else "该候选"
+    )
+    safe_eligible = gate.get("safe_tier_eligible") is True
+    if tier == "稳" and probability >= safe and not safe_eligible:
+        causes = "，且".join(
+            _tier_blocking_causes(basis, gate)
+        )
+        reason = (
+            f"{probability_prefix}虽然已达到{_percent_text(safe)}保档门槛，"
+            f"但{causes}，因此仍为稳档，"
+            "不能进入保档或计入稳拿保底。"
+        )
+    elif tier == "稳":
+        reason = (
+            f"{probability_prefix}处于{_percent_text(stable)}–"
+            f"{_percent_text(safe)}稳档区间："
+            f"低于{_percent_text(safe)}保档门槛，所以不是保档；"
+            f"已达到{_percent_text(stable)}稳档门槛，所以不是冲档。"
+        )
+    elif tier == "冲":
+        reason = (
+            f"{probability_prefix}处于{_percent_text(rush)}–"
+            f"{_percent_text(stable)}冲档区间："
+            f"未达到{_percent_text(stable)}稳档门槛，所以不是稳档。"
+        )
+    elif tier == "保":
+        reason = (
+            f"{probability_prefix}达到{_percent_text(safe)}保档门槛"
+            "并通过保档条件，所以属于保档，而不是稳档或冲档。"
+        )
+    else:
+        reason = "当前报告未记录可确认的相邻档边界。"
+    if not full_rules:
+        return reason
+    rules = (
+        f"分档规则：冲档{_percent_text(rush)}–"
+        f"{_percent_text(stable)}、稳档{_percent_text(stable)}–"
+        f"{_percent_text(safe)}、保档≥{_percent_text(safe)}。"
+    )
+    return rules + reason
+
+
+def _tier_confidence_focus_text(
+    *,
+    confidence: str,
+    basis: Mapping[str, Any],
+    data_quality_risks: Sequence[str],
+) -> str:
+    if confidence not in {"不可估计", "低", "中", "高"}:
+        return "该报告未记录估计可信度。"
+    window = _positive_int_or_none(basis.get("window_years"))
+    window_text = (
+        f"近{window}年" if window is not None else "历史窗口内"
+    )
+    valid_years, missing_years = _tier_year_lists(basis)
+    if not valid_years:
+        actual = (
+            "该专业组目前没有可用历史年份，"
+            "所以为“不可估计”。"
+        )
+    elif len(valid_years) == 1:
+        actual = (
+            f"该专业组目前只有{valid_years[0]}一年可用历史，"
+            f"所以为“{confidence}”。"
+        )
+    else:
+        actual = (
+            f"该专业组有{_year_values_text(valid_years)}"
+            f"{_tier_year_count_label(len(valid_years))}年可用历史，"
+            f"所以为“{confidence}”。"
+        )
+    risk_text = _tier_data_quality_detail_text(
+        data_quality_risks,
+        missing_years,
+    )
+    if data_quality_risks:
+        risk_tail = (
+            f"数据质量风险：{risk_text}；"
+            "这些风险不改变可信度等级。"
+        )
+    else:
+        risk_tail = "数据质量风险：无。"
+    return (
+        f"估计可信度：{confidence}。"
+        f"可信度只看{window_text}有多少年可用历史："
+        "0年不可估计、1年低、2年中、3年高。"
+        f"{actual}{risk_tail}"
+    )
+
+
+def _tier_confidence_short_text(
+    *,
+    confidence: str,
+    basis: Mapping[str, Any],
+) -> str:
+    if not confidence:
+        return "估计可信度：未记录"
+    valid_years, _ = _tier_year_lists(basis)
+    return (
+        f"估计可信度：{confidence}"
+        f"（{_tier_year_availability_text(valid_years)}）"
+    )
+
+
+def _tier_supporting_risk_text(
+    *,
+    tier: str,
+    probability: float,
+    basis: Mapping[str, Any],
+    gate: Mapping[str, Any],
+    confidence: str,
+    data_quality_risks: Sequence[str],
+    eligibility: str,
+    skip_low_mapping_risk: bool = False,
+) -> str:
+    valid_years, missing_years = _tier_year_lists(basis)
+    parts = [
+        _tier_confidence_short_text(
+            confidence=confidence,
+            basis=basis,
+        )
+    ]
+    if data_quality_risks and not (
+        skip_low_mapping_risk
+        and tuple(data_quality_risks)
+        == ("LOW_MAPPING_CONFIDENCE",)
+    ):
+        parts.append(
+            "数据质量风险："
+            + _tier_data_quality_detail_text(
+                data_quality_risks,
+                missing_years,
+            )
+        )
+    if not eligibility.startswith("资格核验：PASS；"):
+        parts.append(eligibility)
+    parts.append("历史估计概率仅供参考，不保证录取")
+    return "；".join(parts) + "。"
+
+
+def _tier_confidence_focus_support_text(
+    *,
+    tier: str,
+    probability: float,
+    basis: Mapping[str, Any],
+    gate: Mapping[str, Any],
+    eligibility: str,
+) -> str:
+    stable = _number_or_none(basis.get("stable_threshold"))
+    safe = _number_or_none(basis.get("safe_threshold"))
+    safe_eligible = gate.get("safe_tier_eligible") is True
+    if tier == "稳" and probability >= (safe or 0) and not safe_eligible:
+        causes = "，且".join(
+            _tier_blocking_causes(basis, gate)
+        )
+        core = (
+            f"虽然历史估计概率{_whole_percent_text(probability)}，"
+            f"但{causes}，不能进入保档或计入稳拿保底"
+        )
+    elif tier == "稳":
+        core = (
+            f"历史估计概率{_whole_percent_text(probability)}"
+            f"处于{_percent_text(stable or 0.5)}–"
+            f"{_percent_text(safe or 0.8)}稳档区间"
+        )
+    elif tier == "冲":
+        core = (
+            f"历史估计概率{_whole_percent_text(probability)}"
+            f"未达到{_percent_text(stable or 0.5)}稳档门槛"
+        )
+    elif tier == "保":
+        core = (
+            f"历史估计概率{_whole_percent_text(probability)}"
+            f"达到{_percent_text(safe or 0.8)}保档门槛"
+            "并满足保档要求，因此属于保档"
+        )
+    else:
+        core = (
+            f"历史估计概率{_whole_percent_text(probability)}"
+        )
+    parts = [core]
+    if not eligibility.startswith("资格核验：PASS；"):
+        parts.append(eligibility)
+    parts.append("历史估计概率仅供参考，不保证录取")
+    return "；".join(parts) + "。"
+
+
 def _build_tier_explanation_skeleton(
     *,
     result_version: UUID,
@@ -2429,6 +2763,7 @@ def _build_tier_explanation_skeleton(
     payload: Mapping[str, Any],
     candidate_ref: str,
     eligibility_artifact: Mapping[str, Any] | None,
+    question: str,
 ) -> TierExplanationSkeleton | None:
     report = _mapping(payload.get("report"))
     sections = _mapping_sequence(report.get("sections"))
@@ -2522,78 +2857,164 @@ def _build_tier_explanation_skeleton(
         conclusion + "。",
         evidence_ids=candidate_evidence,
     )
+    combined_evidence = tuple(
+        _unique((*candidate_evidence, *risk_evidence))
+    )
     block_specs: list[tuple[str, str]] = [
         ("SUMMARY", conclusion_id),
     ]
+    focus_fact_id = ""
     if basis_recorded:
-        block_specs.extend(
-            (
-                (
-                    "REASON",
-                    add_fact(
-                        "tier_rule_boundary",
-                        _tier_rule_and_boundary_text(
-                            tier=tier,
-                            probability=probability,
-                            basis=basis,
-                            gate=gate,
-                        ),
-                        evidence_ids=candidate_evidence,
-                    ),
-                ),
-                (
-                    "FACT",
-                    add_fact(
-                        "tier_probability_basis",
-                        _tier_probability_basis_text(
-                            probability=probability,
-                            basis=basis,
-                        ),
-                        evidence_ids=candidate_evidence,
-                    ),
-                ),
-            )
+        focus = _tier_answer_focus(
+            question,
+            tier=tier,
+            probability=probability,
+            basis=basis,
+            gate=gate,
         )
-        risk_parts = []
-        if confidence:
-            risk_parts.append(f"估计可信度：{confidence}")
+        if focus == _TIER_FOCUS_CONFIDENCE:
+            focus_fact_id = add_fact(
+                "tier_confidence_reason",
+                _tier_confidence_focus_text(
+                    confidence=confidence,
+                    basis=basis,
+                    data_quality_risks=data_quality_risks,
+                ),
+                evidence_ids=combined_evidence,
+            )
+            support_fact_id = add_fact(
+                "tier_supporting_risk",
+                _tier_confidence_focus_support_text(
+                    tier=tier,
+                    probability=probability,
+                    basis=basis,
+                    gate=gate,
+                    eligibility=eligibility,
+                ),
+                evidence_ids=combined_evidence,
+            )
+            block_specs.extend(
+                (
+                    ("REASON", focus_fact_id),
+                    ("FACT", support_fact_id),
+                )
+            )
+        elif focus == _TIER_FOCUS_GATE:
+            focus_fact_id = add_fact(
+                "tier_gate_reason",
+                _tier_boundary_focus_text(
+                    tier=tier,
+                    probability=probability,
+                    basis=basis,
+                    gate=gate,
+                    include_probability=True,
+                ),
+                evidence_ids=candidate_evidence,
+            )
+            support_fact_id = add_fact(
+                "tier_confidence_risk",
+                _tier_supporting_risk_text(
+                    tier=tier,
+                    probability=probability,
+                    basis=basis,
+                    gate=gate,
+                    confidence=confidence,
+                    data_quality_risks=data_quality_risks,
+                    eligibility=eligibility,
+                    skip_low_mapping_risk=True,
+                ),
+                evidence_ids=combined_evidence,
+            )
+            block_specs.extend(
+                (
+                    ("REASON", focus_fact_id),
+                    ("FACT", support_fact_id),
+                )
+            )
+        elif focus == _TIER_FOCUS_PROBABILITY:
+            focus_fact_id = add_fact(
+                "tier_probability_basis",
+                _tier_probability_basis_text(
+                    probability=probability,
+                    basis=basis,
+                ),
+                evidence_ids=candidate_evidence,
+            )
+            boundary_fact_id = add_fact(
+                "tier_rule_boundary",
+                _tier_boundary_focus_text(
+                    tier=tier,
+                    probability=probability,
+                    basis=basis,
+                    gate=gate,
+                    include_probability=False,
+                ),
+                evidence_ids=candidate_evidence,
+            )
+            support_fact_id = add_fact(
+                "tier_confidence_risk",
+                _tier_supporting_risk_text(
+                    tier=tier,
+                    probability=probability,
+                    basis=basis,
+                    gate=gate,
+                    confidence=confidence,
+                    data_quality_risks=data_quality_risks,
+                    eligibility=eligibility,
+                ),
+                evidence_ids=combined_evidence,
+            )
+            block_specs.extend(
+                (
+                    ("FACT", focus_fact_id),
+                    ("REASON", boundary_fact_id),
+                    ("FACT", support_fact_id),
+                )
+            )
         else:
-            risk_parts.append("该报告未记录估计可信度")
-        risk_parts.append(
-            "数据质量风险："
-            + _data_quality_risk_text(data_quality_risks)
-        )
-        if not eligibility.startswith("资格核验：PASS；"):
-            risk_parts.append(eligibility)
-        risk_parts.append("历史估计概率仅供参考，不保证录取")
-        block_specs.append(
-            (
-                "FACT",
-                add_fact(
-                    "tier_confidence_risk",
-                    "；".join(risk_parts) + "。",
-                    evidence_ids=tuple(
-                        _unique(
-                            (*candidate_evidence, *risk_evidence)
-                        )
-                    ),
+            focus_fact_id = add_fact(
+                "tier_rule_boundary",
+                _tier_boundary_focus_text(
+                    tier=tier,
+                    probability=probability,
+                    basis=basis,
+                    gate=gate,
+                    include_probability=True,
+                    full_rules=focus == _TIER_FOCUS_RULES,
                 ),
+                evidence_ids=candidate_evidence,
             )
-        )
+            support_fact_id = add_fact(
+                "tier_confidence_risk",
+                _tier_supporting_risk_text(
+                    tier=tier,
+                    probability=probability,
+                    basis=basis,
+                    gate=gate,
+                    confidence=confidence,
+                    data_quality_risks=data_quality_risks,
+                    eligibility=eligibility,
+                ),
+                evidence_ids=combined_evidence,
+            )
+            block_specs.extend(
+                (
+                    ("REASON", focus_fact_id),
+                    ("FACT", support_fact_id),
+                )
+            )
     else:
-        block_specs.append(
+        focus_fact_id = add_fact(
+            "tier_missing_basis",
             (
-                "REASON",
-                add_fact(
-                    "tier_missing_basis",
-                    (
-                        "该报告未记录分档依据，无法确认适用阈值、"
-                        "估计可信度或为什么不是相邻档；"
-                        "不能按当前算法配置反推。"
-                    ),
-                    evidence_ids=candidate_evidence,
-                ),
-            )
+                "该报告未记录分档依据，无法确认适用阈值、"
+                "估计可信度或为什么不是相邻档；"
+                "不能按当前算法配置反推。"
+            ),
+            evidence_ids=candidate_evidence,
+        )
+        block_specs.append(
+            ("REASON", focus_fact_id)
         )
         risk_parts = []
         if not eligibility.startswith("资格核验：PASS；"):
@@ -2605,11 +3026,7 @@ def _build_tier_explanation_skeleton(
                 add_fact(
                     "tier_risk",
                     "；".join(risk_parts) + "。",
-                    evidence_ids=tuple(
-                        _unique(
-                            (*candidate_evidence, *risk_evidence)
-                        )
-                    ),
+                    evidence_ids=combined_evidence,
                 ),
             )
         )
@@ -2681,6 +3098,7 @@ def _build_tier_explanation_skeleton(
         citations=ordered_citations,
         candidate_ref=candidate_ref,
         basis_recorded=basis_recorded,
+        focus_fact_id=focus_fact_id,
     )
 
 
@@ -2696,6 +3114,11 @@ def _tier_skeleton_json(
                 "kind": str(block.get("kind") or ""),
                 "fact_ids": list(
                     _string_tuple(block.get("fact_refs"))
+                ),
+                "focus": (
+                    bool(skeleton.focus_fact_id)
+                    and skeleton.focus_fact_id
+                    in _string_tuple(block.get("fact_refs"))
                 ),
             }
             for block in blocks
@@ -3723,7 +4146,18 @@ def _render_model_answer(
             raise ReportExplainRejected(
                 "TIER_EXPLANATION_FACT_DUPLICATED"
             )
-        if not 150 <= len(body_text) <= 250:
+        if (
+            tier_skeleton.focus_fact_id
+            and (
+                len(blocks) < 2
+                or tier_skeleton.focus_fact_id
+                not in blocks[1]["fact_refs"]
+            )
+        ):
+            raise ReportExplainRejected(
+                "TIER_EXPLANATION_FOCUS_INVALID"
+            )
+        if not 100 <= len(body_text) <= 250:
             raise ReportExplainRejected(
                 "TIER_EXPLANATION_LENGTH_INVALID"
             )

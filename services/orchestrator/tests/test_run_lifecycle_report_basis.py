@@ -107,9 +107,9 @@ def _limited_reorganization_answer(request):
     skeleton = json.loads(request.answer_skeleton_json)
     prefixes = (
         "分档结论：",
-        "分档规则：",
-        "说明：",
-        "可信度与风险：",
+        "主要原因：",
+        "补充说明：",
+        "风险提示：",
     )
     return ReportAnswerDraft(
         status="ANSWERED",
@@ -596,29 +596,23 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertIn("策略分档：稳", explanation.answer)
         self.assertNotIn("综合实力强", explanation.answer)
         self.assertNotIn("该专业组保证录取", explanation.answer)
-        self.assertIn("20%", explanation.answer)
-        self.assertIn("50%", explanation.answer)
         self.assertIn("80%", explanation.answer)
         self.assertIn("99%", explanation.answer)
         self.assertIn("2024", explanation.answer)
-        self.assertIn(
-            "系统目前只有2024年历史录取数据",
-            explanation.answer,
-        )
+        self.assertIn("2024一年可用历史", explanation.answer)
         self.assertNotIn("命中强度", explanation.answer)
         self.assertNotIn("时效权重", explanation.answer)
         self.assertNotIn("原始概率", explanation.answer)
         self.assertNotIn("1%–99%", explanation.answer)
-        self.assertIn("缺失", explanation.answer)
         self.assertIn("2022", explanation.answer)
         self.assertIn("2023", explanation.answer)
         self.assertIn("估计可信度", explanation.answer)
         self.assertIn("低", explanation.answer)
-        self.assertIn("缺失历史年份", explanation.answer)
-        self.assertIn("冲档", explanation.answer)
+        self.assertIn("缺失2022、2023年", explanation.answer)
         self.assertIn("保档", explanation.answer)
         self.assertIn("稳拿保底", explanation.answer)
         self.assertIn("不保证录取", explanation.answer)
+        self.assertNotIn("冲档20%–50%", explanation.answer)
         self.assertEqual(
             explanation.answer.count("策略分档："),
             1,
@@ -725,7 +719,7 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertIsNotNone(explanation)
         self.assertEqual(explanation.status, "ANSWERED")
         self.assertFalse(explanation.degraded)
-        self.assertIn("20%", explanation.answer)
+        self.assertIn("80%", explanation.answer)
         self.assertIn("历史估计概率99%", explanation.answer)
         self.assertIn("估计可信度：低", explanation.answer)
         self.assertIn("不保证录取", explanation.answer)
@@ -751,23 +745,23 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(explanation.status, "ANSWERED")
         self.assertFalse(explanation.degraded)
         self.assertTrue(explanation.answer.startswith("分档结论："))
-        self.assertIn("分档规则：", explanation.answer)
-        self.assertIn("说明：", explanation.answer)
-        self.assertIn("可信度与风险：", explanation.answer)
-        self.assertNotIn("概率依据：", explanation.answer)
+        self.assertIn("主要原因：", explanation.answer)
+        self.assertIn("补充说明：", explanation.answer)
         self.assertNotIn("命中强度", explanation.answer)
-        self.assertIn("20%", explanation.answer)
+        self.assertIn("80%", explanation.answer)
         self.assertIn("历史估计概率99%", explanation.answer)
         self.assertIn("不保证录取", explanation.answer)
-        self.assertEqual(len(explanation.blocks), 4)
+        self.assertEqual(len(explanation.blocks), 3)
         self.assertEqual(len(model.answer_requests), 1)
         skeleton = json.loads(
             model.answer_requests[0].answer_skeleton_json
         )
-        self.assertEqual(len(skeleton), 4)
+        self.assertEqual(len(skeleton), 3)
         self.assertTrue(
             all(block["fact_ids"] for block in skeleton)
         )
+        self.assertTrue(skeleton[0]["focus"] is False)
+        self.assertTrue(skeleton[1]["focus"] is True)
 
     async def test_tier_explanation_rejects_model_invented_reason(
         self,
@@ -786,7 +780,9 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(explanation.status, "ANSWERED")
         self.assertFalse(explanation.degraded)
         self.assertNotIn("学校综合实力强", explanation.answer)
-        self.assertIn("分档规则：", explanation.answer)
+        self.assertNotIn("分档规则：", explanation.answer)
+        self.assertIn("80%保档门槛", explanation.answer)
+        self.assertIn("未达到保档最低2年要求", explanation.answer)
         self.assertIn("历史估计概率99%", explanation.answer)
 
     async def test_tier_explanation_uses_skeleton_when_model_rewrite_fails(
@@ -810,7 +806,8 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(explanation.status, "ANSWERED")
         self.assertFalse(explanation.degraded)
         self.assertEqual(explanation.degradation_reason, "")
-        self.assertIn("分档规则：", explanation.answer)
+        self.assertIn("80%保档门槛", explanation.answer)
+        self.assertIn("未达到保档最低2年要求", explanation.answer)
         self.assertIn("历史估计概率99%", explanation.answer)
         self.assertIn("不保证录取", explanation.answer)
         self.assertNotIn("本次回答使用安全降级内容", explanation.answer)
@@ -831,16 +828,14 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertIsNotNone(explanation)
         self.assertEqual(explanation.status, "ANSWERED")
         self.assertFalse(explanation.degraded)
-        self.assertIn(
-            "系统根据近3年历史录取情况估算",
-            explanation.answer,
-        )
+        self.assertIn("50%–80%稳档区间", explanation.answer)
         self.assertNotIn("命中强度", explanation.answer)
         self.assertNotIn("时效权重", explanation.answer)
         self.assertNotIn("加权平均", explanation.answer)
         self.assertIn("估计可信度：高", explanation.answer)
-        self.assertIn("数据质量风险：无", explanation.answer)
-        self.assertGreaterEqual(len(explanation.answer), 150)
+        self.assertIn("2022、2023、2024三年可用历史", explanation.answer)
+        self.assertNotIn("冲档20%–50%", explanation.answer)
+        self.assertGreaterEqual(len(explanation.answer), 100)
         self.assertLessEqual(len(explanation.answer), 250)
         self.assertLessEqual(len(explanation.blocks), 4)
 
