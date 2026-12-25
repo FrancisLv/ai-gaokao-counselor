@@ -69,6 +69,11 @@ report-explain-hunan-2025-v0.2.3/
 面向人工签核的中文逐条说明见
 [`report-explain-hunan-2025-v0.2.3/review-questions-zh.md`](report-explain-hunan-2025-v0.2.3/review-questions-zh.md)。
 
+专用验收库的 STAGING release `rel_vp_d5061c4067507029d069c417` 另派生绑定目录
+`report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：继承已签核
+`v0.2.3` 的用例与审阅稿，只把 manifest 和两个 fixture 的 `release_id` 改为目标
+release，并重算 fixture 与绑定签核记录哈希。该目录的真实模型基线仍为 `NOT_RUN`。
+
 当前已签字的自然语言画像语义集：
 
 ```text

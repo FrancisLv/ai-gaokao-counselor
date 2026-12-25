@@ -16728,3 +16728,31 @@ v1 对照和分布/档位变化报告，确认通过并签署。
 - 隔离测试库的版本化 release 集成测试：准备、失败关闭、启用与回滚通过。
 - `make py-check py-test PY=...`：orchestrator 615 项、scripts 777 项通过
   （未配置真实库环境的用例按约定跳过）。
+
+## 511. 创建 STAGING release 并绑定已签核报告解释评测
+
+**日期与范围**：2026-12-26。Francis 确认在专用验收库执行
+`versioned-release-prepare`，并把已签核的 `report-explain-hunan-2025-v0.2.3`
+绑定到目标 release；真实模型调用前仍需单独确认费用上限。
+
+### 产物
+
+- 从 `rel_rule_set_752812ae5136ae9a61bc` 创建 STAGING release
+  `rel_vp_d5061c4067507029d069c417`：
+  - `probability_algorithm_version=weighted-hit-v2`；
+  - `probability_parameter_version=weighted-hit-v2-defaults`；
+  - `report_explain_contract_version=report-explain-v2`；
+  - 未写入任何 `ACTIVATE`/`ROLLBACK`，active release 保持不变。
+- 新增不可变绑定目录
+  `data/golden/report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：
+  - `cases.jsonl` 与 `review-questions-zh.md` 原样继承；
+  - `parent-report.json` 与 `eligibility-artifact.json` 只替换为目标 release；
+  - 更新两个 fixture、绑定签核记录及 manifest 哈希；
+  - `owner_status=SIGNED_OFF` 明确继承自原 `v0.2.3`，真实模型状态仍为 `NOT_RUN`。
+- 原 `report-explain-hunan-2025-v0.2.3/` 和所有 draft 目录保持不变。
+
+### 验证
+
+- 新绑定目录加载校验通过：12 条、release 身份一致、fixture 哈希一致。
+- 契约 fixture 评测：`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`，
+  `authoritative_quality=false`，未冒充真实模型质量。
