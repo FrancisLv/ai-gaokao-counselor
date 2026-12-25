@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   advisoryAffectedMajorCount,
   canExportPdf,
+  candidateBasisRows,
+  candidateProbabilityLabel,
+  candidateSections,
   candidateTierGroups,
   candidateIntroduction,
   pdfExportLabel,
@@ -14,6 +17,7 @@ import {
   visibleMajorAdvisories,
 } from "./model";
 import type { CandidateSection } from "./model";
+import type { FormalReportSection, RunView } from "../api/types";
 
 describe("历史范围展示", () => {
   it("普通报告不添加历史清单", () => {
@@ -81,6 +85,135 @@ describe("candidateIntroduction", () => {
         "该专业组适合继续核对组内专业限制。",
     );
     expect(introduction).not.toMatch(/2022|2023|2024|630|6100|624|6798/);
+  });
+});
+
+describe("完整报告的概率与分档依据", () => {
+  const run = (sections: Array<Record<string, unknown>>): RunView =>
+    ({
+      runId: "run-1",
+      sessionId: "session-1",
+      taskKind: "GENERATE_PLAN",
+      state: "SUCCEEDED",
+      stage: "DONE",
+      stateVersion: 1,
+      releaseId: "rel-v1",
+      formalResult: {
+        resultVersion: "result-1",
+        resultKind: "V1_FORMAL",
+        releaseId: "rel-v1",
+        confirmedProfileVersion: "profile-1",
+        verificationStatus: "PASS",
+        citationCoverage: 1,
+        resultState: "ACTIVE",
+        disclaimer: "",
+        riskNotice: "",
+        noAdmissionGuarantee: "",
+        report: {
+          reportVersion: "m5b-report-v1",
+          generationMode: "DETERMINISTIC",
+          claimIds: [],
+          unverifiedFacts: [],
+          sections: sections as unknown as FormalReportSection[],
+        },
+      },
+    }) as RunView;
+
+  it("读取结构化历史估计概率、可信度和完整依据，而不是解析旧正文", () => {
+    const view = run([
+          {
+            sectionKey: "candidate:5001|（203）",
+            title: "1. 北京工业大学（203）专业组",
+            body: "旧正文没有这些字段。",
+            citations: [],
+            probability: 0.99,
+            historicalEstimationProbability: 0.99,
+            strategyTier: "稳",
+            estimationConfidence: "低",
+            dataQualityRisks: ["MISSING_HISTORY_YEARS"],
+            probabilityAlgorithmVersion: "weighted-hit-v2",
+            probabilityParameterVersion: "weighted-hit-v2-defaults",
+            probabilityBasis: {
+              rawProbability: 1,
+              validYears: [2024],
+              missingYears: [2022, 2023],
+              windowYears: 3,
+              rushThreshold: 0.2,
+              stableThreshold: 0.5,
+              safeThreshold: 0.8,
+              years: [
+                {
+                  year: 2024,
+                  hitStrength: 1,
+                  timeWeight: 1,
+                  mappingConfidence: 1,
+                },
+              ],
+            },
+            strategyTierBasis: {
+              strategyTier: "稳",
+              thresholds: {
+                rushMin: 0.2,
+                stableMin: 0.5,
+                safeMin: 0.8,
+              },
+              gate: {
+                safeTierEligible: false,
+                safeGuardEligible: false,
+                blockingReasons: ["INSUFFICIENT_HISTORY_YEARS"],
+              },
+            },
+          },
+    ]);
+    const candidate = candidateSections(view)[0];
+
+    expect(candidate.probability).toBe("99");
+    expect(candidate.probabilityValue).toBe(99);
+    expect(candidate.tier).toBe("稳");
+    expect(candidateProbabilityLabel(candidate)).toBe("历史估计概率");
+    expect(candidateBasisRows(candidate)).toEqual(
+      expect.arrayContaining([
+        { label: "估计可信度", value: "低" },
+        expect.objectContaining({
+          label: "分档阈值",
+          value: expect.stringContaining("冲 20%"),
+        }),
+        expect.objectContaining({
+          label: "数据质量风险",
+          value: "缺失历史年份",
+        }),
+        expect.objectContaining({
+          label: "算法版本",
+          value: "weighted-hit-v2 / weighted-hit-v2-defaults",
+        }),
+        expect.objectContaining({
+          label: "逐年命中强度与权重",
+          value: expect.stringContaining("2024"),
+        }),
+      ]),
+    );
+  });
+
+  it("旧报告保留原概率并明确提示分档依据缺失", () => {
+    const view = run([
+          {
+            sectionKey: "candidate:4001|01",
+            title: "1. 北京科技大学 01专业组",
+            body: "录取概率约 75%，策略分档：稳。",
+            citations: [],
+            probabilityAlgorithmVersion: "weighted-hit-v1",
+          },
+    ]);
+    const candidate = candidateSections(view)[0];
+
+    expect(candidate.probability).toBe("75");
+    expect(candidate.tier).toBe("稳");
+    expect(candidateProbabilityLabel(candidate)).toBe(
+      "专业组录取概率",
+    );
+    expect(candidateBasisRows(candidate)).toEqual([
+      { label: "分档依据", value: "该报告未记录分档依据" },
+    ]);
   });
 });
 

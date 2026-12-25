@@ -98,13 +98,17 @@ func validateManifest(root string, manifest DatasetManifest) error {
 	if manifest.CohortFile != "cohort.json" {
 		return fmt.Errorf("cohort_file must be cohort.json")
 	}
-	for name, value := range map[string]string{
-		"dataset_sha256": manifest.DatasetSHA256,
-		"cases_sha256":   manifest.CasesSHA256,
-		"cohort_sha256":  manifest.CohortSHA256,
-	} {
-		if !isSHA256(value) {
-			return fmt.Errorf("%s is invalid", name)
+	hashes := []struct {
+		name  string
+		value string
+	}{
+		{name: "dataset_sha256", value: manifest.DatasetSHA256},
+		{name: "cases_sha256", value: manifest.CasesSHA256},
+		{name: "cohort_sha256", value: manifest.CohortSHA256},
+	}
+	for _, item := range hashes {
+		if !isSHA256(item.value) {
+			return fmt.Errorf("%s is invalid", item.name)
 		}
 	}
 	if manifest.EvaluationContractVersion != "history-probability-eval-v1" {
@@ -143,6 +147,14 @@ func validateManifest(root string, manifest DatasetManifest) error {
 	}
 	if len(manifest.BoundaryProbe.CaseIDs) == 0 {
 		return fmt.Errorf("boundary_probe.case_ids must not be empty")
+	}
+	if probeVersion := strings.TrimSpace(
+		manifest.BoundaryProbe.ParameterVersion,
+	); probeVersion != "" &&
+		probeVersion == manifest.ProbabilityParameterVersion {
+		return fmt.Errorf(
+			"boundary_probe.parameter_version must differ from the release parameter identity",
+		)
 	}
 	if manifest.CaseCount < 1 {
 		return fmt.Errorf("case_count must be positive")

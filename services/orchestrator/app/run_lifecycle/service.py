@@ -9,7 +9,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any, AsyncIterator, Protocol
 from uuid import UUID, uuid4
@@ -153,6 +153,10 @@ from app.run_lifecycle.report import (
     filter_stripped_report_claims,
 )
 from app.run_lifecycle.release_runtime import (
+    PROBABILITY_ALGORITHM_V1,
+    PROBABILITY_ALGORITHM_V2,
+    RELEASE_FALLBACK_ORDER_SQL,
+    RUNTIME_RELEASE_SWITCH_SELECTION_SQL,
     ReleaseRuntimeConfigError,
     load_release_runtime_config,
 )
@@ -220,6 +224,134 @@ def _requests_unsupported_special_plan(text: str) -> bool:
     return (
         _UNSUPPORTED_SPECIAL_PLAN_PATTERN.search(text) is not None
         and _NEGATED_SPECIAL_PLAN_PATTERN.search(text) is None
+    )
+
+
+def _require_estimate_prob_identity(
+    estimate,
+    source_candidates,
+    release_runtime,
+    *,
+    report_year: int,
+) -> None:
+    expected_algorithm = (
+        release_runtime.probability_algorithm_version
+    )
+    expected_parameter = (
+        release_runtime.probability_parameter_version
+    )
+    if expected_algorithm == PROBABILITY_ALGORITHM_V1:
+        allowed_versions = {"", PROBABILITY_ALGORITHM_V1}
+        if (
+            estimate.basis.probability_algorithm_version
+            not in allowed_versions
+            or estimate.basis.probability_parameter_version != ""
+        ):
+            raise RunLifecycleError(
+                "VALIDATION_FAILED",
+                "EstimateProb 返回算法版本与 release 绑定不一致",
+            )
+        for item in source_candidates:
+            if (
+                item.prob.probability_algorithm_version
+                not in allowed_versions
+                or item.prob.probability_parameter_version != ""
+            ):
+                raise RunLifecycleError(
+                    "VALIDATION_FAILED",
+                    "候选概率版本与 release 绑定不一致",
+                )
+        return
+    if expected_algorithm != PROBABILITY_ALGORITHM_V2:
+        raise RunLifecycleError(
+            "VALIDATION_FAILED",
+            "release 绑定了不支持的算法版本",
+        )
+    parameters = release_runtime.probability_parameters
+    if not isinstance(parameters, Mapping):
+        raise RunLifecycleError(
+            "VALIDATION_FAILED",
+            "release 未绑定概率参数身份",
+        )
+    if (
+        estimate.basis.probability_algorithm_version
+        != PROBABILITY_ALGORITHM_V2
+        or estimate.basis.probability_parameter_version
+        != expected_parameter
+    ):
+        raise RunLifecycleError(
+            "VALIDATION_FAILED",
+            "EstimateProb 返回算法版本与 release 绑定不一致",
+        )
+    for item in source_candidates:
+        if (
+            item.prob.probability_algorithm_version
+            != PROBABILITY_ALGORITHM_V2
+            or item.prob.probability_parameter_version
+            != expected_parameter
+        ):
+            raise RunLifecycleError(
+                "VALIDATION_FAILED",
+                "候选概率版本与 release 绑定不一致",
+            )
+        if not item.prob.HasField("probability_basis"):
+            raise RunLifecycleError(
+                "VALIDATION_FAILED",
+                "候选缺少概率依据",
+            )
+        basis = item.prob.probability_basis
+        if (
+            basis.window_years != parameters.get("window_years")
+            or basis.min_safe_guard_years
+            != parameters.get("min_safe_guard_years")
+            or basis.high_confidence_years
+            != parameters.get("high_confidence_years")
+            or basis.report_year != report_year
+            or not _same_number(
+                basis.decay_factor,
+                parameters.get("decay_factor"),
+            )
+            or not _same_number(
+                basis.critical_margin,
+                parameters.get("critical_margin"),
+            )
+            or not _same_number(
+                basis.hit_strength_band_width,
+                parameters.get("hit_strength_band_width"),
+            )
+            or not _same_number(
+                basis.rush_threshold,
+                parameters.get("rush_threshold"),
+            )
+            or not _same_number(
+                basis.stable_threshold,
+                parameters.get("stable_threshold"),
+            )
+            or not _same_number(
+                basis.safe_threshold,
+                parameters.get("safe_threshold"),
+            )
+            or not _same_number(
+                basis.min_mapping_confidence,
+                parameters.get("min_mapping_confidence"),
+            )
+        ):
+            raise RunLifecycleError(
+                "VALIDATION_FAILED",
+                "候选概率参数与 release 绑定不一致",
+            )
+
+
+def _same_number(actual: float, expected: Any) -> bool:
+    return (
+        isinstance(expected, (int, float))
+        and not isinstance(expected, bool)
+        and math.isclose(
+            float(actual),
+            float(expected),
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        )
     )
 
 _CONVERSATION_CITIES = (
@@ -6718,34 +6850,12 @@ class RunLifecycle:
                 )
             if not source_candidates:
                 raise RunLifecycleError("NO_RELIABLE_DATA", "算法未返回可用候选")
-            if (
-                release_runtime.probability_algorithm_version
-                == "weighted-hit-v2"
-            ):
-                expected_parameter = (
-                    release_runtime.probability_parameter_version
-                )
-                if (
-                    estimate.basis.probability_algorithm_version
-                    != "weighted-hit-v2"
-                    or estimate.basis.probability_parameter_version
-                    != expected_parameter
-                ):
-                    raise RunLifecycleError(
-                        "VALIDATION_FAILED",
-                        "EstimateProb 返回算法版本与 release 绑定不一致",
-                    )
-                for item in source_candidates:
-                    if (
-                        item.prob.probability_algorithm_version
-                        != "weighted-hit-v2"
-                        or item.prob.probability_parameter_version
-                        != expected_parameter
-                    ):
-                        raise RunLifecycleError(
-                            "VALIDATION_FAILED",
-                            "候选概率版本与 release 绑定不一致",
-                        )
+            _require_estimate_prob_identity(
+                estimate,
+                source_candidates,
+                release_runtime,
+                report_year=int(algo_input["year"]),
+            )
             source_by_identity: dict[tuple[str, str], float] = {}
             for item in source_candidates:
                 identity = self._candidate_identity(item)
@@ -10193,65 +10303,30 @@ class RunLifecycle:
                         f"{category} {batch}的有效招生数据"
                     ),
                 )
-        if not scope_complete:
-            row = await (
-                await conn.execute(
-                    """
-                    SELECT r.release_id
-                    FROM release r
-                    WHERE r.release_id = COALESCE(
-                        (
-                            SELECT operation.release_id
-                            FROM runtime_release_operation operation
-                            WHERE operation.scope = 'default'
-                              AND operation.operation_type IN (
-                                  'ACTIVATE',
-                                  'ROLLBACK'
-                              )
-                            ORDER BY operation.operation_id DESC
-                            LIMIT 1
-                        ),
-                        (
-                            SELECT fallback.release_id
-                            FROM release fallback
-                            WHERE fallback.status = 'PUBLISHED'
-                              AND fallback.revoked_at IS NULL
-                            ORDER BY published_at DESC NULLS LAST,
-                                     created_at DESC, release_id DESC
-                            LIMIT 1
-                        )
-                    )
-                      AND r.status = 'PUBLISHED'
-                      AND r.revoked_at IS NULL
-                    LIMIT 1
-                    FOR SHARE
-                    """
-                )
-            ).fetchone()
-        else:
-            row = await (
-                await conn.execute(
-                    """
-                    SELECT r.release_id
-                    FROM release r
-                    WHERE r.release_id = COALESCE(
-                        (
-                            SELECT operation.release_id
-                            FROM runtime_release_operation operation
-                            WHERE operation.scope = 'default'
-                              AND operation.operation_type IN (
-                                  'ACTIVATE',
-                                  'ROLLBACK'
-                              )
-                            ORDER BY operation.operation_id DESC
-                            LIMIT 1
-                        ),
-                        (
-                            SELECT fallback.release_id
-                            FROM release fallback
-                            WHERE fallback.status = 'PUBLISHED'
-                              AND fallback.revoked_at IS NULL
-                              AND EXISTS (
+        scope_params = (
+            scope_complete,
+            province,
+            application_year,
+            category,
+            category,
+            batch,
+            batch,
+        )
+        row = await (
+            await conn.execute(
+                f"""
+                SELECT r.release_id
+                FROM release r
+                WHERE r.release_id = COALESCE(
+                    {RUNTIME_RELEASE_SWITCH_SELECTION_SQL},
+                    (
+                        SELECT fallback.release_id
+                        FROM release fallback
+                        WHERE fallback.status = 'PUBLISHED'
+                          AND fallback.revoked_at IS NULL
+                          AND (
+                              %s = FALSE
+                              OR EXISTS (
                                   SELECT 1
                                   FROM release_scope fallback_scope
                                   WHERE fallback_scope.release_id =
@@ -10267,14 +10342,16 @@ class RunLifecycle:
                                         OR fallback_scope.batch = %s
                                     )
                               )
-                            ORDER BY published_at DESC NULLS LAST,
-                                     created_at DESC, release_id DESC
-                            LIMIT 1
-                        )
+                          )
+                        ORDER BY {RELEASE_FALLBACK_ORDER_SQL}
+                        LIMIT 1
                     )
-                      AND r.status = 'PUBLISHED'
-                      AND r.revoked_at IS NULL
-                      AND EXISTS (
+                )
+                  AND r.status = 'PUBLISHED'
+                  AND r.revoked_at IS NULL
+                  AND (
+                      %s = FALSE
+                      OR EXISTS (
                           SELECT 1
                           FROM release_scope s
                           WHERE s.release_id = r.release_id
@@ -10289,25 +10366,13 @@ class RunLifecycle:
                                 OR s.batch = %s
                             )
                       )
-                    LIMIT 1
-                    FOR SHARE
-                    """,
-                    (
-                        province,
-                        application_year,
-                        category,
-                        category,
-                        batch,
-                        batch,
-                        province,
-                        application_year,
-                        category,
-                        category,
-                        batch,
-                        batch,
-                    ),
-                )
-            ).fetchone()
+                  )
+                LIMIT 1
+                FOR SHARE
+                """,
+                (*scope_params, *scope_params),
+            )
+        ).fetchone()
         if row is None:
             if scope_complete:
                 existence = await (

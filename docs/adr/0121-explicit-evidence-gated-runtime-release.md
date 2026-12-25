@@ -20,6 +20,10 @@
 - 启用前必须同时校验五类证据且身份/哈希匹配：算法 golden、分布门禁、真实模型解释
   评测、真实模型基线状态、人工签核。任何一项缺失、未签核、fixture 或版本不匹配都
   失败关闭，且真实模型评测必须是已持久化的 `REAL_MODEL` EvalRun。
+- 证据必须来自真实非全零提交且 `worktree_dirty=false`；算法与解释评测的 `git_sha`
+  必须一致。真实模型解释评测要求全部可回答且非降级的 `ANSWERED` 样本都有
+  provider-backed 执行，不能以单条真实调用混合 fixture 通过。release、golden、
+  分布报告和实际算法响应中的阈值参数必须一致。
 - 发布、切换与回滚写入只追加的 `runtime_release_operation`：记录操作身份、目标/
   前一 release、三类版本、证据引用与 bundle hash。`ACTIVATE` 与 `ROLLBACK` 的最新
   记录决定后续新 run 的 active release；无操作记录时回退到原“最新 PUBLISHED”规则。

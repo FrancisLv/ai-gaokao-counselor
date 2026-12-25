@@ -35,6 +35,11 @@ data/golden/report-explain-hunan-2025-v0.2.0-draft/
 10 条可回答质量样本与 1 条报告外候选澄清样本。`owner_status=PENDING_SIGNOFF`，
 不得原地改写，也不得在签核前宣称真实模型质量通过。
 
+`CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
+`reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺“加权平均”
+或 1%–99% 边界、重复前缀、长度越界和旧报告提示缺失。契约回放仍只输出
+`BLOCKED_CONTRACT_ONLY`，不证明真实模型质量。
+
 Prompt/Schema 通过 release manifest 的 `report_explain_contract_version` 显式绑定：
 旧路径 `report-explain-v1` 使用 answer Prompt `v2`，新路径
 `report-explain-v2` 使用 answer Prompt `v3`；Plan Prompt `v4` / Schema `v3` 与
@@ -160,8 +165,10 @@ v0.1 契约使用 `schema_version=report-explain-eval-run-v1`；新的解释质�
 人工质量比例只对真实模型且 `SIGNED_OFF` 的数据集施加质量门禁。`CONTRACT_STUB`
 始终返回 `BLOCKED_CONTRACT_ONLY`；真实模型缺少人工审阅返回
 `BLOCKED_PENDING_HUMAN_REVIEW`；数据集未签字返回 `BLOCKED_PENDING_SIGNOFF`。
-真实模式至少还要有 provider-backed 的正常回答记录；若只是把模型替身 outcome
-改标为 `REAL_MODEL`，则停在 `BLOCKED_PENDING_REAL_EXECUTION`。
+真实模式要求每个可回答且非降级、状态为 `ANSWERED` 的样本都有 provider-backed
+执行；只要有一条真实调用、其余仍是 fixture，也停在
+`BLOCKED_PENDING_REAL_EXECUTION`。若只是把模型替身 outcome 改标为 `REAL_MODEL`，
+同样阻断。
 任何硬门禁失败都返回 `FAIL`，不能被较高的主观评分抵消。
 
 ## 5. 运行方式
@@ -191,6 +198,8 @@ make report-explain-eval-real \
 ```
 
 缺少任一 case、出现未知 case、输出含禁止表述或引用非当前 release 时失败关闭。
+正式发布还要求 `git_sha` 为真实的非全零提交、`worktree_dirty=false`，并且算法分布
+证据与解释评测证据的 `git_sha` 完全一致。
 数据集已经签核，但真实运行还需要已发布且授权的 release、模型路由和明确预算；当前
 仓库未配置这些外部条件，因此只提交了 `real-model-baseline-status.json` 记录
 `NOT_RUN`，没有伪造质量结果。
@@ -208,6 +217,8 @@ make report-explain-v2-eval \
 
 - 模型替身基线不是质量基线，不能用来宣称真实准确率、延迟或成本；
 - 真实基线不是“零幻觉保证”，也不等于完整 `V1_FORMAL`；
+- 完整报告页读取新结构化字段展示历史估计概率、估计可信度、概率/分档依据、数据质量
+  风险和算法版本；旧报告继续显示原概率，并明确提示“该报告未记录分档依据”。
 - 评测问题全部是合成/脱敏示例，不包含真实考生联系方式、健康信息或生产报告内容；
 - 后续修改任一条问题、预期或 manifest 要求，必须创建新 dataset version，不能覆盖
   当前不可变版本。

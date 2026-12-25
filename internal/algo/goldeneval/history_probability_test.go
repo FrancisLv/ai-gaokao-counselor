@@ -8,7 +8,7 @@ import (
 func TestEvaluateGoldenDatasetCoversProbabilityAndTierGates(t *testing.T) {
 	datasetDir := filepath.Join(
 		"..", "..", "..", "data", "golden",
-		"history-probability-hunan-2025-v0.1.0-draft",
+		"history-probability-hunan-2025-v0.1.1-draft",
 	)
 
 	report, err := EvaluateGoldenDataset(datasetDir, Options{
@@ -18,7 +18,7 @@ func TestEvaluateGoldenDatasetCoversProbabilityAndTierGates(t *testing.T) {
 		t.Fatalf("EvaluateGoldenDataset: %v", err)
 	}
 
-	if report.DatasetVersion != "history-probability-hunan-2025-v0.1.0-draft" {
+	if report.DatasetVersion != "history-probability-hunan-2025-v0.1.1-draft" {
 		t.Fatalf("DatasetVersion = %q", report.DatasetVersion)
 	}
 	if report.HardGateStatus != "PASS" {
@@ -30,8 +30,8 @@ func TestEvaluateGoldenDatasetCoversProbabilityAndTierGates(t *testing.T) {
 	if report.AuthoritativeQuality {
 		t.Fatal("未签核草稿不得成为权威质量证明")
 	}
-	if report.Metrics.CaseCount != 9 || report.Metrics.PassedCaseCount != 9 {
-		t.Fatalf("case metrics = %+v, want 9/9", report.Metrics)
+	if report.Metrics.CaseCount != 10 || report.Metrics.PassedCaseCount != 10 {
+		t.Fatalf("case metrics = %+v, want 10/10", report.Metrics)
 	}
 	if !report.Checks.Monotonicity ||
 		!report.Checks.ProbabilityBounds ||

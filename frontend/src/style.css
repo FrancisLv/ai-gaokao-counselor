@@ -2559,6 +2559,59 @@ button {
   line-height: 1.6;
 }
 
+.candidate-basis {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e3e9f2;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.candidate-basis summary {
+  color: #285f9f;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.candidate-basis dl {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0;
+}
+
+.candidate-basis dl > div {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.candidate-basis dt {
+  color: #6d788c;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.candidate-basis dd {
+  margin: 0;
+  color: #354155;
+  font-size: 11px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.candidate-basis-missing {
+  margin: 10px 0 0;
+}
+
+.school-probability .confidence {
+  display: block;
+  margin-top: 5px;
+  color: #7b8494;
+  font-size: 10px;
+  text-align: center;
+}
+
 .school-detail {
   width: min(1080px, calc(100% - 64px));
   margin: 0 auto;

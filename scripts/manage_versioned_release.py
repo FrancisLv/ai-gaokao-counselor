@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
-import json
 from pathlib import Path
 import sys
 from typing import Any
@@ -25,16 +23,14 @@ for path in (ORCHESTRATOR_PB, ORCHESTRATOR):
 from app.run_lifecycle.release_runtime import (  # noqa: E402
     CURRENT_RELEASE_RUNTIME_CONFIG,
     PROBABILITY_ALGORITHM_V2,
+    RELEASE_FALLBACK_ORDER_SQL,
+    RUNTIME_RELEASE_SWITCH_SELECTION_SQL,
     ReleaseRuntimeConfig,
     ReleaseRuntimeConfigError,
     resolve_release_runtime_config,
 )
 from app.run_lifecycle.report_explain_contract import (  # noqa: E402
     CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
-    answer_schema,
-    plan_schema,
-    report_explain_contract_identity,
-    report_explain_prompt_contract,
 )
 from eval.eval_run import verify_eval_run  # noqa: E402
 from eval.versioned_release import (  # noqa: E402
@@ -43,13 +39,19 @@ from eval.versioned_release import (  # noqa: E402
     VersionedReleaseEvidenceError,
     build_release_manifest,
     canonical_manifest_sha256,
-    prompt_template_sha256,
-    response_schema_sha256,
+    load_algorithm_golden_parameters,
     sha256_json,
     validate_activation_evidence,
     validate_algorithm_golden,
     validate_release_manifest,
     versioned_release_id,
+)
+from versioned_release_content import (  # noqa: E402
+    copy_release_configuration,
+)
+from versioned_release_contracts import (  # noqa: E402
+    ensure_report_explain_contract,
+    verify_contract_records,
 )
 
 
@@ -58,85 +60,9 @@ ROLLBACK_EVIDENCE_KIND = "ROLLBACK_DECISION"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description=(
-            "版本化概率算法与报告解释契约的发布、切换和回滚"
-        )
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    from versioned_release_cli import parse_args as _parse_args
 
-    prepare = subparsers.add_parser(
-        "prepare",
-        help="创建内容哈希 STAGING release 并复制基础 release 配置",
-    )
-    prepare.add_argument("--dsn", required=True)
-    prepare.add_argument("--base-release-id", required=True)
-    prepare.add_argument("--actor", required=True)
-    prepare.add_argument(
-        "--algorithm-golden",
-        type=Path,
-        required=True,
-    )
-    prepare.add_argument(
-        "--parameter-version",
-        default=(
-            CURRENT_RELEASE_RUNTIME_CONFIG.probability_parameter_version
-        ),
-    )
-    prepare.add_argument(
-        "--report-explain-contract",
-        default=CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
-    )
-
-    activate = subparsers.add_parser(
-        "activate",
-        help="校验完整证据后发布并切换到目标 release",
-    )
-    activate.add_argument("--dsn", required=True)
-    activate.add_argument("--release-id", required=True)
-    activate.add_argument("--actor", required=True)
-    activate.add_argument(
-        "--algorithm-golden",
-        type=Path,
-        required=True,
-    )
-    activate.add_argument(
-        "--distribution-gate",
-        type=Path,
-        required=True,
-    )
-    activate.add_argument(
-        "--report-explain-eval",
-        type=Path,
-        required=True,
-    )
-    activate.add_argument(
-        "--real-model-baseline",
-        type=Path,
-        required=True,
-    )
-    activate.add_argument(
-        "--human-signoff",
-        type=Path,
-        required=True,
-    )
-
-    rollback = subparsers.add_parser(
-        "rollback",
-        help="追加回退操作，不修改历史 release、run 或报告",
-    )
-    rollback.add_argument("--dsn", required=True)
-    rollback.add_argument("--actor", required=True)
-    rollback.add_argument("--reason", required=True)
-    rollback.add_argument("--to-release-id")
-    rollback.add_argument("--evidence", type=Path)
-
-    status = subparsers.add_parser(
-        "status",
-        help="显示当前 active release 与版本绑定",
-    )
-    status.add_argument("--dsn", required=True)
-    return parser.parse_args(argv)
+    return _parse_args(argv)
 
 
 def _sha256_file(path: Path) -> str:
@@ -173,675 +99,26 @@ def _current_active_release_id(
     conn,
 ) -> str | None:
     row = conn.execute(
-        """
+        f"""
         SELECT r.release_id
         FROM release r
         WHERE r.release_id = COALESCE(
-            (
-                SELECT operation.release_id
-                FROM runtime_release_operation operation
-                WHERE operation.scope = %s
-                  AND operation.operation_type IN (
-                      'ACTIVATE',
-                      'ROLLBACK'
-                  )
-                ORDER BY operation.operation_id DESC
-                LIMIT 1
-            ),
+            {RUNTIME_RELEASE_SWITCH_SELECTION_SQL},
             (
                 SELECT fallback.release_id
                 FROM release fallback
                 WHERE fallback.status = 'PUBLISHED'
                   AND fallback.revoked_at IS NULL
-                ORDER BY
-                    fallback.published_at DESC NULLS LAST,
-                    fallback.created_at DESC,
-                    fallback.release_id DESC
+                ORDER BY {RELEASE_FALLBACK_ORDER_SQL}
                 LIMIT 1
             )
         )
           AND r.status = 'PUBLISHED'
           AND r.revoked_at IS NULL
         LIMIT 1
-        """,
-        (DEFAULT_SCOPE,),
+        """
     ).fetchone()
     return str(row["release_id"]) if row is not None else None
-
-
-def _copy_statement(
-    conn,
-    *,
-    table: str,
-    columns: tuple[str, ...],
-    base_release_id: str,
-    target_release_id: str,
-) -> None:
-    target_columns = ", ".join(columns)
-    source_columns = ", ".join(columns[1:])
-    conn.execute(
-        f"""
-        INSERT INTO {table} ({target_columns})
-        SELECT %s, {source_columns}
-        FROM {table}
-        WHERE release_id = %s
-        ON CONFLICT DO NOTHING
-        """,
-        (target_release_id, base_release_id),
-    )
-
-
-def _copy_release_configuration(
-    conn,
-    *,
-    base_release_id: str,
-    target_release_id: str,
-    actor: str,
-) -> None:
-    statements = (
-        (
-            "release_scope",
-            (
-                "release_id",
-                "province",
-                "application_year",
-                "category",
-                "batch",
-            ),
-        ),
-        (
-            "release_component",
-            (
-                "release_id",
-                "component_type",
-                "dataset_key",
-                "component_version",
-                "content_sha256",
-            ),
-        ),
-        (
-            "release_charter_rule_set",
-            ("release_id", "rule_set_id"),
-        ),
-        (
-            "region_preset_catalog",
-            (
-                "release_id",
-                "catalog_version",
-                "provinces",
-                "presets",
-            ),
-        ),
-        (
-            "release_policy_doc",
-            ("release_id", "doc_id", "chunk_set_version"),
-        ),
-        (
-            "release_policy_index",
-            (
-                "release_id",
-                "embedding_model",
-                "embedding_dim",
-                "index_version",
-            ),
-        ),
-        (
-            "release_policy_relevance",
-            (
-                "release_id",
-                "policy_version",
-                "min_vector_similarity",
-                "min_keyword_similarity",
-            ),
-        ),
-        (
-            "release_policy_rerank",
-            (
-                "release_id",
-                "enabled",
-                "model_name",
-                "config_version",
-                "timeout_ms",
-            ),
-        ),
-        (
-            "llm_prompt_template",
-            (
-                "release_id",
-                "prompt_template_key",
-                "prompt_template_version",
-                "system_template",
-                "user_template",
-                "template_sha256",
-                "status",
-                "published_at",
-                "revoked_at",
-                "created_at",
-            ),
-        ),
-        (
-            "llm_response_schema",
-            (
-                "release_id",
-                "response_schema_key",
-                "response_schema_version",
-                "schema_json",
-                "schema_sha256",
-                "status",
-                "published_at",
-                "revoked_at",
-                "created_at",
-            ),
-        ),
-        (
-            "llm_model_allowlist",
-            (
-                "release_id",
-                "model_id",
-                "provider",
-                "enabled",
-                "created_at",
-            ),
-        ),
-        (
-            "llm_role_route",
-            (
-                "release_id",
-                "role",
-                "route_version",
-                "primary_model_id",
-                "fallback_model_ids",
-                "max_output_tokens",
-                "timeout_ms",
-                "max_attempts",
-                "price_table_version",
-                "created_at",
-                "requires_response_schema",
-                "allowed_data_classes",
-                "allow_result_cache",
-            ),
-        ),
-        (
-            "rule_coverage",
-            (
-                "release_id",
-                "rule_type",
-                "scope",
-                "status",
-                "covered_data_sources",
-                "notes",
-                "created_at",
-            ),
-        ),
-        (
-            "rule_coverage_attestation",
-            (
-                "release_id",
-                "rule_type",
-                "scope",
-                "batch_id",
-                "source_snapshot_sha256",
-                "reviewed_by",
-                "reviewed_at",
-                "notes",
-                "review_plan_id",
-            ),
-        ),
-    )
-    for table, columns in statements:
-        _copy_statement(
-            conn,
-            table=table,
-            columns=columns,
-            base_release_id=base_release_id,
-            target_release_id=target_release_id,
-        )
-    rule_version_mapping = _copy_published_rules(
-        conn,
-        base_release_id=base_release_id,
-        target_release_id=target_release_id,
-        actor=actor,
-    )
-    _copy_rule_province_activation(
-        conn,
-        base_release_id=base_release_id,
-        target_release_id=target_release_id,
-        actor=actor,
-        rule_version_mapping=rule_version_mapping,
-    )
-    conn.execute(
-        "SELECT ensure_region_preset_catalog(%s)",
-        (target_release_id,),
-    )
-
-
-def _copy_published_rules(
-    conn,
-    *,
-    base_release_id: str,
-    target_release_id: str,
-    actor: str,
-) -> dict[str, str]:
-    rows = conn.execute(
-        """
-        SELECT rule_id, version, rule_key, rule_type, scope,
-               required_profile_fields, expression,
-               outcome_when_true, reason_code, valid_from, valid_to,
-               source_evidence, created_by, expression_version,
-               reviewed_by, reviewed_at, published_by, published_at
-        FROM rule_version
-        WHERE release_id = %s
-          AND review_status = 'PUBLISHED'
-          AND (valid_to IS NULL OR valid_to > clock_timestamp())
-        ORDER BY rule_id, version
-        """,
-        (base_release_id,),
-    ).fetchall()
-    now = datetime.now(timezone.utc)
-    next_versions: dict[str, int] = {}
-    mapping: dict[str, str] = {}
-    for row in rows:
-        if row["rule_id"] not in next_versions:
-            next_versions[row["rule_id"]] = conn.execute(
-                """
-                SELECT COALESCE(MAX(version), 0) + 1 AS version
-                FROM rule_version
-                WHERE rule_id = %s
-                """,
-                (row["rule_id"],),
-            ).fetchone()["version"]
-        next_version = next_versions[row["rule_id"]]
-        next_versions[row["rule_id"]] = next_version + 1
-        evidence = list(row["source_evidence"] or ())
-        for index, item in enumerate(evidence):
-            if not isinstance(item, dict):
-                raise VersionedReleaseEvidenceError(
-                    "rule source_evidence must contain objects"
-                )
-            evidence[index] = {
-                **item,
-                "release_id": target_release_id,
-            }
-        conn.execute(
-            """
-            INSERT INTO rule_version (
-                rule_id, version, rule_key, rule_type, scope,
-                required_profile_fields, expression,
-                outcome_when_true, reason_code, review_status,
-                valid_from, valid_to, release_id, source_evidence,
-                created_by, expression_version
-            ) VALUES (
-                %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, 'DRAFT', %s, %s, %s, %s, %s, %s
-            )
-            """,
-            (
-                row["rule_id"],
-                next_version,
-                row["rule_key"],
-                row["rule_type"],
-                Jsonb(row["scope"]),
-                Jsonb(row["required_profile_fields"]),
-                Jsonb(row["expression"]),
-                row["outcome_when_true"],
-                row["reason_code"],
-                row["valid_from"],
-                row["valid_to"],
-                target_release_id,
-                Jsonb(evidence),
-                row["created_by"] or actor,
-                row["expression_version"],
-            ),
-        )
-        mapping[
-            f"{row['rule_id']}@{row['version']}"
-        ] = f"{row['rule_id']}@{next_version}"
-        conn.execute(
-            """
-            UPDATE rule_version
-            SET review_status = 'REVIEWED',
-                reviewed_by = %s,
-                reviewed_at = %s
-            WHERE rule_id = %s
-              AND version = %s
-              AND release_id = %s
-            """,
-            (
-                row["reviewed_by"] or actor,
-                row["reviewed_at"] or now,
-                row["rule_id"],
-                next_version,
-                target_release_id,
-            ),
-        )
-        conn.execute(
-            """
-            UPDATE rule_version
-            SET review_status = 'PUBLISHED',
-                published_by = %s,
-                published_at = %s
-            WHERE rule_id = %s
-              AND version = %s
-              AND release_id = %s
-            """,
-            (
-                row["published_by"] or actor,
-                row["published_at"] or now,
-                row["rule_id"],
-                next_version,
-                target_release_id,
-            ),
-        )
-    return mapping
-
-
-def _copy_rule_province_activation(
-    conn,
-    *,
-    base_release_id: str,
-    target_release_id: str,
-    actor: str,
-    rule_version_mapping: dict[str, str],
-) -> None:
-    rows = conn.execute(
-        """
-        SELECT province, application_year, status,
-               adapter_version, adapter_sha256,
-               plan_snapshot_sha256, manifest,
-               rule_set_ids, rule_version_keys,
-               execution_snapshot_sha256s, data_revision_set_id
-        FROM rule_province_activation
-        WHERE release_id = %s
-          AND status = 'ACTIVE'
-        ORDER BY province, application_year
-        """,
-        (base_release_id,),
-    ).fetchall()
-    for row in rows:
-        old_keys = list(row["rule_version_keys"] or ())
-        missing = [
-            key for key in old_keys
-            if key not in rule_version_mapping
-        ]
-        if missing:
-            raise VersionedReleaseEvidenceError(
-                "active province rule version cannot be carried: "
-                + ", ".join(missing)
-            )
-        new_keys = [
-            rule_version_mapping[key]
-            for key in old_keys
-        ]
-        manifest = dict(row["manifest"] or {})
-        manifest["release_id"] = target_release_id
-        manifest["rule_version_keys"] = new_keys
-        manifest_sha256 = sha256_json(manifest)
-        conn.execute(
-            """
-            INSERT INTO rule_province_activation (
-                release_id, province, application_year, status,
-                adapter_version, adapter_sha256,
-                plan_snapshot_sha256, manifest_sha256, manifest,
-                rule_set_ids, rule_version_keys,
-                execution_snapshot_sha256s, data_revision_set_id,
-                activated_by, activation_reason,
-                activated_at, updated_at
-            ) VALUES (
-                %s, %s, %s, 'ACTIVE', %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                clock_timestamp(), clock_timestamp()
-            )
-            ON CONFLICT (release_id, province, application_year)
-            DO NOTHING
-            """,
-            (
-                target_release_id,
-                row["province"],
-                row["application_year"],
-                row["adapter_version"],
-                row["adapter_sha256"],
-                row["plan_snapshot_sha256"],
-                manifest_sha256,
-                Jsonb(manifest),
-                list(row["rule_set_ids"] or ()),
-                new_keys,
-                list(row["execution_snapshot_sha256s"] or ()),
-                row["data_revision_set_id"],
-                actor,
-                f"VERSIONED_RELEASE_COPY:{base_release_id}",
-            ),
-        )
-def _ensure_prompt(
-    conn,
-    *,
-    release_id: str,
-    key: str,
-    version: str,
-    system: str,
-    user: str,
-) -> None:
-    digest = prompt_template_sha256(system, user)
-    existing = conn.execute(
-        """
-        SELECT system_template, user_template, template_sha256
-        FROM llm_prompt_template
-        WHERE release_id = %s
-          AND prompt_template_key = %s
-          AND prompt_template_version = %s
-        """,
-        (release_id, key, version),
-    ).fetchone()
-    if existing is not None:
-        if (
-            existing["system_template"] != system
-            or existing["user_template"] != user
-            or existing["template_sha256"] != digest
-        ):
-            raise VersionedReleaseEvidenceError(
-                f"prompt conflict: {key}@{version}"
-            )
-        return
-    conn.execute(
-        """
-        INSERT INTO llm_prompt_template (
-            release_id, prompt_template_key,
-            prompt_template_version, system_template,
-            user_template, template_sha256
-        ) VALUES (%s, %s, %s, %s, %s, %s)
-        """,
-        (release_id, key, version, system, user, digest),
-    )
-
-
-def _ensure_schema(
-    conn,
-    *,
-    release_id: str,
-    key: str,
-    version: str,
-    schema: dict[str, Any],
-) -> None:
-    digest = response_schema_sha256(schema)
-    existing = conn.execute(
-        """
-        SELECT schema_sha256
-        FROM llm_response_schema
-        WHERE release_id = %s
-          AND response_schema_key = %s
-          AND response_schema_version = %s
-        """,
-        (release_id, key, version),
-    ).fetchone()
-    if existing is not None:
-        if existing["schema_sha256"] != digest:
-            raise VersionedReleaseEvidenceError(
-                f"schema conflict: {key}@{version}"
-            )
-        return
-    conn.execute(
-        """
-        INSERT INTO llm_response_schema (
-            release_id, response_schema_key,
-            response_schema_version, schema_json, schema_sha256
-        ) VALUES (%s, %s, %s, %s, %s)
-        """,
-        (
-            release_id,
-            key,
-            version,
-            Jsonb(schema),
-            digest,
-        ),
-    )
-
-
-def _ensure_report_explain_contract(
-    conn,
-    *,
-    release_id: str,
-    runtime: ReleaseRuntimeConfig,
-) -> None:
-    contract = report_explain_prompt_contract(
-        runtime.report_explain_contract_version
-    )
-    _ensure_prompt(
-        conn,
-        release_id=release_id,
-        key=contract.plan_prompt_key,
-        version=contract.plan_prompt_version,
-        system=contract.plan_system,
-        user=contract.plan_user,
-    )
-    _ensure_prompt(
-        conn,
-        release_id=release_id,
-        key=contract.answer_prompt_key,
-        version=contract.answer_prompt_version,
-        system=contract.answer_system,
-        user=contract.answer_user,
-    )
-    _ensure_schema(
-        conn,
-        release_id=release_id,
-        key=contract.plan_schema_key,
-        version=contract.plan_schema_version,
-        schema=plan_schema(),
-    )
-    _ensure_schema(
-        conn,
-        release_id=release_id,
-        key=contract.answer_schema_key,
-        version=contract.answer_schema_version,
-        schema=answer_schema(),
-    )
-    route = conn.execute(
-        """
-        SELECT route_version
-        FROM llm_role_route
-        WHERE release_id = %s
-          AND role = 'report_explain'
-        """,
-        (release_id,),
-    ).fetchone()
-    if route is None:
-        raise VersionedReleaseEvidenceError(
-            "prepared release lacks report_explain route"
-        )
-    if route["route_version"] != contract.model_route_version:
-        raise VersionedReleaseEvidenceError(
-            "prepared release report_explain route version mismatch"
-        )
-
-
-def _verify_contract_records(
-    conn,
-    *,
-    release_id: str,
-    runtime: ReleaseRuntimeConfig,
-) -> None:
-    contract = report_explain_prompt_contract(
-        runtime.report_explain_contract_version
-    )
-    expected_prompts = (
-        (
-            contract.plan_prompt_key,
-            contract.plan_prompt_version,
-            prompt_template_sha256(
-                contract.plan_system,
-                contract.plan_user,
-            ),
-        ),
-        (
-            contract.answer_prompt_key,
-            contract.answer_prompt_version,
-            prompt_template_sha256(
-                contract.answer_system,
-                contract.answer_user,
-            ),
-        ),
-    )
-    for key, version, digest in expected_prompts:
-        row = conn.execute(
-            """
-            SELECT template_sha256
-            FROM llm_prompt_template
-            WHERE release_id = %s
-              AND prompt_template_key = %s
-              AND prompt_template_version = %s
-              AND status = 'ACTIVE'
-              AND revoked_at IS NULL
-            """,
-            (release_id, key, version),
-        ).fetchone()
-        if row is None or row["template_sha256"] != digest:
-            raise VersionedReleaseEvidenceError(
-                f"release prompt identity mismatch: {key}@{version}"
-            )
-    expected_schemas = (
-        (
-            contract.plan_schema_key,
-            contract.plan_schema_version,
-            response_schema_sha256(plan_schema()),
-        ),
-        (
-            contract.answer_schema_key,
-            contract.answer_schema_version,
-            response_schema_sha256(answer_schema()),
-        ),
-    )
-    for key, version, digest in expected_schemas:
-        row = conn.execute(
-            """
-            SELECT schema_sha256
-            FROM llm_response_schema
-            WHERE release_id = %s
-              AND response_schema_key = %s
-              AND response_schema_version = %s
-              AND status = 'ACTIVE'
-              AND revoked_at IS NULL
-            """,
-            (release_id, key, version),
-        ).fetchone()
-        if row is None or row["schema_sha256"] != digest:
-            raise VersionedReleaseEvidenceError(
-                f"release schema identity mismatch: {key}@{version}"
-            )
-    route = conn.execute(
-        """
-        SELECT route_version
-        FROM llm_role_route
-        WHERE release_id = %s
-          AND role = 'report_explain'
-        """,
-        (release_id,),
-    ).fetchone()
-    if (
-        route is None
-        or route["route_version"] != contract.model_route_version
-    ):
-        raise VersionedReleaseEvidenceError(
-            "release report_explain route is missing or mismatched"
-        )
 
 
 def _verify_persisted_report_explain_eval(
@@ -936,6 +213,9 @@ def prepare_versioned_release(
         probability_algorithm_version=PROBABILITY_ALGORITHM_V2,
         probability_parameter_version=parameter_version.strip(),
         report_explain_contract_version=report_explain_contract.strip(),
+        probability_parameters=load_algorithm_golden_parameters(
+            algorithm_golden
+        ),
     )
     # 复用严格解析器，确保参数与契约版本可被运行时消费。
     runtime = resolve_release_runtime_config({
@@ -1015,13 +295,13 @@ def prepare_versioned_release(
             )
             replayed = False
         if not replayed:
-            _copy_release_configuration(
+            copy_release_configuration(
                 conn,
                 base_release_id=base_release_id,
                 target_release_id=release_id,
                 actor=actor_value,
             )
-        _ensure_report_explain_contract(
+        ensure_report_explain_contract(
             conn,
             release_id=release_id,
             runtime=runtime,
@@ -1095,7 +375,7 @@ def activate_versioned_release(
             manifest_sha256=release["manifest_sha256"],
             activation=activation,
         )
-        _verify_contract_records(
+        verify_contract_records(
             conn,
             release_id=release_id,
             runtime=runtime,
@@ -1433,58 +713,9 @@ def release_status(dsn: str) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    try:
-        args = parse_args(argv)
-        if args.command == "prepare":
-            result = prepare_versioned_release(
-                args.dsn,
-                base_release_id=args.base_release_id,
-                actor=args.actor,
-                algorithm_golden=args.algorithm_golden,
-                parameter_version=args.parameter_version,
-                report_explain_contract=(
-                    args.report_explain_contract
-                ),
-            )
-        elif args.command == "activate":
-            result = activate_versioned_release(
-                args.dsn,
-                release_id=args.release_id,
-                actor=args.actor,
-                algorithm_golden=args.algorithm_golden,
-                distribution_gate=args.distribution_gate,
-                report_explain_eval=args.report_explain_eval,
-                real_model_baseline=args.real_model_baseline,
-                human_signoff=args.human_signoff,
-            )
-        elif args.command == "rollback":
-            result = rollback_versioned_release(
-                args.dsn,
-                actor=args.actor,
-                reason=args.reason,
-                to_release_id=args.to_release_id,
-                evidence_path=args.evidence,
-            )
-        else:
-            result = release_status(args.dsn)
-        print(
-            json.dumps(
-                result,
-                ensure_ascii=False,
-                indent=2,
-                sort_keys=True,
-                default=str,
-            )
-        )
-        return 0
-    except (
-        OSError,
-        ValueError,
-        VersionedReleaseEvidenceError,
-        psycopg.Error,
-    ) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    from versioned_release_cli import main as _main
+
+    return _main(argv)
 
 
 if __name__ == "__main__":

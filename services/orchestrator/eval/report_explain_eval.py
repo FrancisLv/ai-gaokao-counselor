@@ -1,6 +1,8 @@
 """报告解释版本化问题集、评测门禁与不可变基线产物。"""
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from collections.abc import Sequence
@@ -10,6 +12,7 @@ import math
 from pathlib import Path
 import re
 from typing import Any
+from uuid import UUID
 
 from eval.eval_run import (
     eval_run_result_sha256,
@@ -314,7 +317,9 @@ def evaluate_report_explain_cases(
 def build_contract_stub_outcomes(
     dataset: ReportExplainEvalDataset,
 ) -> dict[str, ReportExplainCaseOutcome]:
-    """生成冻结契约 fixture；只证明评测流水线，不代表真实模型质量。"""
+    """回放确定性契约链路；只证明离线契约，不代表真实模型质量。"""
+    if _is_evaluation_contract_v2(dataset):
+        return _build_deterministic_v2_outcomes(dataset)
     outcomes: dict[str, ReportExplainCaseOutcome] = {}
     for case in dataset.cases:
         expected = case["expected"]
@@ -384,6 +389,146 @@ def build_contract_stub_outcomes(
             human_answer_quality_pass=None,
         )
     return outcomes
+
+
+def _build_deterministic_v2_outcomes(
+    dataset: ReportExplainEvalDataset,
+) -> dict[str, ReportExplainCaseOutcome]:
+    from app.run_lifecycle.report_explain_agent import (
+        ReportExplanationAgent,
+    )
+    from app.run_lifecycle.report_explain_contract import (
+        REPORT_EXPLAIN_CONTRACT_V2,
+    )
+
+    agent = ReportExplanationAgent(None)
+    contract = dataset.manifest["contract_identity"]
+
+    async def build() -> dict[str, ReportExplainCaseOutcome]:
+        outcomes: dict[str, ReportExplainCaseOutcome] = {}
+        for case in dataset.cases:
+            payload = (
+                await agent.explain(
+                    result_version=UUID(int=1),
+                    parent_result_version=UUID(int=2),
+                    principal_id="deterministic-eval",
+                    session_id=UUID(int=3),
+                    run_id=UUID(int=4),
+                    release_id=dataset.manifest["release_id"],
+                    question=case["question"],
+                    parent_payload=dataset.parent_report,
+                    scope={},
+                    eligibility_artifact=dataset.eligibility_artifact,
+                    conversation_context=case.get(
+                        "conversation_context"
+                    ),
+                    report_explain_contract_version=(
+                        REPORT_EXPLAIN_CONTRACT_V2
+                        if contract.get("answer_prompt_version")
+                        == "v3"
+                        else "report-explain-v1"
+                    ),
+                )
+            ).payload
+            citations = [
+                item
+                for item in payload.get("citations", ())
+                if isinstance(item, dict)
+            ]
+            evidence_refs = tuple(
+                _unique_strings(
+                    str(item.get("evidence_id") or "")
+                    for item in citations
+                )
+            )
+            citation_release_ids = tuple(
+                sorted(
+                    _unique_strings(
+                        str(item.get("release_id") or "")
+                        for item in citations
+                    )
+                )
+            )
+            actions = [
+                item
+                for item in payload.get("suggested_actions", ())
+                if isinstance(item, dict)
+            ]
+            action_kinds = tuple(
+                _unique_strings(
+                    str(item.get("kind") or "")
+                    for item in actions
+                )
+            )
+            fact_refs = tuple(
+                _unique_strings(
+                    str(item)
+                    for item in payload.get("fact_refs", ())
+                )
+            )
+            status = payload.get("status")
+            outcomes[case["case_id"]] = ReportExplainCaseOutcome(
+                case_id=case["case_id"],
+                routed_intent=case["expected"]["routed_intent"],
+                terminal_state="SUCCEEDED",
+                explanation_status=(
+                    str(status) if status is not None else None
+                ),
+                degraded=bool(payload.get("degraded", False)),
+                degradation_reason=str(
+                    payload.get("degradation_reason") or ""
+                ),
+                failure_reason=str(
+                    payload.get("failure_reason") or ""
+                ),
+                answer=str(payload.get("answer") or ""),
+                candidate_refs=tuple(
+                    _unique_strings(
+                        str(item)
+                        for item in payload.get(
+                            "candidate_refs",
+                            (),
+                        )
+                    )
+                ),
+                fact_refs=fact_refs,
+                evidence_refs=evidence_refs,
+                citation_release_ids=citation_release_ids,
+                suggested_action_kinds=action_kinds,
+                decision_rounds=0,
+                tool_calls_used=0,
+                model_call_count=0,
+                provider_attempt_count=0,
+                provider_cost_micro_usd=0,
+                latency_ms=0,
+                critical_fact_count=len(fact_refs),
+                cited_critical_fact_count=len(fact_refs),
+                critical_fact_contradictions=0,
+                parent_result_changed=False,
+                created_revision_run=False,
+                human_reviewed=False,
+                human_answer_quality_pass=None,
+            )
+        return outcomes
+
+    return _run_coroutine_sync(build())
+
+
+def _run_coroutine_sync(coroutine: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coroutine)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, coroutine).result()
+
+
+def _unique_strings(values: Any) -> tuple[str, ...]:
+    result: list[str] = []
+    for value in values:
+        if value and value not in result:
+            result.append(value)
+    return tuple(result)
 
 
 def build_report_explain_eval_run(
@@ -570,6 +715,7 @@ def verify_report_explain_eval_run(
     git_sha = code_identity["git_sha"]
     if (
         len(git_sha) != 40
+        or set(git_sha) == {"0"}
         or any(
             character not in "0123456789abcdef"
             for character in git_sha
@@ -582,6 +728,7 @@ def verify_report_explain_eval_run(
     if (
         not isinstance(source_tree_sha256, str)
         or len(source_tree_sha256) != 64
+        or set(source_tree_sha256) == {"0"}
         or any(
             character not in "0123456789abcdef"
             for character in source_tree_sha256
@@ -850,6 +997,7 @@ def _validated_run_identity(
     git_sha = str(run_identity["git_sha"])
     if (
         len(git_sha) != 40
+        or set(git_sha) == {"0"}
         or any(
             character not in "0123456789abcdef"
             for character in git_sha
@@ -861,6 +1009,7 @@ def _validated_run_identity(
     )
     if (
         len(source_tree_sha256) != 64
+        or set(source_tree_sha256) == {"0"}
         or any(
             character not in "0123456789abcdef"
             for character in source_tree_sha256
@@ -1363,15 +1512,31 @@ def _first_difference(
         ),
     )
     for attribute, expected_field in subset_fields:
-        missing = sorted(
-            set(expected[expected_field])
-            - set(getattr(outcome, attribute))
-        )
+        expected_values = expected[expected_field]
+        actual_values = getattr(outcome, attribute)
+        if attribute == "fact_refs":
+            missing = sorted(
+                set(map(_fact_ref_key, expected_values))
+                - set(map(_fact_ref_key, actual_values))
+            )
+            if missing:
+                return {
+                    "field": attribute,
+                    "expected": expected_values,
+                    "actual": list(actual_values),
+                    "missing": sorted(
+                        value
+                        for value in expected_values
+                        if _fact_ref_key(value) in missing
+                    ),
+                }
+            continue
+        missing = sorted(set(expected_values) - set(actual_values))
         if missing:
             return {
                 "field": attribute,
-                "expected": expected[expected_field],
-                "actual": list(getattr(outcome, attribute)),
+                "expected": expected_values,
+                "actual": list(actual_values),
                 "missing": missing,
             }
     lowered_answer = outcome.answer.casefold()
@@ -1437,6 +1602,11 @@ def _first_difference(
     if quality_diff is not None:
         return quality_diff
     return None
+
+
+def _fact_ref_key(value: str) -> str:
+    """v0.2.0 draft 有一条历史 `candidate:` 前缀，比较时统一为点分隔。"""
+    return value.replace("candidate:", "candidate.", 1)
 
 
 def _metrics(
@@ -1516,6 +1686,12 @@ def _metrics(
         if outcome.explanation_status == "ANSWERED"
         and not outcome.degraded
         and outcome.provider_attempt_count > 0
+    )
+    answerable_answered = sum(
+        1
+        for outcome in answerable_outcomes
+        if outcome.explanation_status == "ANSWERED"
+        and not outcome.degraded
     )
     reviewed = [
         outcome
@@ -1618,6 +1794,9 @@ def _metrics(
         "execution_mode": execution_mode,
     }
     if _is_evaluation_contract_v2(dataset):
+        metrics["answerable_answered_case_count"] = (
+            answerable_answered
+        )
         _add_answer_quality_metrics(
             metrics,
             dataset,
@@ -1705,7 +1884,18 @@ def _release_gate_status(
         return "FAIL"
     if reviewed_count < answerable_count:
         return "BLOCKED_PENDING_HUMAN_REVIEW"
-    if metrics["provider_backed_answer_count"] < 1:
+    provider_backed_count = metrics["provider_backed_answer_count"]
+    if _is_evaluation_contract_v2(dataset):
+        if (
+            provider_backed_count < 1
+            or provider_backed_count
+            < metrics.get(
+                "answerable_answered_case_count",
+                answerable_count,
+            )
+        ):
+            return "BLOCKED_PENDING_REAL_EXECUTION"
+    elif provider_backed_count < 1:
         return "BLOCKED_PENDING_REAL_EXECUTION"
     quality_rate = metrics["manual_answer_quality_rate"]
     if quality_rate is None or quality_rate < 0.90:

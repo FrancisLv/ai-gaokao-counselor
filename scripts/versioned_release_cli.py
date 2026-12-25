@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""版本化 release 发布、切换、回滚与状态查询 CLI。"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+import psycopg
+
+from manage_versioned_release import (
+    activate_versioned_release,
+    prepare_versioned_release,
+    release_status,
+    rollback_versioned_release,
+)
+from app.run_lifecycle.release_runtime import (
+    CURRENT_RELEASE_RUNTIME_CONFIG,
+)
+from app.run_lifecycle.report_explain_contract import (
+    CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
+)
+from eval.versioned_release import VersionedReleaseEvidenceError
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "版本化概率算法与报告解释契约的发布、切换和回滚"
+        )
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    prepare = subparsers.add_parser(
+        "prepare",
+        help="创建内容哈希 STAGING release 并复制基础 release 配置",
+    )
+    prepare.add_argument("--dsn", required=True)
+    prepare.add_argument("--base-release-id", required=True)
+    prepare.add_argument("--actor", required=True)
+    prepare.add_argument(
+        "--algorithm-golden",
+        type=Path,
+        required=True,
+    )
+    prepare.add_argument(
+        "--parameter-version",
+        default=(
+            CURRENT_RELEASE_RUNTIME_CONFIG.probability_parameter_version
+        ),
+    )
+    prepare.add_argument(
+        "--report-explain-contract",
+        default=CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
+    )
+
+    activate = subparsers.add_parser(
+        "activate",
+        help="校验完整证据后发布并切换到目标 release",
+    )
+    activate.add_argument("--dsn", required=True)
+    activate.add_argument("--release-id", required=True)
+    activate.add_argument("--actor", required=True)
+    activate.add_argument(
+        "--algorithm-golden",
+        type=Path,
+        required=True,
+    )
+    activate.add_argument(
+        "--distribution-gate",
+        type=Path,
+        required=True,
+    )
+    activate.add_argument(
+        "--report-explain-eval",
+        type=Path,
+        required=True,
+    )
+    activate.add_argument(
+        "--real-model-baseline",
+        type=Path,
+        required=True,
+    )
+    activate.add_argument(
+        "--human-signoff",
+        type=Path,
+        required=True,
+    )
+
+    rollback = subparsers.add_parser(
+        "rollback",
+        help="追加回退操作，不修改历史 release、run 或报告",
+    )
+    rollback.add_argument("--dsn", required=True)
+    rollback.add_argument("--actor", required=True)
+    rollback.add_argument("--reason", required=True)
+    rollback.add_argument("--to-release-id")
+    rollback.add_argument("--evidence", type=Path)
+
+    status = subparsers.add_parser(
+        "status",
+        help="显示当前 active release 与版本绑定",
+    )
+    status.add_argument("--dsn", required=True)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = parse_args(argv)
+        if args.command == "prepare":
+            result = prepare_versioned_release(
+                args.dsn,
+                base_release_id=args.base_release_id,
+                actor=args.actor,
+                algorithm_golden=args.algorithm_golden,
+                parameter_version=args.parameter_version,
+                report_explain_contract=(
+                    args.report_explain_contract
+                ),
+            )
+        elif args.command == "activate":
+            result = activate_versioned_release(
+                args.dsn,
+                release_id=args.release_id,
+                actor=args.actor,
+                algorithm_golden=args.algorithm_golden,
+                distribution_gate=args.distribution_gate,
+                report_explain_eval=args.report_explain_eval,
+                real_model_baseline=args.real_model_baseline,
+                human_signoff=args.human_signoff,
+            )
+        elif args.command == "rollback":
+            result = rollback_versioned_release(
+                args.dsn,
+                actor=args.actor,
+                reason=args.reason,
+                to_release_id=args.to_release_id,
+                evidence_path=args.evidence,
+            )
+        else:
+            result = release_status(args.dsn)
+        print(
+            json.dumps(
+                result,
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+                default=str,
+            )
+        )
+        return 0
+    except (
+        OSError,
+        ValueError,
+        VersionedReleaseEvidenceError,
+        psycopg.Error,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

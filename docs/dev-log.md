@@ -16447,3 +16447,57 @@ v6 ACTIVE policy。
   五类正式证据，也没有切换生产默认 release。
 - 真实模型基线必须由独立执行和人工逐条审阅产生；本次新增的临时目录测试夹具只验证
   门禁与数据库事务，不构成真实质量证明。
+
+## 503. 收口 #135 双轴代码审查发现（证据真实性、参数绑定与完整报告）
+
+**日期与范围**：2026-12-25。按 `implement-spec` 对 #135 集成分支执行 Standards/Spec
+双轴审查后，集中修复证据真实性、版本/参数绑定、解释评测回放、计划备注风险和完整
+报告展示问题；未改变默认算法开关，也未替代人工签核或真实模型基线。
+
+### 实现
+
+- Go golden 评测不再在 Git 身份不可用时回退为全零 SHA；manifest 哈希校验改为有序
+  遍历，单年单调性排序补齐 population 与 candidate ID tie-break，v1 未返回候选时
+  `actual_v1` 不再回填期望概率。
+- 概率参数版本与阈值真正绑定：`weighted-hit-v2-defaults` 只能配合默认参数，自定义
+  阈值必须使用独立参数版本；`EstimateProb` 拒绝请求标签与服务端配置不一致、拒绝 v1
+  携带参数版本；Orchestrator 对 v1/v2 都校验响应算法版本，并逐项比较 v2 响应阈值与
+  release manifest 的 `probability_parameters`。旧 release 不再静默接受 v2/未知版本。
+- 版本身份常量收口到共享模块，release 证据哈希复用仓库 canonical helper；发布脚本
+  拆分为 release 内容复制、Prompt/Schema 契约、状态机/操作与 CLI 四层，active release
+  选择复用同一 SQL 片段。
+- 启用门禁新增：拒绝全零 SHA、脏工作树、算法与解释证据 `git_sha` 不一致、golden/
+  分布报告/release 阈值不一致；v0.2 解释评测要求所有可回答且非降级的 `ANSWERED`
+  样本都有 provider-backed 执行，单条真实调用混入其余 fixture 不再通过。
+- v0.2 `CONTRACT_STUB` 改为回放实际确定性解释 Agent，不再复制
+  `reference_answer`；确定性骨架补齐“加权平均”、原始概率、1%–99% 边界、完整年份
+  列表和 150–250 字预算，真实模型改写越界时仍回退完整骨架。
+- 新增保守确定性 `PLAN_NOTE_ANOMALY` 检查（未闭合/空括号、替换/控制字符、残缺
+  “包含专业”列表、悬空分隔符），不混入可信度或分档门禁；新增不可变
+  `history-probability-hunan-2025-v0.1.1-draft/` 10 条 golden，原 v0.1.0 保留不动。
+  边界探针使用独立参数身份 `weighted-hit-v2-boundary-probe-rush-1pct`。
+- 完整报告页改为读取结构化历史估计概率、估计可信度、概率/分档依据、数据质量风险
+  和算法版本；旧报告保留原概率并明确展示“该报告未记录分档依据”。
+- 同步更新 ADR-0120/0121、算法与运行契约、历史概率/报告解释评测规格、release
+  runbook、data/golden README 与 gap-analysis。
+
+### 验证
+
+- `make history-probability-eval OUTPUT=/private/tmp/history-probability-v011-review-fixes.json`：
+  10/10 通过、`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_SIGNOFF`、v1→v2 识别
+  2 条真实档位变化。
+- `make report-explain-v2-eval PY=... OUTPUT=/private/tmp/report-explain-v02-review-fixes-2.json`：
+  11 项通过、`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`、确定性 Agent
+  真实回放，`authoritative_quality=false`。
+- `make build check test`：sqlc 一致性、全仓构建、vet、wireinject 与全部 Go 单测通过。
+- `make py-check py-test PY=...`：orchestrator 与 scripts 离线测试通过；未配置测试
+  DSN 的数据库测试按设计跳过（scripts 777 项通过、39 项跳过）。
+- 专用测试库 `ai_gaokao_ticket120_test`：报告依据、解释会话、完整报告、release 选择、
+  EvalRun 存储及 prepare/activate/rollback 共 102 项集成回归全部通过。
+- 前端 `npm test -- --run`：33 个测试文件、284 项全部通过；`npm run build` 通过。
+- `git diff --check` 通过。
+
+### 尚未执行
+
+- 正式算法/解释 golden 仍未人工签核，真实模型基线仍为 `NOT_RUN`；默认路径没有切换，
+  未执行生产 release 发布/回滚。

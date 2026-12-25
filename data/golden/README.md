@@ -22,7 +22,7 @@ evaluation-hunan-2025-v0.2.0-draft/
 当前历史估计概率与策略分档评测草稿：
 
 ```text
-history-probability-hunan-2025-v0.1.0-draft/
+history-probability-hunan-2025-v0.1.1-draft/
   cases.jsonl
   cohort.json
   manifest.json
@@ -30,8 +30,10 @@ history-probability-hunan-2025-v0.1.0-draft/
 
 该版本绑定 `weighted-hit-v2`、`weighted-hit-v2-defaults` 与
 `20% / 50% / 80%` 阈值，覆盖单年远高于线、单年刚过线、临界、两年、三年、缺年、
-低跨年映射质量、1% 下界和 0 年不可估计；同时保存 `weighted-hit-v1` 对照及 24 个
-固定候选的 v1→v2 分布/档位变化检查。`owner_status=PENDING_SIGNOFF`，通过硬门禁也
+低跨年映射质量、计划备注异常、1% 下界和 0 年不可估计；同时保存 `weighted-hit-v1`
+对照及 24 个固定候选的 v1→v2 分布/档位变化检查。原
+`history-probability-hunan-2025-v0.1.0-draft/` 保持不可变。
+`owner_status=PENDING_SIGNOFF`，通过硬门禁也
 只输出 `BLOCKED_PENDING_SIGNOFF`，不得据此直接切换生产默认算法。完整契约见
 [历史概率评测契约](../../docs/specs/history-probability-evaluation.md)。
 

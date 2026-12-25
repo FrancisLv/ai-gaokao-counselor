@@ -120,6 +120,10 @@ func ValidateConfig(bc *conf.Bootstrap) error {
 	if r.HighConfidenceYears < r.MinSafeGuardYears || r.HighConfidenceYears > r.WindowYears {
 		return bad("high_confidence_years")
 	}
+	if r.ProbabilityParameterVersion == ProbabilityParameterVersionV2Default &&
+		!defaultProbabilityV2ParametersMatch(r) {
+		return bad("probability_parameter_version: weighted-hit-v2-defaults 不允许配合非默认阈值")
+	}
 	if r.PerCategoryLimit != 0 {
 		return bad("per_category_limit: 当前仅支持全量")
 	}
@@ -135,6 +139,19 @@ func ValidateConfig(bc *conf.Bootstrap) error {
 		}
 	}
 	return nil
+}
+
+func defaultProbabilityV2ParametersMatch(r RecommendConfig) bool {
+	return r.WindowYears == 3 &&
+		r.DecayFactor == 0.7 &&
+		r.RushThreshold == 0.2 &&
+		r.StableThreshold == 0.5 &&
+		r.SafeThreshold == 0.8 &&
+		r.CriticalMargin == defaultCriticalMargin &&
+		r.HitStrengthBandWidth == defaultHitStrengthBandWidth &&
+		r.MinMappingConfidence == defaultMinMappingConfidence &&
+		r.MinSafeGuardYears == defaultMinSafeGuardYears &&
+		r.HighConfidenceYears == defaultHighConfidenceYears
 }
 
 func validateOptimizeParams(p OptimizeParams) error {

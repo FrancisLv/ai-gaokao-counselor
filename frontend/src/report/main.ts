@@ -21,6 +21,8 @@ import type {
 import {
   canExportPdf,
   advisoryAffectedMajorCount,
+  candidateBasisRows,
+  candidateProbabilityLabel,
   candidateSections,
   candidateIntroduction,
   candidateTierGroups,
@@ -605,10 +607,11 @@ function renderPrintWishlist(
                       <div class="school-heading-row">
                         <h3>${index + 1}. ${escapeHtml(schoolDisplayTitle(school))}</h3>
                         <span class="print-school-probability">
-                          专业组录取概率
+                          ${candidateProbabilityLabel(school)}
                           <strong>${escapeHtml(school.probability)}%</strong>
                         </span>
                       </div>
+                      ${renderCandidateBasis(school, true)}
                       ${
                         school.history.length
                           ? `
@@ -700,11 +703,12 @@ function renderSchoolGroup(
               school.sectionKey,
             )}
             <span class="print-school-probability">
-              专业组录取概率
+              ${candidateProbabilityLabel(school)}
               <strong>${escapeHtml(school.probability)}%</strong>
             </span>
           </div>
           <p>${escapeHtml(candidateIntroduction(school))}</p>
+          ${renderCandidateBasis(school)}
           ${renderGroupAdvisorySummary(school, selected, included)}
           ${
             school.history.length
@@ -772,11 +776,50 @@ function renderSchoolGroup(
         }
       </div>
       <div class="school-probability">
-        <span class="muted">专业组录取概率</span>
+        <span class="muted">${candidateProbabilityLabel(school)}</span>
         <div class="probability">${escapeHtml(school.probability)}%</div>
+        ${
+          school.estimationConfidence ||
+          school.strategyTierBasis?.estimationConfidence
+            ? `<small class="confidence">估计可信度：${escapeHtml(
+                school.estimationConfidence ??
+                  school.strategyTierBasis?.estimationConfidence ??
+                  "",
+              )}</small>`
+            : ""
+        }
       </div>
     </article>
   `;
+}
+
+function renderCandidateBasis(
+  school: ReturnType<typeof candidateSections>[number],
+  open = false,
+): string {
+  const rows = candidateBasisRows(school);
+  const missingRows = rows.filter(
+    (row) => row.label === "分档依据",
+  );
+  const detailRows = rows.filter(
+    (row) => row.label !== "分档依据",
+  );
+  const missing = missingRows.length
+    ? `<p class="history-note candidate-basis-missing">${escapeHtml(
+        missingRows[0].value,
+      )}。</p>`
+    : "";
+  if (!detailRows.length) return missing;
+  const details = detailRows
+    .map(
+      (row) =>
+        `<div><dt>${escapeHtml(row.label)}</dt><dd>${escapeHtml(row.value)}</dd></div>`,
+    )
+    .join("");
+  return `${missing}<details class="candidate-basis"${open ? " open" : ""}>
+    <summary>查看概率与分档依据</summary>
+    <dl>${details}</dl>
+  </details>`;
 }
 
 function renderPrintMajorAdvisory(major: ReportMajor): string {

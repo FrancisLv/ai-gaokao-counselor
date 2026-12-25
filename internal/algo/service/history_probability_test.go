@@ -22,6 +22,7 @@ import (
 )
 
 const probabilityAlgorithmV2 = "weighted-hit-v2"
+const probabilityParameterProbe = "weighted-hit-v2-probe-rush-1pct"
 
 // historyProbabilityRankRepo 固定 450 分对应百分位 0.5，隔离概率断言与一分一段插值。
 type historyProbabilityRankRepo struct{}
@@ -312,9 +313,13 @@ func TestService_EstimateProb_V2HitStrengthIsDistanceAwareAndMonotonic(t *testin
 			{Year: 2022, GroupMinRank: item.rank, TotalCount: 10000, MappingMethod: "EXACT_CODE", MappingConfidence: 1},
 		}
 	}
-	svc := newHistoryProbabilityService(admission, &conf.Algo{RushThreshold: 0.01})
+	svc := newHistoryProbabilityService(admission, &conf.Algo{
+		RushThreshold:               0.01,
+		ProbabilityParameterVersion: probabilityParameterProbe,
+	})
 	request := historyProbabilityRequest()
 	request.ProbabilityAlgorithmVersion = probabilityAlgorithmV2
+	request.ProbabilityParameterVersion = probabilityParameterProbe
 
 	reply, err := svc.EstimateProb(context.Background(), request)
 	if err != nil {
@@ -406,9 +411,13 @@ func TestService_EstimateProb_V2ConfidenceMissingYearsAndMappingGate(t *testing.
 			},
 		},
 	}
-	svc := newHistoryProbabilityService(admission, &conf.Algo{RushThreshold: 0.01})
+	svc := newHistoryProbabilityService(admission, &conf.Algo{
+		RushThreshold:               0.01,
+		ProbabilityParameterVersion: probabilityParameterProbe,
+	})
 	request := historyProbabilityRequest()
 	request.ProbabilityAlgorithmVersion = probabilityAlgorithmV2
+	request.ProbabilityParameterVersion = probabilityParameterProbe
 
 	reply, err := svc.EstimateProb(context.Background(), request)
 	if err != nil {
@@ -719,33 +728,81 @@ func TestService_EstimateProb_V2UsesExplicitParameterVersion(t *testing.T) {
 	request.ProbabilityAlgorithmVersion = probabilityAlgorithmV2
 	request.ProbabilityParameterVersion = "weighted-hit-v2-release-r1"
 
+	_, err := svc.EstimateProb(context.Background(), request)
+	if err == nil {
+		t.Fatal("mismatched parameter version must fail closed")
+	}
+	if got := kerrors.Reason(err); got != "INVALID_QUERY" {
+		t.Fatalf("mismatched parameter reason = %q, want INVALID_QUERY", got)
+	}
+
+	request.ProbabilityParameterVersion = "server-default-v2"
 	reply, err := svc.EstimateProb(context.Background(), request)
 	if err != nil {
-		t.Fatalf("EstimateProb(v2 explicit parameter): %v", err)
+		t.Fatalf("EstimateProb(v2 matching parameter): %v", err)
 	}
 	candidates := historyCandidates(reply)
 	if len(candidates) != 1 {
 		t.Fatalf("候选数 = %d, want 1", len(candidates))
 	}
-	if got := candidates[0].GetProb().GetProbabilityParameterVersion(); got != "weighted-hit-v2-release-r1" {
-		t.Fatalf("parameter_version = %q, want release 显式身份", got)
+	if got := candidates[0].GetProb().GetProbabilityParameterVersion(); got != "server-default-v2" {
+		t.Fatalf("parameter_version = %q, want configured identity", got)
 	}
-	if got := reply.GetBasis().GetProbabilityParameterVersion(); got != "weighted-hit-v2-release-r1" {
-		t.Fatalf("AuditBasis.parameter_version = %q, want release 显式身份", got)
+	if got := reply.GetBasis().GetProbabilityParameterVersion(); got != "server-default-v2" {
+		t.Fatalf("AuditBasis.parameter_version = %q, want configured identity", got)
 	}
 
 	legacyRequest := historyProbabilityRequest()
 	legacyRequest.ProbabilityAlgorithmVersion = "weighted-hit-v1"
 	legacyRequest.ProbabilityParameterVersion = "ignored-for-v1"
-	legacyReply, err := svc.EstimateProb(context.Background(), legacyRequest)
-	if err != nil {
-		t.Fatalf("EstimateProb(v1 with ignored parameter): %v", err)
+	if _, err := svc.EstimateProb(context.Background(), legacyRequest); err == nil {
+		t.Fatal("v1 must reject a non-empty parameter version")
 	}
-	legacyCandidates := historyCandidates(legacyReply)
-	if len(legacyCandidates) != 1 ||
-		legacyCandidates[0].GetProb().GetProbabilityAlgorithmVersion() != "" ||
-		legacyCandidates[0].GetProb().GetProbabilityParameterVersion() != "" {
-		t.Fatalf("v1 不应携带 v2 参数字段: %+v", legacyCandidates)
+}
+
+func TestService_EstimateProb_V2ReportsMalformedPlanNoteRisk(t *testing.T) {
+	key := biz.GroupKey{UniversityCode: "U1", MajorGroup: "(203)"}
+	admission := &historyProbabilityAdmissionRepo{
+		candidates: []biz.Candidate{{
+			UniversityCode: "U1",
+			MajorGroup:     "(203)",
+			SubjectReq:     []string{"首选物理，再选不限"},
+			Majors: []biz.MajorDetail{{
+				MajorCode: "080901",
+				MajorName: "计算机科学与技术",
+				MajorNote: "（卓越班",
+			}},
+		}},
+		history: map[biz.GroupKey][]biz.AdmissionRecord{
+			key: {
+				{Year: 2024, GroupMinRank: 550, TotalCount: 1000, MappingMethod: "EXACT_CODE", MappingConfidence: 1},
+				{Year: 2023, GroupMinRank: 550, TotalCount: 1000, MappingMethod: "EXACT_CODE", MappingConfidence: 1},
+			},
+		},
+	}
+	svc := newHistoryProbabilityService(admission, &conf.Algo{})
+	request := historyProbabilityRequest()
+	request.ProbabilityAlgorithmVersion = probabilityAlgorithmV2
+	request.ProbabilityParameterVersion = "weighted-hit-v2-defaults"
+
+	reply, err := svc.EstimateProb(context.Background(), request)
+	if err != nil {
+		t.Fatalf("EstimateProb: %v", err)
+	}
+	candidates := historyCandidates(reply)
+	if len(candidates) != 1 {
+		t.Fatalf("候选数 = %d, want 1", len(candidates))
+	}
+	risks := candidates[0].GetProb().GetDataQualityRisks()
+	found := false
+	for _, risk := range risks {
+		if risk == "PLAN_NOTE_ANOMALY" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("data_quality_risks = %v, want PLAN_NOTE_ANOMALY", risks)
 	}
 }
 

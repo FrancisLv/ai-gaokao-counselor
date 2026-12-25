@@ -84,13 +84,13 @@ class VersionedReleaseOperationIntegrationTests(
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             golden_dir = (
-                root / "history-probability-hunan-2025-v0.1.0"
+                root / "history-probability-hunan-2025-v0.1.1"
             )
             shutil.copytree(
                 ROOT
                 / "data"
                 / "golden"
-                / "history-probability-hunan-2025-v0.1.0-draft",
+                / "history-probability-hunan-2025-v0.1.1-draft",
                 golden_dir,
             )
             manifest_path = golden_dir / "manifest.json"
@@ -389,13 +389,13 @@ class VersionedReleaseOperationIntegrationTests(
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             golden_dir = (
-                root / "history-probability-hunan-2025-v0.1.0"
+                root / "history-probability-hunan-2025-v0.1.1"
             )
             shutil.copytree(
                 ROOT
                 / "data"
                 / "golden"
-                / "history-probability-hunan-2025-v0.1.0-draft",
+                / "history-probability-hunan-2025-v0.1.1-draft",
                 golden_dir,
             )
             manifest_path = golden_dir / "manifest.json"

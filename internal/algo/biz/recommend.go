@@ -65,14 +65,19 @@ func (u *RecommendUsecase) EstimateProb(ctx context.Context, q UserQuery, profil
 	}
 	switch requestedAlgorithm {
 	case "", ProbabilityAlgorithmVersionV1:
+		if q.ProbabilityParameterVersion != "" {
+			return RecommendResult{}, errs.ErrInvalidQuery
+		}
 		cfg.ProbabilityAlgorithmVersion = ProbabilityAlgorithmVersionV1
 		cfg.ProbabilityParameterVersion = ""
 	case ProbabilityAlgorithmVersionV2:
 		cfg.ProbabilityAlgorithmVersion = ProbabilityAlgorithmVersionV2
-		if requestedParameter := q.ProbabilityParameterVersion; requestedParameter != "" {
-			cfg.ProbabilityParameterVersion = requestedParameter
-		} else if cfg.ProbabilityParameterVersion == "" {
+		if cfg.ProbabilityParameterVersion == "" {
 			cfg.ProbabilityParameterVersion = ProbabilityParameterVersionV2Default
+		}
+		if requestedParameter := q.ProbabilityParameterVersion; requestedParameter != "" &&
+			requestedParameter != cfg.ProbabilityParameterVersion {
+			return RecommendResult{}, errs.ErrInvalidQuery
 		}
 	default:
 		return RecommendResult{}, errs.ErrInvalidQuery
