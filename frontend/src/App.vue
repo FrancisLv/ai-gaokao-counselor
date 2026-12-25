@@ -154,14 +154,69 @@ const profileStep = computed(() => {
 });
 
 function parseCandidateSection(section: FormalReportSection) {
-  const probability = section.body.match(/录取概率约\s*(\d+)%/)?.[1] ?? "—";
+  const explicitProbability =
+    section.historicalEstimationProbability ?? section.probability;
+  const explicitProbabilityText =
+    typeof explicitProbability === "number" &&
+    Number.isFinite(explicitProbability)
+      ? String(Math.round(explicitProbability * 100))
+      : undefined;
+  const probability =
+    explicitProbabilityText ??
+    section.body.match(/录取概率约\s*(\d+)%/)?.[1] ??
+    "—";
+  const basis = section.strategyTierBasis;
+  const confidenceCandidate =
+    section.estimationConfidence || basis?.estimationConfidence || "";
+  const estimationConfidence = ["不可估计", "低", "中", "高"].includes(
+    confidenceCandidate,
+  )
+    ? confidenceCandidate
+    : "";
+  const explicitTier = basis?.strategyTier || section.strategyTier || "";
+  let tier =
+    (["冲", "稳", "保"] as const).find((value) => value === explicitTier) ??
+    (section.body.match(/策略分档：\s*(冲|稳|保)/)?.[1] as
+      | "冲"
+      | "稳"
+      | "保"
+      | undefined) ??
+    "方案";
+  const strategyTierGate =
+    section.strategyTierGate ?? section.strategyTierBasis?.gate;
+  const safeTierBlocked =
+    strategyTierGate?.safeTierEligible === false &&
+    Boolean(strategyTierGate.blockingReasons?.length);
+  if (
+    (estimationConfidence === "低" || safeTierBlocked) &&
+    tier === "保"
+  ) {
+    tier = "稳";
+  }
   return {
     ...section,
     probability,
     probabilityValue: Number(probability === "—" ? 101 : probability),
-    tier: section.body.match(/策略分档：([^\s，。]+)/)?.[1] ?? "方案",
+    tier,
     planCount:
-      section.body.match(/招生计划数：(\d+)/)?.[1] ?? "待核验",
+      (section.planCount !== undefined ? String(section.planCount) : undefined) ??
+      section.body.match(/招生计划数：(\d+)/)?.[1] ??
+      "待核验",
+    estimationConfidence,
+    dataQualityRisks: Array.isArray(section.dataQualityRisks)
+      ? [...section.dataQualityRisks]
+      : undefined,
+    probabilityAlgorithmVersion:
+      section.probabilityAlgorithmVersion ||
+      basis?.probabilityAlgorithmVersion ||
+      "",
+    probabilityParameterVersion:
+      section.probabilityParameterVersion ||
+      basis?.probabilityParameterVersion ||
+      "",
+    probabilityBasis: section.probabilityBasis,
+    strategyTierGate,
+    strategyTierBasis: section.strategyTierBasis,
     history: [...(section.history ?? [])]
       .sort((left, right) => left.year - right.year)
       .map((item) => ({

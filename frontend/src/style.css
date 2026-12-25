@@ -785,6 +785,24 @@ button {
   .backfill-grid {
     grid-template-columns: 1fr;
   }
+
+  .preview-school-link {
+    grid-template-columns: 1fr;
+  }
+
+  .candidate-metrics {
+    grid-column: 1;
+    justify-content: start;
+    text-align: left;
+  }
+
+  .candidate-metrics .probability {
+    text-align: left;
+  }
+
+  .candidate-basis-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .result-card {
@@ -890,13 +908,111 @@ button {
 }
 
 .preview-school-link {
-  grid-template-columns: minmax(0, 1fr) 80px;
+  grid-template-columns: minmax(0, 1fr) 136px;
   color: inherit;
   text-decoration: none;
 }
 
 .preview-school-link:hover {
   background: #fafcff;
+}
+
+.preview-candidate {
+  background: white;
+}
+
+.candidate-basis {
+  border-top: 1px solid #edf0f4;
+  padding: 0 18px 13px;
+  background: #fbfcfe;
+}
+
+.candidate-basis summary {
+  cursor: pointer;
+  padding: 10px 0 8px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.candidate-basis-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.candidate-basis-grid section {
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: white;
+  padding: 10px 12px;
+}
+
+.candidate-basis h4 {
+  margin: 0 0 7px;
+  color: #334258;
+  font-size: 12px;
+}
+
+.candidate-basis p {
+  margin: 4px 0;
+  color: #58677b;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.tier-thresholds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 7px 0;
+}
+
+.tier-thresholds div {
+  display: inline-flex;
+  gap: 3px;
+  border-radius: 6px;
+  background: #f2f5f9;
+  padding: 3px 6px;
+  color: #40516a;
+  font-size: 11px;
+}
+
+.tier-thresholds dt,
+.tier-thresholds dd {
+  margin: 0;
+}
+
+.basis-detail {
+  color: #7b5816 !important;
+}
+
+.basis-year-list {
+  margin: 7px 0 0;
+  padding-left: 17px;
+  color: #58677b;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.candidate-basis-missing {
+  margin: 0;
+  border-top: 1px solid #edf0f4;
+  padding: 8px 18px 11px;
+  background: #fbfcfe;
+  color: #7b8798;
+  font-size: 11px;
+}
+
+.candidate-restriction {
+  margin: 0;
+  border-top: 1px solid #f2e5c7;
+  padding: 8px 18px;
+  background: #fffaf0;
+  color: #7b5816;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.55;
 }
 
 .tier {
@@ -971,10 +1087,44 @@ button {
   color: #98a1b1;
 }
 
+.candidate-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  text-align: right;
+}
+
+.candidate-metric {
+  display: grid;
+  gap: 3px;
+}
+
+.candidate-metric small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.25;
+}
+
 .probability {
   text-align: right;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 850;
+}
+
+.confidence {
+  color: #1f5c45;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.confidence.low {
+  color: var(--amber);
+}
+
+.confidence.unknown {
+  color: var(--muted);
+  font-weight: 650;
 }
 
 .result-footer {

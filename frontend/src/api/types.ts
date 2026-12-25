@@ -390,6 +390,57 @@ export interface FormalEvidenceCitation {
   releaseId: string;
 }
 
+export interface ProbabilityYearBasis {
+  year?: number;
+  historyPercentile?: number;
+  difference?: number;
+  hitStrength?: number;
+  timeWeight?: number;
+  critical?: boolean;
+  mappingMethod?: string;
+  mappingConfidence?: number;
+}
+
+export interface ProbabilityBasis {
+  rawProbability?: number;
+  years?: ProbabilityYearBasis[];
+  validYears?: number[];
+  missingYears?: number[];
+  windowYears?: number;
+  decayFactor?: number;
+  criticalMargin?: number;
+  hitStrengthBandWidth?: number;
+  rushThreshold?: number;
+  stableThreshold?: number;
+  safeThreshold?: number;
+  minSafeGuardYears?: number;
+  minMappingConfidence?: number;
+  highConfidenceYears?: number;
+  reportYear?: number;
+}
+
+export interface StrategyTierGate {
+  safeTierEligible?: boolean;
+  safeGuardEligible?: boolean;
+  blockingReasons?: string[];
+}
+
+export interface StrategyTierThresholds {
+  rushMin?: number;
+  stableMin?: number;
+  safeMin?: number;
+}
+
+export interface StrategyTierBasis {
+  strategyTier?: string;
+  historicalEstimationProbability?: number;
+  estimationConfidence?: string;
+  probabilityAlgorithmVersion?: string;
+  probabilityParameterVersion?: string;
+  thresholds?: StrategyTierThresholds;
+  gate?: StrategyTierGate;
+}
+
 export interface FormalReportSection {
   sectionKey: string;
   title: string;
@@ -406,7 +457,15 @@ export interface FormalReportSection {
   previousPlanCount?: number;
   planAdjustFactor?: number;
   probability?: number;
+  historicalEstimationProbability?: number;
   strategyTier?: string;
+  estimationConfidence?: string;
+  dataQualityRisks?: string[];
+  probabilityAlgorithmVersion?: string;
+  probabilityParameterVersion?: string;
+  probabilityBasis?: ProbabilityBasis;
+  strategyTierGate?: StrategyTierGate;
+  strategyTierBasis?: StrategyTierBasis;
   utilityScore?: number;
   finalRank?: number;
   universityCode?: string;
@@ -431,6 +490,8 @@ export interface FormalReport {
   claimIds: string[];
   unverifiedFacts: string[];
   degradationReason?: string;
+  probabilityAlgorithmVersions?: string[];
+  probabilityParameterVersions?: string[];
 }
 
 export interface FormalResult {

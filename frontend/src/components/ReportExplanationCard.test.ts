@@ -182,4 +182,62 @@ describe("ReportExplanationCard", () => {
     expect(wrapper.text()).not.toContain("https://example.invalid/charter");
     expect(wrapper.text()).not.toContain("d".repeat(12));
   });
+
+  it("展示有用的分档解释且不重复事实前缀和免责声明", () => {
+    const wrapper = mount(ReportExplanationCard, {
+      props: {
+        explanation: explanation({
+          blocks: [
+            {
+              kind: "SUMMARY",
+              text: "北京工业大学（203）专业组的策略分档：策略分档：稳。",
+              factRefs: ["candidate.1001.203.tier_conclusion"],
+              evidenceIds: [],
+            },
+            {
+              kind: "REASON",
+              text:
+                "分档规则：历史估计概率99%不低于稳档50%，低于保档80%；单年低可信度，因此最高为稳档。",
+              factRefs: ["candidate.1001.203.tier_rule"],
+              evidenceIds: [],
+            },
+            {
+              kind: "FACT",
+              text:
+                "概率依据：2024年命中强度1.00、时效权重1.00，原始概率100%，缺失2022、2023年。",
+              factRefs: ["candidate.1001.203.tier_probability_basis"],
+              evidenceIds: [],
+            },
+            {
+              kind: "FACT",
+              text:
+                "估计可信度：低；数据质量风险：缺失历史年份；历史估计概率仅供参考，不保证录取。",
+              factRefs: ["candidate.1001.203.tier_confidence_risk"],
+              evidenceIds: [],
+            },
+          ],
+          limitations: [
+            "历史估计概率仅供参考，不保证录取。",
+            "历史估计概率仅供参考，不保证录取。",
+          ],
+          citations: [],
+          suggestedFollowups: [],
+          suggestedActions: [],
+          answer:
+            "北京工业大学（203）专业组的策略分档：稳。\n分档规则：历史估计概率99%不低于稳档50%。",
+        }),
+      },
+    });
+
+    const text = wrapper.text();
+    expect(text).toContain("策略分档：稳");
+    expect(text).toContain("分档规则");
+    expect(text).toContain("估计可信度：低");
+    expect(text).toContain("数据质量风险：缺失历史年份");
+    expect(text).toContain("最高为稳档");
+    expect(text).not.toContain("策略分档：策略分档");
+    expect(text).not.toContain("当前报告未提供分档阈值");
+    expect(text).not.toContain("模型不会改写");
+    expect(text.match(/不保证录取/g)).toHaveLength(1);
+  });
 });
