@@ -28,7 +28,7 @@ SQLC_VERSION := v1.30.0
 SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
 .PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery charter-urls charter-manifest charter-import charter-extract charter-extract-worker major-category-discovery major-category-discovery-worker \
-        test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
+        test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import real-policy-snapshot-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
 .PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-eval-real history-probability-eval \
         versioned-release-prepare versioned-release-activate versioned-release-rollback versioned-release-status
 
@@ -217,7 +217,11 @@ versioned-release-prepare: api-py ## 创建版本化概率/解释 STAGING releas
 		--actor "$(ACTOR)" \
 		--algorithm-golden "$(ALGORITHM_GOLDEN)" \
 		$(if $(PARAMETER_VERSION),--parameter-version "$(PARAMETER_VERSION)",) \
-		$(if $(REPORT_EXPLAIN_CONTRACT),--report-explain-contract "$(REPORT_EXPLAIN_CONTRACT)",)
+		$(if $(REPORT_EXPLAIN_CONTRACT),--report-explain-contract "$(REPORT_EXPLAIN_CONTRACT)",) \
+		$(if $(POLICY_SOURCE_RELEASE_ID),--policy-source-release-id "$(POLICY_SOURCE_RELEASE_ID)",) \
+		$(if $(POLICY_AS_OF),--policy-as-of "$(POLICY_AS_OF)",) \
+		$(if $(POLICY_TOP_K),--policy-top-k "$(POLICY_TOP_K)",) \
+		$(if $(POLICY_POOL_K),--policy-pool-k "$(POLICY_POOL_K)",)
 
 versioned-release-activate: api-py ## 校验五类证据后发布并切换 release；需 DSN/RELEASE_ID/ACTOR 及全部证据路径
 	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
@@ -388,6 +392,14 @@ m4a-real-policy-import: ## 将主库真实 2025 章程复制到隔离测试库�
 	$(PY) scripts/load_real_policy_release.py \
 		--source-dsn "$(SOURCE_DSN)" \
 		--target-dsn "$(TARGET_DSN)"
+
+real-policy-snapshot-import: ## 非破坏性装载真实 2025 章程政策快照 STAGING release
+	@test -n "$(SOURCE_DSN)" || (echo '需设置 SOURCE_DSN'; exit 1)
+	@test -n "$(TARGET_DSN)" || (echo '需设置 TARGET_DSN'; exit 1)
+	$(PY) scripts/load_real_policy_snapshot.py \
+		--source-dsn "$(SOURCE_DSN)" \
+		--target-dsn "$(TARGET_DSN)" \
+		--policy-as-of "$(if $(POLICY_AS_OF),$(POLICY_AS_OF),2025-11-19)"
 
 ## ---- 运行 ----
 run-gateway: ## 本地直跑 svc-gateway

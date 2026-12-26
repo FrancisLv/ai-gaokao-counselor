@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from rag.policy_retrieval import (
     ApplicabilityScope,
     PolicyRetrievalError,
@@ -26,8 +27,9 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class FakeCursor:
-    def __init__(self, responses):
+    def __init__(self, responses, policy_binding=None):
         self._responses = iter(responses)
+        self._policy_binding = policy_binding
         self._current = None
         self.sql = ()
         self.params = ()
@@ -50,6 +52,11 @@ class FakeCursor:
             )
         ):
             self._current = {}
+        elif (
+            self._policy_binding is not None
+            and "WITH release_config AS (" in normalized
+        ):
+            self._current = dict(self._policy_binding)
         else:
             self._current = next(self._responses)
         if (
@@ -70,7 +77,139 @@ class FakeCursor:
 
 class FakeConnection:
     def __init__(self, *responses):
-        self.cursor_obj = FakeCursor(responses)
+        items = list(responses)
+        release = next(
+            (
+                dict(item)
+                for item in items
+                if isinstance(item, Mapping)
+                and "status" in item
+                and "revoked_at" in item
+            ),
+            {"status": "PUBLISHED", "revoked_at": None},
+        )
+        identity = next(
+            (
+                item
+                for item in items
+                if isinstance(item, Mapping)
+                and {
+                    "embedding_model",
+                    "embedding_dim",
+                    "index_version",
+                }.issubset(item)
+            ),
+            {
+                "embedding_model": "deterministic-test",
+                "embedding_dim": 1024,
+                "index_version": "idx-v1",
+            },
+        )
+        snapshot = {
+            "schema_version": "release-policy-snapshot-v1",
+            "policy_as_of": "2025-11-19",
+            "embedding_model": identity["embedding_model"],
+            "embedding_dim": identity["embedding_dim"],
+            "index_version": identity["index_version"],
+            "relevance": (
+                {
+                    "policy_version": release.get(
+                        "relevance_policy_version"
+                    ),
+                    "min_vector_similarity": release.get(
+                        "min_vector_similarity"
+                    ),
+                    "min_keyword_similarity": release.get(
+                        "min_keyword_similarity"
+                    ),
+                }
+                if any(
+                    release.get(key) is not None
+                    for key in (
+                        "relevance_policy_version",
+                        "min_vector_similarity",
+                        "min_keyword_similarity",
+                    )
+                )
+                else None
+            ),
+            "rerank": (
+                {
+                    "enabled": release.get("rerank_enabled"),
+                    "model_name": release.get("rerank_model"),
+                    "config_version": release.get(
+                        "rerank_config_version"
+                    ),
+                    "timeout_ms": release.get("rerank_timeout_ms"),
+                }
+                if release.get("rerank_enabled") is not None
+                else None
+            ),
+            "rrf_k": release.get("rrf_k", 60),
+            "top_k": 5,
+            "pool_k": 20,
+            "documents": [],
+        }
+        from eval.policy_snapshot import policy_snapshot_sha256
+
+        try:
+            digest = policy_snapshot_sha256(snapshot)
+        except ValueError:
+            import hashlib
+            import json
+
+            digest = hashlib.sha256(
+                json.dumps(
+                    snapshot,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+        manifest = release.get("manifest")
+        if manifest is None:
+            release["manifest"] = {
+                "policy_snapshot": snapshot,
+                "policy_snapshot_sha256": digest,
+            }
+        for index, item in enumerate(items):
+            if (
+                isinstance(item, Mapping)
+                and "status" in item
+                and "revoked_at" in item
+            ):
+                items[index] = release
+                break
+        policy_binding = {
+            "release_id": "rel-test",
+            "rrf_k": snapshot["rrf_k"],
+            "top_embedding_model": snapshot["embedding_model"],
+            "top_embedding_dim": snapshot["embedding_dim"],
+            "top_index_version": snapshot["index_version"],
+            "relevance_policy_version": (
+                snapshot["relevance"] or {}
+            ).get("policy_version"),
+            "min_vector_similarity": (
+                snapshot["relevance"] or {}
+            ).get("min_vector_similarity"),
+            "min_keyword_similarity": (
+                snapshot["relevance"] or {}
+            ).get("min_keyword_similarity"),
+            "rerank_enabled": (
+                snapshot["rerank"] or {}
+            ).get("enabled"),
+            "rerank_model_name": (
+                snapshot["rerank"] or {}
+            ).get("model_name"),
+            "rerank_config_version": (
+                snapshot["rerank"] or {}
+            ).get("config_version"),
+            "rerank_timeout_ms": (
+                snapshot["rerank"] or {}
+            ).get("timeout_ms"),
+            "documents": [],
+        }
+        self.cursor_obj = FakeCursor(items, policy_binding)
 
     def cursor(self, row_factory=None):
         return self.cursor_obj
@@ -1289,7 +1428,50 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             (release_id,),
         )
         self._seed_release_policy_index(release_id)
+        self._bind_policy_snapshot(release_id)
         return release_id
+
+    def _bind_policy_snapshot(
+        self,
+        release_id,
+        *,
+        policy_as_of=date(2025, 11, 19),
+        top_k=5,
+        pool_k=20,
+    ):
+        from evidence.canonical import sha256_payload
+        from eval.policy_snapshot import policy_snapshot_sha256
+        from rag.policy_snapshot_binding import (
+            load_live_policy_snapshot,
+        )
+
+        snapshot = load_live_policy_snapshot(
+            self.conn,
+            release_id,
+            policy_as_of=policy_as_of,
+            top_k=top_k,
+            pool_k=pool_k,
+        )
+        manifest = {
+            "policy_snapshot": snapshot,
+            "policy_snapshot_sha256": policy_snapshot_sha256(
+                snapshot
+            ),
+        }
+        self.conn.execute(
+            """
+            UPDATE release
+            SET manifest = %s,
+                manifest_sha256 = %s
+            WHERE release_id = %s
+            """,
+            (
+                Jsonb(manifest),
+                sha256_payload(manifest),
+                release_id,
+            ),
+        )
+        return snapshot
 
     def _seed_release(self, release_id="rel-filter-test"):
         self.conn.execute(
@@ -1319,6 +1501,11 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             """,
             (release_id, embedding_model, embedding_dim, index_version),
         )
+        if self.conn.execute(
+            "SELECT 1 FROM release WHERE release_id = %s",
+            (release_id,),
+        ).fetchone() is not None:
+            self._bind_policy_snapshot(release_id)
 
     def _seed_release_rerank(
         self,
@@ -1338,6 +1525,7 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             """,
             (release_id, enabled, model_name, config_version, timeout_ms),
         )
+        self._bind_policy_snapshot(release_id)
 
     def _seed_release_relevance(
         self,
@@ -1362,6 +1550,7 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
                 min_keyword_similarity,
             ),
         )
+        self._bind_policy_snapshot(release_id)
 
     @staticmethod
     def _vector_literal(axis=0, dim=1024):
@@ -1468,6 +1657,7 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             """,
             (release_id, doc_id, chunk_set_version),
         )
+        self._bind_policy_snapshot(release_id)
 
     def test_release_reads_only_its_mapped_chunk_set(self):
         release_id = self._seed_release_with_two_chunk_sets()
@@ -1488,6 +1678,244 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
         self.assertEqual(
             [item.document.chunk_id for item in result.evidence],
             ["chunk-current"],
+        )
+
+    def test_release_without_policy_snapshot_fails_closed(self):
+        release_id = self._seed_release("rel-missing-policy-snapshot")
+        self._seed_policy_document(release_id, "doc-no-snapshot")
+        self.conn.execute(
+            """
+            UPDATE release
+            SET manifest = '{}'::jsonb
+            WHERE release_id = %s
+            """,
+            (release_id,),
+        )
+
+        with self.assertRaises(PolicyRetrievalError) as raised:
+            RetrievePolicy(
+                self.conn,
+                today=lambda: date(2025, 11, 19),
+            ).retrieve(
+                PolicyRetrievalQuery(
+                    principal_id="principal-test",
+                    query_text="转专业",
+                    scope=ApplicabilityScope(
+                        "湖南", 2025, "物理类", "本科批"
+                    ),
+                    release_id=release_id,
+                    mode="keyword",
+                )
+            )
+
+        self.assertEqual(
+            raised.exception.reason,
+            "RETRIEVAL_CONFIG_MISMATCH",
+        )
+
+    def test_policy_snapshot_time_overrides_runtime_clock(self):
+        release_id = self._seed_release("rel-snapshot-time")
+        self._seed_policy_document(release_id, "doc-snapshot-time")
+        self._bind_policy_snapshot(
+            release_id,
+            policy_as_of=date(2025, 11, 19),
+        )
+
+        result = RetrievePolicy(
+            self.conn,
+            today=lambda: date(2026, 12, 26),
+        ).retrieve(
+            PolicyRetrievalQuery(
+                principal_id="principal-test",
+                query_text="转专业",
+                scope=ApplicabilityScope(
+                    "湖南", 2025, "物理类", "本科批"
+                ),
+                release_id=release_id,
+                mode="keyword",
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(
+            [item.document.doc_id for item in result.evidence],
+            ["doc-snapshot-time"],
+        )
+
+    def test_cross_year_query_does_not_reuse_policy_snapshot_evidence(self):
+        release_id = self._seed_release("rel-snapshot-cross-year")
+        self._seed_policy_document(
+            release_id,
+            "doc-2025-only",
+            valid_from="2025-01-01",
+            valid_to="2025-12-31",
+        )
+        self._bind_policy_snapshot(
+            release_id,
+            policy_as_of=date(2025, 11, 19),
+        )
+
+        result = RetrievePolicy(
+            self.conn,
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            PolicyRetrievalQuery(
+                principal_id="principal-test",
+                query_text="转专业",
+                scope=ApplicabilityScope(
+                    "湖南", 2026, "物理类", "本科批"
+                ),
+                release_id=release_id,
+                mode="keyword",
+            )
+        )
+
+        self.assertEqual(result.status, "NO_EVIDENCE")
+        self.assertEqual(result.evidence, ())
+
+    def test_query_limits_are_capped_by_policy_snapshot(self):
+        release_id = self._seed_release("rel-snapshot-limits")
+        for index in range(5):
+            self._seed_policy_document(
+                release_id,
+                f"doc-snapshot-limit-{index}",
+                embedding_axis=0,
+            )
+        self._bind_policy_snapshot(
+            release_id,
+            top_k=2,
+            pool_k=3,
+        )
+
+        result = RetrievePolicy(
+            self.conn,
+            embedder=DeterministicEmbedder(),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            PolicyRetrievalQuery(
+                principal_id="principal-test",
+                query_text="转专业",
+                scope=ApplicabilityScope(
+                    "湖南", 2025, "物理类", "本科批"
+                ),
+                release_id=release_id,
+                mode="vector",
+                top_k=5,
+                pool_k=10,
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(len(result.evidence), 2)
+        self.assertEqual(result.diagnostics.vector_candidates, 3)
+
+    def test_live_index_mutation_breaks_policy_snapshot_binding(self):
+        release_id = self._seed_release("rel-snapshot-live-index")
+        self._seed_policy_document(release_id, "doc-snapshot-live-index")
+        self._bind_policy_snapshot(release_id)
+        self.conn.execute(
+            """
+            UPDATE release_policy_index
+            SET index_version = 'idx-v2'
+            WHERE release_id = %s
+            """,
+            (release_id,),
+        )
+
+        with self.assertRaises(PolicyRetrievalError) as raised:
+            RetrievePolicy(
+                self.conn,
+                today=lambda: date(2025, 11, 19),
+            ).retrieve(
+                PolicyRetrievalQuery(
+                    principal_id="principal-test",
+                    query_text="转专业",
+                    scope=ApplicabilityScope(
+                        "湖南", 2025, "物理类", "本科批"
+                    ),
+                    release_id=release_id,
+                    mode="keyword",
+                )
+            )
+
+        self.assertEqual(
+            raised.exception.reason,
+            "RETRIEVAL_CONFIG_MISMATCH",
+        )
+
+    def test_live_chunk_set_mutation_breaks_policy_snapshot_binding(self):
+        release_id = self._seed_release("rel-snapshot-live-chunks")
+        self._seed_policy_document(
+            release_id,
+            "doc-snapshot-live-chunks",
+        )
+        self._bind_policy_snapshot(release_id)
+        self.conn.execute(
+            """
+            UPDATE policy_chunk
+            SET section_path = '第四章 > 已改写'
+            WHERE id = 'doc-snapshot-live-chunks-chunk'
+            """
+        )
+
+        with self.assertRaises(PolicyRetrievalError) as raised:
+            RetrievePolicy(
+                self.conn,
+                today=lambda: date(2025, 11, 19),
+            ).retrieve(
+                PolicyRetrievalQuery(
+                    principal_id="principal-test",
+                    query_text="转专业",
+                    scope=ApplicabilityScope(
+                        "湖南", 2025, "物理类", "本科批"
+                    ),
+                    release_id=release_id,
+                    mode="keyword",
+                )
+            )
+
+        self.assertEqual(
+            raised.exception.reason,
+            "RETRIEVAL_CONFIG_MISMATCH",
+        )
+
+    def test_tampered_manifest_snapshot_digest_fails_closed(self):
+        release_id = self._seed_release("rel-snapshot-digest")
+        self._seed_policy_document(release_id, "doc-snapshot-digest")
+        self._bind_policy_snapshot(release_id)
+        self.conn.execute(
+            """
+            UPDATE release
+            SET manifest = jsonb_set(
+                manifest,
+                '{policy_snapshot_sha256}',
+                to_jsonb(%s::text),
+                true
+            )
+            WHERE release_id = %s
+            """,
+            ("0" * 64, release_id),
+        )
+
+        with self.assertRaises(PolicyRetrievalError) as raised:
+            RetrievePolicy(
+                self.conn,
+                today=lambda: date(2025, 11, 19),
+            ).retrieve(
+                PolicyRetrievalQuery(
+                    principal_id="principal-test",
+                    query_text="转专业",
+                    scope=ApplicabilityScope(
+                        "湖南", 2025, "物理类", "本科批"
+                    ),
+                    release_id=release_id,
+                    mode="keyword",
+                )
+            )
+
+        self.assertEqual(
+            raised.exception.reason,
+            "RETRIEVAL_CONFIG_MISMATCH",
         )
 
     def test_release_and_candidates_share_one_snapshot(self):
@@ -1671,23 +2099,26 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             ("f" * 64,),
         )
 
-        result = RetrievePolicy(
-            self.conn,
-            today=lambda: date(2025, 11, 19),
-        ).retrieve(
-            PolicyRetrievalQuery(
-                principal_id="principal-test",
-                query_text="转专业",
-                scope=ApplicabilityScope(
-                    "湖南", 2025, "物理类", "本科批"
-                ),
-                release_id=release_id,
-                mode="keyword",
+        with self.assertRaises(PolicyRetrievalError) as raised:
+            RetrievePolicy(
+                self.conn,
+                today=lambda: date(2025, 11, 19),
+            ).retrieve(
+                PolicyRetrievalQuery(
+                    principal_id="principal-test",
+                    query_text="转专业",
+                    scope=ApplicabilityScope(
+                        "湖南", 2025, "物理类", "本科批"
+                    ),
+                    release_id=release_id,
+                    mode="keyword",
+                )
             )
-        )
 
-        self.assertEqual(result.status, "NO_EVIDENCE")
-        self.assertEqual(result.evidence, ())
+        self.assertEqual(
+            raised.exception.reason,
+            "RETRIEVAL_CONFIG_MISMATCH",
+        )
 
     def test_release_retrieval_config_rejects_a_non_contract_rrf_k(self):
         release_id = self._seed_release("rel-invalid-rrf-identity")
@@ -2238,7 +2669,10 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
                 )
             )
 
-        self.assertEqual(raised.exception.reason, "INDEX_MODEL_MISMATCH")
+        self.assertEqual(
+            raised.exception.reason,
+            "RETRIEVAL_CONFIG_MISMATCH",
+        )
 
     def test_vector_mode_rejects_the_embedder_actual_output_dimension(self):
         release_id = self._seed_release("rel-vector-output-dimension-test")
@@ -2444,6 +2878,7 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             """,
             ("0" * 64,),
         )
+        self._bind_policy_snapshot(release_id)
 
         result = RetrievePolicy(
             self.conn,

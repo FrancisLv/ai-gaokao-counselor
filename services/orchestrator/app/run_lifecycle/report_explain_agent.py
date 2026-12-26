@@ -479,6 +479,7 @@ class CandidateResolution:
     candidate_refs: tuple[str, ...] = ()
     candidate_labels: tuple[str, ...] = ()
     university_code: str = ""
+    school_id: str = ""
     reason_code: str = ""
 
     def context_json(self) -> str:
@@ -729,8 +730,6 @@ class ReportPolicyTool:
             raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
         if self._resolution.status != "RESOLVED":
             raise ReportExplainRejected("CANDIDATE_NOT_RESOLVED")
-        if not self._resolution.university_code:
-            raise ReportExplainRejected("CANDIDATE_NOT_RESOLVED")
         scope = _validated_policy_scope(self._scope)
         if scope is None:
             return _empty_policy_outcome(
@@ -738,6 +737,15 @@ class ReportPolicyTool:
                 limitation=(
                     "当前父报告未提供完整且受支持的政策检索报考范围，"
                     "无法检索章程证据。"
+                ),
+            )
+        if not self._resolution.school_id:
+            return _empty_policy_outcome(
+                status="SCOPE_MISMATCH",
+                failure_reason="POLICY_SCHOOL_IDENTITY_MISSING",
+                limitation=(
+                    "当前报告未固化稳定的学校身份，无法绑定该学校的"
+                    "招生章程，因此不能确认相关限制。"
                 ),
             )
         if self._retriever is None:
@@ -754,7 +762,7 @@ class ReportPolicyTool:
                     scope=scope,
                     release_id=self._release_id,
                     mode="hybrid",
-                    school_ids=(self._resolution.university_code,),
+                    school_ids=(self._resolution.school_id,),
                     top_k=MAX_POLICY_EVIDENCE,
                     pool_k=20,
                 )
@@ -827,7 +835,7 @@ class ReportPolicyTool:
                 evidence=evidence,
                 release_id=self._release_id,
                 scope=scope,
-                university_code=self._resolution.university_code,
+                school_id=self._resolution.school_id,
                 applicable_as_of=self._applicable_as_of,
             ):
                 if evidence.evidence_id in seen_evidence_ids:
@@ -1999,6 +2007,9 @@ def _candidate_entries(
                 "university_code": str(
                     section.get("university_code") or ""
                 ).strip(),
+                "school_id": str(
+                    section.get("school_id") or ""
+                ).strip(),
                 "university_name": _candidate_university_name(section),
                 "major_group": _clean_major_group(
                     section.get("major_group")
@@ -2095,6 +2106,7 @@ def _resolve_candidate_question(
                 candidate_refs=(item["candidate_ref"],),
                 candidate_labels=(item["label"],),
                 university_code=item["university_code"],
+                school_id=item["school_id"],
             )
         return CandidateResolution(
             status="AMBIGUOUS",
@@ -2150,6 +2162,7 @@ def _resolve_candidate_question(
             candidate_refs=(item["candidate_ref"],),
             candidate_labels=(item["label"],),
             university_code=item["university_code"],
+            school_id=item["school_id"],
         )
     return CandidateResolution(
         status="AMBIGUOUS",
@@ -4868,7 +4881,7 @@ def _policy_evidence_is_bound(
     evidence: Any,
     release_id: str,
     scope: ApplicabilityScope,
-    university_code: str,
+    school_id: str,
     applicable_as_of: date | None,
 ) -> bool:
     if not isinstance(evidence, EvidenceRef):
@@ -4904,9 +4917,13 @@ def _policy_evidence_is_bound(
         and scope.batch not in batches
     ):
         return False
-    school_id = str(document.school_id or "").strip()
-    if school_id:
-        if school_id != university_code:
+    expected_school_id = str(school_id or "").strip()
+    document_school_id = str(document.school_id or "").strip()
+    if document_school_id:
+        if (
+            not expected_school_id
+            or document_school_id != expected_school_id
+        ):
             return False
     elif (
         document.issuer_type == "university"

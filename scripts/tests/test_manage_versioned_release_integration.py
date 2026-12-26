@@ -1,6 +1,9 @@
 """版本化 release 准备、证据失败关闭、启用与回滚的真实库集成测试。"""
 from __future__ import annotations
 
+import asyncio
+from datetime import date
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -35,6 +38,140 @@ from test_versioned_release import (  # noqa: E402
 class VersionedReleaseOperationIntegrationTests(
     RunLifecyclePostgresTest
 ):
+    async def _seed_policy_binding(
+        self,
+        release_id: str,
+        *,
+        doc_suffix: str,
+        index_version: str = "idx-v1",
+    ) -> str:
+        doc_id = f"doc-{doc_suffix}"
+        chunk_set_version = f"chunks-{doc_suffix}"
+        chunk_id = f"chunk-{doc_suffix}"
+        text = "学生可以申请转专业。"
+        content_sha256 = hashlib.sha256(
+            doc_id.encode("utf-8")
+        ).hexdigest()
+        vector = "[" + ",".join(["0"] * 1023 + ["1"]) + "]"
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO policy_doc (
+                    id, title, issuer, effective_year, region,
+                    source_uri, raw_storage_uri, document_type,
+                    issuer_type, issuer_id, school_id, fetched_at,
+                    content_sha256
+                ) VALUES (
+                    %s, %s, '湖南测试大学', 2025, '湖南',
+                    %s, 's3://bucket/charter.txt', 'charter',
+                    'university', 'school-1001', '1001', NOW(), %s
+                )
+                """,
+                (
+                    doc_id,
+                    f"{doc_id} 2025年招生章程",
+                    f"https://example.invalid/{doc_id}",
+                    content_sha256,
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO policy_chunk_set (
+                    chunk_set_version, doc_id, content_sha256,
+                    embedding_model, embedding_dim, index_version
+                ) VALUES (
+                    %s, %s, %s,
+                    'deterministic-test', 1024, %s
+                )
+                """,
+                (
+                    chunk_set_version,
+                    doc_id,
+                    content_sha256,
+                    index_version,
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO policy_chunk (
+                    id, doc_id, chunk_set_version, section_path,
+                    text, text_sha256, char_start, char_end,
+                    embedding, embedding_model, embedding_dim,
+                    index_version
+                ) VALUES (
+                    %s, %s, %s, '第二章 > 转专业',
+                    %s, %s, 0, %s, %s::vector,
+                    'deterministic-test', 1024, %s
+                )
+                """,
+                (
+                    chunk_id,
+                    doc_id,
+                    chunk_set_version,
+                    text,
+                    hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                    len(text),
+                    vector,
+                    index_version,
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO policy_applicability (
+                    doc_id, regions, categories, batches,
+                    valid_from, valid_to
+                ) VALUES (
+                    %s, ARRAY['湖南'], ARRAY['物理类'],
+                    ARRAY['本科批'],
+                    DATE '2025-01-01', DATE '2025-12-31'
+                )
+                """,
+                (doc_id,),
+            )
+            await conn.execute(
+                """
+                INSERT INTO release_policy_doc (
+                    release_id, doc_id, chunk_set_version
+                ) VALUES (%s, %s, %s)
+                """,
+                (release_id, doc_id, chunk_set_version),
+            )
+            await conn.execute(
+                """
+                INSERT INTO release_policy_index (
+                    release_id, embedding_model, embedding_dim,
+                    index_version
+                ) VALUES (
+                    %s, 'deterministic-test', 1024, %s
+                )
+                """,
+                (release_id, index_version),
+            )
+            await conn.execute(
+                """
+                INSERT INTO release_policy_relevance (
+                    release_id, policy_version,
+                    min_vector_similarity, min_keyword_similarity
+                ) VALUES (
+                    %s, 'relevance-v1', 0.5, 0.1
+                )
+                """,
+                (release_id,),
+            )
+            await conn.execute(
+                """
+                INSERT INTO release_policy_rerank (
+                    release_id, enabled, model_name,
+                    config_version, timeout_ms
+                ) VALUES (%s, FALSE, NULL, NULL, NULL)
+                """,
+                (release_id,),
+            )
+        finally:
+            await conn.close()
+        return doc_id
+
     async def _seed_base_llm_release(
         self,
         *,
@@ -89,6 +226,47 @@ class VersionedReleaseOperationIntegrationTests(
         finally:
             await conn.close()
         return base_release_id
+
+    async def _activate_with_isolated_evidence(
+        self,
+        *,
+        root: Path,
+        release_id: str,
+        golden_dir: Path,
+    ) -> dict:
+        evidence = await self._persist_isolated_release_evidence(
+            root=root,
+            release_id=release_id,
+            golden_dir=golden_dir,
+        )
+        return activate_versioned_release(
+            self.dsn,
+            release_id=release_id,
+            actor="Francis-test",
+            **evidence,
+        )
+
+    async def _persist_isolated_release_evidence(
+        self,
+        *,
+        root: Path,
+        release_id: str,
+        golden_dir: Path,
+    ) -> dict[str, Path]:
+        from eval.eval_run import persist_eval_run
+
+        evidence = build_isolated_release_evidence(
+            root,
+            release_id=release_id,
+            golden_dir=golden_dir,
+        )
+        eval_payload = json.loads(
+            evidence["report_explain_eval"].read_text(
+                encoding="utf-8"
+            )
+        )
+        await persist_eval_run(self.dsn, eval_payload)
+        return evidence
 
     async def test_prepare_fail_closed_activate_and_rollback(self):
         from eval.eval_run import persist_eval_run
@@ -271,6 +449,338 @@ class VersionedReleaseOperationIntegrationTests(
                     ("ROLLBACK", base_release_id),
                 ],
             )
+
+    async def test_policy_snapshot_prepare_activate_and_rollback(self):
+        from eval.policy_snapshot import policy_snapshot_sha256
+
+        base_release_id = await self._seed_base_llm_release(
+            release_id="rel-policy-snapshot-base",
+        )
+        doc_id = await self._seed_policy_binding(
+            base_release_id,
+            doc_suffix="policy-snapshot",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            golden_dir = (
+                root / "history-probability-hunan-2025-v0.1.1"
+            )
+            shutil.copytree(
+                ROOT
+                / "data"
+                / "golden"
+                / "history-probability-hunan-2025-v0.1.1-draft",
+                golden_dir,
+            )
+            manifest_path = golden_dir / "manifest.json"
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8")
+            )
+            manifest["dataset_version"] = golden_dir.name
+            manifest["owner_status"] = "SIGNED_OFF"
+            manifest["signed_off_at"] = (
+                "2026-12-25T18:00:00+08:00"
+            )
+            manifest_path.write_text(
+                json.dumps(
+                    manifest,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            prepared_a = prepare_versioned_release(
+                self.dsn,
+                base_release_id=base_release_id,
+                actor="Francis-test",
+                algorithm_golden=golden_dir,
+                policy_as_of="2025-11-19",
+            )
+            release_a = prepared_a["release_id"]
+            self.assertRegex(
+                prepared_a["policy_snapshot_sha256"],
+                r"^[0-9a-f]{64}$",
+            )
+            activation_a_root = root / "activation-a"
+            activation_a_root.mkdir()
+            evidence_a = await self._persist_isolated_release_evidence(
+                root=activation_a_root,
+                release_id=release_a,
+                golden_dir=golden_dir,
+            )
+            conn = await self._connect()
+            try:
+                await conn.execute(
+                    """
+                    UPDATE release_policy_index
+                    SET index_version = 'idx-v2'
+                    WHERE release_id = %s
+                    """,
+                    (release_a,),
+                )
+            finally:
+                await conn.close()
+            with self.assertRaises(ValueError):
+                activate_versioned_release(
+                    self.dsn,
+                    release_id=release_a,
+                    actor="Francis-test",
+                    **evidence_a,
+                )
+            conn = await self._connect()
+            try:
+                await conn.execute(
+                    """
+                    UPDATE release_policy_index
+                    SET index_version = 'idx-v1'
+                    WHERE release_id = %s
+                    """,
+                    (release_a,),
+                )
+            finally:
+                await conn.close()
+            activate_versioned_release(
+                self.dsn,
+                release_id=release_a,
+                actor="Francis-test",
+                **evidence_a,
+            )
+
+            prepared_b = prepare_versioned_release(
+                self.dsn,
+                base_release_id=release_a,
+                actor="Francis-test",
+                algorithm_golden=golden_dir,
+                policy_top_k=6,
+                policy_pool_k=20,
+            )
+            release_b = prepared_b["release_id"]
+            self.assertNotEqual(release_a, release_b)
+            conn = await self._connect()
+            try:
+                snapshot_a = (
+                    await (
+                        await conn.execute(
+                            """
+                            SELECT manifest
+                            FROM release
+                            WHERE release_id = %s
+                            """,
+                            (release_a,),
+                        )
+                    ).fetchone()
+                )["manifest"]["policy_snapshot"]
+                snapshot_b = (
+                    await (
+                        await conn.execute(
+                            """
+                            SELECT manifest
+                            FROM release
+                            WHERE release_id = %s
+                            """,
+                            (release_b,),
+                        )
+                    ).fetchone()
+                )["manifest"]["policy_snapshot"]
+            finally:
+                await conn.close()
+            self.assertEqual(snapshot_a["top_k"], 5)
+            self.assertEqual(snapshot_b["top_k"], 6)
+            self.assertEqual(
+                snapshot_b["policy_as_of"],
+                "2025-11-19",
+            )
+            activation_b_root = root / "activation-b"
+            activation_b_root.mkdir()
+            await self._activate_with_isolated_evidence(
+                root=activation_b_root,
+                release_id=release_b,
+                golden_dir=golden_dir,
+            )
+
+            conn = await self._connect()
+            try:
+                await conn.execute(
+                    """
+                    UPDATE release_policy_index
+                    SET index_version = 'idx-v2'
+                    WHERE release_id = %s
+                    """,
+                    (release_a,),
+                )
+            finally:
+                await conn.close()
+            with self.assertRaises(ValueError):
+                rollback_versioned_release(
+                    self.dsn,
+                    actor="Francis-test",
+                    reason="tampered policy target",
+                    to_release_id=release_a,
+                )
+
+            conn = await self._connect()
+            try:
+                await conn.execute(
+                    """
+                    UPDATE release_policy_index
+                    SET index_version = 'idx-v1'
+                    WHERE release_id = %s
+                    """,
+                    (release_a,),
+                )
+            finally:
+                await conn.close()
+            rolled_back = rollback_versioned_release(
+                self.dsn,
+                actor="Francis-test",
+                reason="policy snapshot rollback drill",
+                to_release_id=release_a,
+            )
+            self.assertEqual(rolled_back["release_id"], release_a)
+            self.assertEqual(
+                release_status(self.dsn)["active_release_id"],
+                release_a,
+            )
+
+            from psycopg.rows import dict_row as sync_dict_row
+            import psycopg
+            from rag.policy_retrieval import (
+                ApplicabilityScope,
+                PolicyRetrievalQuery,
+                RetrievePolicy,
+            )
+
+            def retrieve_old_report_policy():
+                connection = psycopg.connect(
+                    self.dsn,
+                    row_factory=sync_dict_row,
+                )
+                try:
+                    return RetrievePolicy(
+                        connection,
+                        today=lambda: date(2026, 12, 26),
+                    ).retrieve(
+                        PolicyRetrievalQuery(
+                            principal_id="principal-test",
+                            query_text="转专业",
+                            scope=ApplicabilityScope(
+                                "湖南",
+                                2025,
+                                "物理类",
+                                "本科批",
+                            ),
+                            release_id=release_a,
+                            mode="keyword",
+                            school_ids=("1001",),
+                        )
+                    )
+                finally:
+                    connection.close()
+
+            result = await asyncio.to_thread(
+                retrieve_old_report_policy
+            )
+            self.assertEqual(result.status, "FOUND")
+            self.assertEqual(
+                [item.document.doc_id for item in result.evidence],
+                [doc_id],
+            )
+            self.assertEqual(
+                snapshot_a["policy_as_of"],
+                "2025-11-19",
+            )
+            self.assertEqual(
+                prepared_a["policy_snapshot_sha256"],
+                policy_snapshot_sha256(snapshot_a),
+            )
+
+    async def test_prepare_binds_a_separate_staging_policy_snapshot_source(self):
+        base_release_id = await self._seed_base_llm_release(
+            release_id="rel-policy-source-base",
+        )
+        source_release_id = await self.seed_release(
+            status="STAGING",
+            release_id="rel-policy-snapshot-source",
+        )
+        await self._seed_policy_binding(
+            source_release_id,
+            doc_suffix="separate-policy-source",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            golden_dir = (
+                root / "history-probability-hunan-2025-v0.1.1"
+            )
+            shutil.copytree(
+                ROOT
+                / "data"
+                / "golden"
+                / "history-probability-hunan-2025-v0.1.1-draft",
+                golden_dir,
+            )
+            manifest_path = golden_dir / "manifest.json"
+            golden_manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8")
+            )
+            golden_manifest["dataset_version"] = golden_dir.name
+            golden_manifest["owner_status"] = "SIGNED_OFF"
+            golden_manifest["signed_off_at"] = (
+                "2026-12-25T18:00:00+08:00"
+            )
+            manifest_path.write_text(
+                json.dumps(
+                    golden_manifest,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            prepared = prepare_versioned_release(
+                self.dsn,
+                base_release_id=base_release_id,
+                actor="Francis-test",
+                algorithm_golden=golden_dir,
+                policy_source_release_id=source_release_id,
+                policy_as_of="2025-11-19",
+            )
+
+        self.assertRegex(
+            prepared["policy_snapshot_sha256"],
+            r"^[0-9a-f]{64}$",
+        )
+        conn = await self._connect()
+        try:
+            target_doc = await (
+                await conn.execute(
+                    """
+                    SELECT doc_id
+                    FROM release_policy_doc
+                    WHERE release_id = %s
+                    """,
+                    (prepared["release_id"],),
+                )
+            ).fetchone()
+            base_doc = await (
+                await conn.execute(
+                    """
+                    SELECT doc_id
+                    FROM release_policy_doc
+                    WHERE release_id = %s
+                    """,
+                    (base_release_id,),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        self.assertEqual(
+            target_doc["doc_id"],
+            "doc-separate-policy-source",
+        )
+        self.assertIsNone(base_doc)
 
     async def test_prepare_carries_published_rule_and_province_activation(self):
         base_release_id = await self._seed_base_llm_release(

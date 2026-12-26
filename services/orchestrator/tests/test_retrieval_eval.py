@@ -1430,6 +1430,62 @@ class RetrievalEvaluationPostgresTests(unittest.TestCase):
             VALUES ('rel-eval-test', 'doc-eval', 'chunks-eval')
             """
         )
+        self.conn.execute(
+            """
+            INSERT INTO release_policy_index (
+                release_id, embedding_model, embedding_dim, index_version
+            ) VALUES (
+                'rel-eval-test', 'deterministic-test', 1024, 'idx-eval'
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            INSERT INTO release_policy_relevance (
+                release_id, policy_version,
+                min_vector_similarity, min_keyword_similarity
+            ) VALUES (
+                'rel-eval-test', 'eval-relevance-v1', 0.5, 0.1
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            INSERT INTO release_policy_rerank (
+                release_id, enabled, model_name,
+                config_version, timeout_ms
+            ) VALUES ('rel-eval-test', FALSE, NULL, NULL, NULL)
+            """
+        )
+        from evidence.canonical import sha256_payload
+        from eval.policy_snapshot import policy_snapshot_sha256
+        from psycopg.types.json import Jsonb
+        from rag.policy_snapshot_binding import (
+            load_live_policy_snapshot,
+        )
+
+        snapshot = load_live_policy_snapshot(
+            self.conn,
+            "rel-eval-test",
+            policy_as_of=AS_OF,
+            top_k=5,
+            pool_k=20,
+        )
+        manifest = {
+            "policy_snapshot": snapshot,
+            "policy_snapshot_sha256": policy_snapshot_sha256(
+                snapshot
+            ),
+        }
+        self.conn.execute(
+            """
+            UPDATE release
+            SET manifest = %s,
+                manifest_sha256 = %s
+            WHERE release_id = 'rel-eval-test'
+            """,
+            (Jsonb(manifest), sha256_payload(manifest)),
+        )
 
     def test_runner_uses_retrieve_policy_against_an_isolated_database(self):
         scope = {

@@ -145,6 +145,90 @@ class SpecialPlanReportNoticeTests(unittest.TestCase):
             (advisory,),
         )
 
+    def test_report_payload_persists_stable_school_identity_without_changing_display_code(self):
+        from app.run_lifecycle.report import _report_payload
+        from evidence import (
+            QualificationSummary,
+            RequiredNotice,
+            VerificationScope,
+        )
+
+        preview = {
+            "audit_basis": {"sample_years": [2024]},
+            "rank": 15860,
+            "percentile": 0.1234,
+            "wishlist": {
+                "candidates": [
+                    {
+                        "cwp": {
+                            "candidate": {
+                                "university_id": 1676,
+                                "university_code": "1111",
+                                "school_id": "30",
+                                "university_name": "北京工业大学",
+                                "major_group": "（203）",
+                                "majors": [
+                                    {
+                                        "major_code": "01",
+                                        "major_name": "计算机类",
+                                        "selectable": True,
+                                    }
+                                ],
+                                "history_data": [],
+                            },
+                            "prob": {
+                                "probability": 0.72,
+                                "category": "稳",
+                            },
+                        },
+                        "final_rank": 1,
+                        "plan_count": 10,
+                    }
+                ]
+            },
+        }
+        report = _report_payload(
+            preview=preview,
+            scope=VerificationScope(
+                province="湖南",
+                application_year=2025,
+                category="物理类",
+                batch="本科批",
+                school_id=None,
+            ),
+            qualification=QualificationSummary(
+                status="COMPLETE",
+                coverage=(),
+                groups=(),
+                conflict_count=0,
+                unknown_count=0,
+            ),
+            notices=tuple(
+                RequiredNotice(
+                    notice_type=notice_type,
+                    normalized_text=notice_type,
+                    content_sha256="a" * 64,
+                    evidence_refs=(),
+                )
+                for notice_type in (
+                    "RISK_NOTICE",
+                    "DISCLAIMER",
+                    "NO_ADMISSION_GUARANTEE",
+                )
+            ),
+            claims=(),
+        )
+        section = next(
+            item
+            for item in report["sections"]
+            if str(item.get("section_key", "")).startswith("candidate:")
+        )
+
+        self.assertEqual(section["university_id"], 1676)
+        self.assertEqual(section["school_id"], "30")
+        self.assertEqual(section["university_code"], "1111")
+        self.assertIn("院校代码 1111", section["body"])
+
 
 class FakeReportNarrativeWriter:
     def __init__(
@@ -209,6 +293,97 @@ class RewriteOnceReportNarrativeWriter:
 
 
 class FormalReportLifecycleTests(RunLifecyclePostgresTest):
+    async def test_formal_report_freezes_stable_school_identity(self):
+        from app.run_lifecycle import (
+            ConfirmProfileAnswer,
+            ResumeRunCommand,
+            RunLifecycle,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+        from app.run_lifecycle.worker import RunLifecycleWorker
+
+        await self.seed_release()
+        conn = await self._connect()
+        try:
+            university_id = (
+                await (
+                    await conn.execute(
+                        """
+                        INSERT INTO university (
+                            school_id, enrollment_code, name, province
+                        ) VALUES (
+                            '30', '1111', '北京工业大学', '北京'
+                        )
+                        RETURNING id
+                        """
+                    )
+                ).fetchone()
+            )["id"]
+        finally:
+            await conn.close()
+        algo = FakeAlgoClient()
+        algo.candidate.candidate.university_id = int(university_id)
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            worker_owner="worker-stable-school-identity",
+            algo_client=algo,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        worker = RunLifecycleWorker(lifecycle, poll_interval=0.01)
+        await worker.start()
+        self.addAsyncCleanup(worker.stop)
+        submitted = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-stable-school",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=StructuredProfileInput(
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    score=600,
+                    subjects=("物理", "化学", "生物"),
+                ),
+                idempotency_key="stable-school-submit",
+            )
+        )
+        waiting = await self._wait_for_interrupt(
+            lifecycle,
+            submitted.run_id,
+            principal_id="principal-stable-school",
+        )
+        await lifecycle.ResumeRun(
+            ResumeRunCommand(
+                principal_id="principal-stable-school",
+                run_id=submitted.run_id,
+                interrupt_id=waiting.current_interrupt.interrupt_id,
+                expected_state_version=waiting.state_version,
+                profile_version=UUID(
+                    waiting.current_interrupt.payload["profile_version"]
+                ),
+                answer=ConfirmProfileAnswer(),
+                idempotency_key="stable-school-confirm",
+            )
+        )
+        completed = await self._wait_for_terminal(
+            lifecycle,
+            submitted.run_id,
+            principal_id="principal-stable-school",
+        )
+        section = next(
+            item
+            for item in completed.formal_result.report["sections"]
+            if str(item.get("section_key", "")).startswith("candidate:")
+        )
+
+        self.assertEqual(section["university_id"], int(university_id))
+        self.assertEqual(section["school_id"], "30")
+        self.assertEqual(section["university_code"], "U001")
+        self.assertIn("院校代码 U001", section["body"])
+
     async def test_confirmed_profile_publishes_a_deterministic_formal_report(self):
         from app.run_lifecycle import (
             ConfirmProfileAnswer,
@@ -1537,6 +1712,8 @@ class FormalReportWireCompatibilityTests(unittest.TestCase):
         self.assertEqual(section_fields["probability_basis"], 24)
         self.assertEqual(section_fields["strategy_tier_gate"], 25)
         self.assertEqual(section_fields["strategy_tier_basis"], 26)
+        self.assertEqual(section_fields["university_id"], 27)
+        self.assertEqual(section_fields["school_id"], 28)
         major_fields = {
             field.name: field.number
             for field in pb.ReportMajor.DESCRIPTOR.fields

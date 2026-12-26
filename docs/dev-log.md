@@ -17094,3 +17094,45 @@ attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后
 - PostgreSQL 报告解释对话回归 55 项通过。
 - 使用原失败 run 的真实父报告与捕获模型输出回放：`degraded=false`，答案只包含
   北京工业大学（203）专业组，并明确说明历史数据不足、滑档风险和不能进入保档。
+
+## 523. Ticket #142：政策快照、稳定学校身份与 release 绑定
+
+**日期与范围**：2026-12-26。实现报告内招生章程政策问答的前置底座，不调用真实
+模型、不修改 active release、不重置验收库。
+
+### 实现
+
+- 正式报告候选快照新增稳定 `university_id` 与 `school_id`，生成时按
+  `university_id` 固化 `university.school_id`；展示用招生代码
+  `university_code` 保持不变，旧报告缺 `school_id` 时政策工具明确失败关闭。
+- `ReportPolicyTool` 只用稳定 `school_id` 检索和核验章程证据，不再拿湖南招生
+  计划中的临时 `university_code` 反查学校。
+- 新增 `eval/policy_snapshot.py` 与 `rag/policy_snapshot_binding.py`：
+  canonical 政策快照覆盖 release 文档映射、chunk set 与分块集合指纹、内容哈希、
+  学校与适用域、embedding 模型/维度/索引版本、相关性阈值、rerank、
+  `RRF k`、`top_k`、`pool_k` 与历史政策时点；manifest 写
+  `policy_snapshot_sha256` 并参与 `release_id` 内容哈希。
+- `RetrievePolicy` 在每次查询的同一只读快照中重建 live 政策配置并逐项比对
+  manifest；历史时点来自快照，查询不能扩大快照的 `top_k/pool_k`，缺快照、
+  缺索引身份、摘要或配置漂移均返回 `RETRIEVAL_CONFIG_MISMATCH`。
+- `versioned-release-prepare` 支持从基础 release 或独立
+  `POLICY_SOURCE_RELEASE_ID` 固化政策快照，并可显式指定
+  `POLICY_AS_OF` / `POLICY_TOP_K` / `POLICY_POOL_K`；`activate`、`rollback`
+  均校验目标 release 的 live 政策快照与 manifest 一致。
+- 新增 `scripts/load_real_policy_snapshot.py` 与
+  `make real-policy-snapshot-import`：从源库读取真实 2025 章程与 BGE 1024 维
+  embedding，只追加新文档/chunk set/chunk/STAGING 政策快照 release，不调用
+  `reset_schema`，不覆盖已有 release。
+- 为 `FormalReportSection` 追加 `university_id=27`、`school_id=28`，保持既有
+  proto 字段编号与展示合同兼容。
+
+### 验证
+
+- `make py-check py-test` 通过：orchestrator/scripts 共 784 项，数据库集成项按
+  环境变量跳过。
+- PostgreSQL `RetrievePolicy` 全量 68 项通过，覆盖历史时点、相关性阈值、
+  hybrid/vector、学校/年份/范围硬过滤、无快照与快照/索引漂移失败关闭。
+- PostgreSQL 版本化 release 集成通过：政策快照 prepare/activate、配置变化生成
+  新 `release_id`、回滚前校验 live 快照、回滚后旧报告可按历史时点检索。
+- 非破坏性真实政策快照装载集成通过：重复执行幂等、原 release 不变、新快照为
+  `STAGING`、匹配 school_id 后可检索。

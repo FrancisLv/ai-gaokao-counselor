@@ -714,6 +714,8 @@ message FormalReportSection {
   algo.v1.ProbabilityBasis probability_basis = 24;         // release 绑定的冻结概率依据
   algo.v1.StrategyTierGate strategy_tier_gate = 25;        // 保档/稳拿保底门禁
   StrategyTierBasis strategy_tier_basis = 26;              // 分档依据摘要
+  int64 university_id = 27;                                // 稳定院校主键
+  string school_id = 28;                                   // 章程/掌上高考稳定学校身份
 }
 
 message FormalEvidenceCitation {

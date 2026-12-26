@@ -182,6 +182,17 @@ provider-backed 执行，不能只凭一条真实调用混入其余 fixture。�
 记录指向旧 release，不修改历史 release、run、报告或解释。运营步骤与证据格式见
 [release 切换 runbook](./versioned-probability-report-release-runbook.md)。
 
+含招生章程政策能力的 release 还在 manifest 中固定
+`policy_snapshot` 与 `policy_snapshot_sha256`。快照覆盖
+`release_policy_doc` 指定的文档/chunk set、文档内容哈希、分块集合指纹、
+适用域与有效期、embedding 模型/维度/索引版本、相关性阈值、rerank、
+`RRF k`、`top_k`、
+`pool_k` 及历史检索时点；摘要参与内容哈希 `release_id`。`RetrievePolicy`
+每次读取都会重建 live 快照并与 manifest 逐项比对，旧 release 无快照时政策
+检索失败关闭，不能退回查询最新向量。真实 2025 验收语料通过
+`scripts/load_real_policy_snapshot.py` 非破坏性装载为独立 STAGING 政策快照，
+再由 `versioned-release-prepare` 绑定到新的业务 release。
+
 ### 输出结果
 
 每个学校会给你：

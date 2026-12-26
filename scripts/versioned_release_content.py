@@ -18,9 +18,16 @@ def copy_release_configuration(
     base_release_id: str,
     target_release_id: str,
     actor: str,
+    policy_source_release_id: str | None = None,
     excluded_prompt_identities: tuple[tuple[str, str], ...] = (),
     excluded_schema_identities: tuple[tuple[str, str], ...] = (),
 ) -> None:
+    policy_tables = frozenset({
+        "release_policy_doc",
+        "release_policy_index",
+        "release_policy_relevance",
+        "release_policy_rerank",
+    })
     statements = (
         (
             "release_scope",
@@ -172,6 +179,9 @@ def copy_release_configuration(
         ),
     )
     for table, columns in statements:
+        source_release_id = base_release_id
+        if table in policy_tables and policy_source_release_id:
+            source_release_id = policy_source_release_id
         excluded_identities: tuple[tuple[str, str], ...] = ()
         key_column = ""
         version_column = ""
@@ -187,7 +197,7 @@ def copy_release_configuration(
             conn,
             table=table,
             columns=columns,
-            base_release_id=base_release_id,
+            source_release_id=source_release_id,
             target_release_id=target_release_id,
             excluded_identities=excluded_identities,
             key_column=key_column,
@@ -217,7 +227,7 @@ def _copy_statement(
     *,
     table: str,
     columns: tuple[str, ...],
-    base_release_id: str,
+    source_release_id: str,
     target_release_id: str,
     excluded_identities: tuple[tuple[str, str], ...] = (),
     key_column: str = "",
@@ -226,7 +236,7 @@ def _copy_statement(
     target_columns = ", ".join(columns)
     source_columns = ", ".join(columns[1:])
     exclusion = ""
-    params: list[Any] = [target_release_id, base_release_id]
+    params: list[Any] = [target_release_id, source_release_id]
     if excluded_identities:
         if not key_column or not version_column:
             raise ValueError(

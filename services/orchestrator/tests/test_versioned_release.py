@@ -311,6 +311,51 @@ class VersionedReleaseEvidenceTests(unittest.TestCase):
         self.assertRegex(first, r"^rel_vp_[0-9a-f]{24}$")
         self.assertEqual(first, second)
 
+    def test_release_manifest_binds_policy_snapshot_into_release_id(self):
+        from eval.policy_snapshot import policy_snapshot_sha256
+        from eval.versioned_release import (
+            build_release_manifest,
+            validate_algorithm_golden,
+            versioned_release_id,
+        )
+        from test_policy_snapshot import sample_policy_snapshot
+
+        runtime = _runtime()
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = build_isolated_release_evidence(
+                Path(directory)
+            )
+            golden = validate_algorithm_golden(
+                evidence["algorithm_golden"],
+                runtime,
+            )
+            first_snapshot = sample_policy_snapshot()
+            second_snapshot = sample_policy_snapshot()
+            second_snapshot["policy_as_of"] = "2025-11-20"
+            first = build_release_manifest(
+                base_release_id="rel_base",
+                base_manifest_sha256="e" * 64,
+                runtime=runtime,
+                golden=golden,
+                policy_snapshot=first_snapshot,
+            )
+            second = build_release_manifest(
+                base_release_id="rel_base",
+                base_manifest_sha256="e" * 64,
+                runtime=runtime,
+                golden=golden,
+                policy_snapshot=second_snapshot,
+            )
+
+        self.assertEqual(
+            first["policy_snapshot_sha256"],
+            policy_snapshot_sha256(first_snapshot),
+        )
+        self.assertNotEqual(
+            versioned_release_id(first),
+            versioned_release_id(second),
+        )
+
     def test_matching_signed_real_evidence_passes_activation_gate(self):
         from eval.versioned_release import (
             validate_activation_evidence,
