@@ -16996,3 +16996,30 @@ operation 3 已回滚，旧激活 bundle 按失败关闭设计不能重放；本
   `release_gate=BLOCKED_CONTRACT_ONLY`、`authoritative_quality=false`。
 - 专用验收库当前 active release 仍为
   `rel_vp_d5061c4067507029d069c417`，新 release 保持 `STAGING`。
+
+## 520. 完成 v0.2.4 真实模型评测与人工通过
+
+**日期与范围**：2026-12-26。Francis 确认按最多 10 元人民币与 36 次 provider
+attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后确认全部通过。
+
+### 执行结果
+
+- 临时 LLM Gateway 仅绑定目标 release
+  `rel_vp_0d2ccb26cfae2855e1c22628` 与本次评测会话，执行完毕后立即停止。
+- 12 条样本全部通过机械硬门禁：11 条正常回答均由 provider-backed 执行，1 条为
+  `CLARIFICATION_REQUIRED`，降级数为 0；总 provider attempts 为 `21 / 36`。
+- 实际费用 `41,558 USD_MICRO`，约 `0.32 元人民币`（按 1 USD = 7.69 CNY）。
+- 11 条可回答样本经 Francis 逐条审阅通过；澄清样本保持不计入质量分母。
+- 最终 EvalRun 已持久化：
+  `eval_aa332a78156769a91088e8ac37a1691afa4d7ba8815659c99f46b80003e9591f`；
+  `hard_gate_status=PASS`、`release_gate_status=PASS`、
+  `authoritative_quality=true`、`manual_answer_quality_rate=1.0`。
+- 绑定目录的 `real-model-baseline-status.json` 已更新为 `COMPLETED`，记录 EvalRun、
+  人工审阅、费用和 attempt 数；原正式 `v0.2.4/` 的状态文件保持 `NOT_RUN`。
+
+### 状态
+
+- 算法分布门禁与最终解释评测的 `git_sha` 均为
+  `1bf8f5d8def4bdb9c8dc85777acc4805cb3d5e65`，且 `worktree_dirty=false`。
+- 当前 active release 仍为 `rel_vp_d5061c4067507029d069c417`；下一步生成发布
+  签核并执行 `versioned-release-activate`。

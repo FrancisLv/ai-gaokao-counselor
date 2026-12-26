@@ -232,3 +232,11 @@ operation 3 `ROLLBACK` 回到旧 release；Francis 确认人工验收后，使�
 `rel_vp_d5061c4067507029d069c417`。回滚不修改历史 v2 报告或解释，只影响后续新
 run；同一激活证据在回滚后不能重放覆盖较新切换。原 `v0.2.3/` 状态文件保持
 `NOT_RUN`，未原地改写。
+
+专用验收库另已准备绑定 `report-explain-v3` 的 STAGING release
+`rel_vp_0d2ccb26cfae2855e1c22628`。其真实模型基线已完成：12/12 机械硬门禁通过、
+11/11 可回答样本由 Francis 人工通过、21 次 provider attempts、费用
+`41,558 USD_MICRO`；最终 EvalRun 为
+`eval_aa332a78156769a91088e8ac37a1691afa4d7ba8815659c99f46b80003e9591f`。
+该 release 尚未执行 `versioned-release-activate`，当前 active 仍为
+`rel_vp_d5061c4067507029d069c417`。

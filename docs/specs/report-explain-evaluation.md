@@ -245,8 +245,16 @@ make report-explain-eval-real \
   release 为 `rel_vp_d5061c4067507029d069c417`。
 
 原 `report-explain-hunan-2025-v0.2.4/` 已由 Francis 签字并保持不可变，其
-`real-model-baseline-status.json` 仍为 `NOT_RUN`。当前尚未为该版本创建或激活
-STAGING release；真实模型执行仍需已发布且匹配的 release、模型路由和明确预算。
+`real-model-baseline-status.json` 仍为 `NOT_RUN`。专用验收库的目标 STAGING
+绑定副本
+`report-explain-hunan-2025-v0.2.4-rel_vp_0d2ccb26cfae2855e1c22628/` 已完成真实
+供应商执行和人工逐条审阅：
+
+- `eval_run_id`：
+  `eval_aa332a78156769a91088e8ac37a1691afa4d7ba8815659c99f46b80003e9591f`；
+- 12/12 机械硬门禁通过，11/11 可回答样本人工通过；
+- 21 次 provider attempts，总费用 `41,558 USD_MICRO`；
+- 最终基线状态为 `COMPLETED`，发布签核与激活尚未完成。
 
 ```bash
 make report-explain-v2-eval \
