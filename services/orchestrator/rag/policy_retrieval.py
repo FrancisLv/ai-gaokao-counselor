@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 import hashlib
 import json
@@ -13,6 +13,11 @@ from zoneinfo import ZoneInfo
 import psycopg
 from psycopg.rows import dict_row
 
+from eval.policy_snapshot import (
+    PolicySnapshotError,
+    parse_release_policy_snapshot,
+)
+from rag.policy_snapshot_binding import load_live_policy_snapshot
 from rag.retrieve import RRF_K, extract_terms
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -84,6 +89,11 @@ _SCOPE_FROM_AND_FILTERS = """
           )
           AND pa.valid_from <= %(today)s
           AND (pa.valid_to IS NULL OR %(today)s <= pa.valid_to)
+          AND EXTRACT(YEAR FROM pa.valid_from) <= %(application_year)s
+          AND (
+              pa.valid_to IS NULL
+              OR EXTRACT(YEAR FROM pa.valid_to) >= %(application_year)s
+          )
         ORDER BY pa.valid_from DESC, pa.valid_to DESC NULLS LAST, pa.id
         LIMIT 1
     ) a ON TRUE
@@ -280,6 +290,7 @@ class RetrievePolicy:
                     SELECT
                         r.status,
                         r.revoked_at,
+                        r.manifest,
                         rr.enabled AS rerank_enabled,
                         rr.model_name AS rerank_model,
                         rr.config_version AS rerank_config_version,
@@ -323,12 +334,6 @@ class RetrievePolicy:
                 "RETRIEVAL_CONFIG_MISMATCH",
                 "the bound release has no compatible RRF retrieval config",
             )
-        (
-            relevance_policy_version,
-            min_vector_similarity,
-            min_keyword_similarity,
-        ) = self._relevance_policy(release)
-
         scope = query.scope
         if (
             scope.province not in self._SUPPORTED_PROVINCES
@@ -342,24 +347,57 @@ class RetrievePolicy:
                 release_id=query.release_id,
             )
 
-        rerank_enabled = (
-            query.mode == "hybrid"
-            and bool(release.get("rerank_enabled", False))
+        snapshot = self._verified_policy_snapshot(
+            query,
+            release,
         )
-        rerank_model = release.get("rerank_model") if rerank_enabled else None
+        effective_query = replace(
+            query,
+            top_k=min(query.top_k, snapshot["top_k"]),
+            pool_k=min(
+                max(query.pool_k, query.top_k),
+                snapshot["pool_k"],
+            ),
+        )
+        policy_as_of = date.fromisoformat(snapshot["policy_as_of"])
+        relevance = snapshot["relevance"] or {}
+        relevance_policy_version = relevance.get("policy_version")
+        min_vector_similarity = relevance.get(
+            "min_vector_similarity"
+        )
+        min_keyword_similarity = relevance.get(
+            "min_keyword_similarity"
+        )
+        snapshot_rerank = snapshot["rerank"] or {}
+        rerank_enabled = (
+            effective_query.mode == "hybrid"
+            and bool(snapshot_rerank.get("enabled", False))
+        )
+        rerank_model = (
+            snapshot_rerank.get("model_name")
+            if rerank_enabled
+            else None
+        )
         rerank_config_version = (
-            release.get("rerank_config_version") if rerank_enabled else None
+            snapshot_rerank.get("config_version")
+            if rerank_enabled
+            else None
         )
         rerank_timeout_ms = (
-            release.get("rerank_timeout_ms") if rerank_enabled else None
+            snapshot_rerank.get("timeout_ms")
+            if rerank_enabled
+            else None
         )
         vector_count = 0
         keyword_count = 0
         relevance_filtered_count = 0
         degraded_reason = None
-        if query.mode == "keyword":
+        if effective_query.mode == "keyword":
             try:
-                rows, candidate_count = self._keyword_candidates(query)
+                rows, candidate_count = self._keyword_candidates(
+                    effective_query,
+                    today=policy_as_of,
+                )
             except psycopg.Error as exc:
                 raise PolicyRetrievalError(
                     "KEYWORD_UNAVAILABLE",
@@ -372,9 +410,12 @@ class RetrievePolicy:
                     min_keyword_similarity,
                 )
             )
-        elif query.mode == "vector":
+        elif effective_query.mode == "vector":
             try:
-                rows, candidate_count = self._vector_candidates(query)
+                rows, candidate_count = self._vector_candidates(
+                    effective_query,
+                    today=policy_as_of,
+                )
             except psycopg.Error as exc:
                 raise PolicyRetrievalError(
                     "VECTOR_UNAVAILABLE",
@@ -387,10 +428,13 @@ class RetrievePolicy:
                     min_vector_similarity,
                 )
             )
-        elif query.mode == "hybrid":
+        elif effective_query.mode == "hybrid":
             vector_available = True
             try:
-                vector_rows, vector_count = self._vector_candidates(query)
+                vector_rows, vector_count = self._vector_candidates(
+                    effective_query,
+                    today=policy_as_of,
+                )
                 vector_rows, vector_filtered = (
                     self._filter_vector_relevance(
                         vector_rows,
@@ -411,7 +455,10 @@ class RetrievePolicy:
 
             keyword_available = True
             try:
-                keyword_rows, keyword_count = self._keyword_candidates(query)
+                keyword_rows, keyword_count = self._keyword_candidates(
+                    effective_query,
+                    today=policy_as_of,
+                )
             except psycopg.Error:
                 keyword_rows = []
                 keyword_available = False
@@ -433,7 +480,7 @@ class RetrievePolicy:
             rows = self._rrf_fuse(vector_rows, keyword_rows, rrf_k=rrf_k)
             if rows and rerank_enabled:
                 rows, degraded_reason = self._rerank_pool(
-                    query=query,
+                    query=effective_query,
                     rows=rows,
                     model_name=rerank_model,
                     config_version=rerank_config_version,
@@ -476,7 +523,7 @@ class RetrievePolicy:
             if projected is None:
                 continue
             evidence.append(projected)
-            if len(evidence) >= query.top_k:
+            if len(evidence) >= effective_query.top_k:
                 break
         if not evidence:
             return PolicyRetrievalResult(
@@ -490,6 +537,51 @@ class RetrievePolicy:
             evidence=tuple(evidence),
             diagnostics=diagnostics,
         )
+
+    def _verified_policy_snapshot(
+        self,
+        query: PolicyRetrievalQuery,
+        release: dict,
+    ) -> dict:
+        try:
+            snapshot = parse_release_policy_snapshot(
+                release.get("manifest") or {}
+            )
+        except PolicySnapshotError as exc:
+            raise PolicyRetrievalError(
+                "RETRIEVAL_CONFIG_MISMATCH",
+                str(exc),
+            ) from exc
+        if snapshot is None:
+            raise PolicyRetrievalError(
+                "RETRIEVAL_CONFIG_MISMATCH",
+                "the bound release has no policy snapshot",
+            )
+        try:
+            live = load_live_policy_snapshot(
+                self._conn,
+                query.release_id,
+                policy_as_of=snapshot["policy_as_of"],
+                top_k=snapshot["top_k"],
+                pool_k=snapshot["pool_k"],
+            )
+        except PolicySnapshotError as exc:
+            raise PolicyRetrievalError(
+                "RETRIEVAL_CONFIG_MISMATCH",
+                str(exc),
+            ) from exc
+        except psycopg.Error as exc:
+            raise PolicyRetrievalError(
+                "RETRIEVAL_UNAVAILABLE",
+                "policy snapshot binding is unavailable",
+            ) from exc
+        if live != snapshot:
+            raise PolicyRetrievalError(
+                "RETRIEVAL_CONFIG_MISMATCH",
+                "live policy configuration does not match the "
+                "release snapshot",
+            )
+        return snapshot
 
     @staticmethod
     def _relevance_policy(
@@ -662,6 +754,8 @@ class RetrievePolicy:
     def _vector_candidates(
         self,
         query: PolicyRetrievalQuery,
+        *,
+        today: date,
     ) -> tuple[list[dict], int]:
         with self._conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
@@ -765,6 +859,7 @@ class RetrievePolicy:
             query,
             vector,
             identity,
+            today=today,
         )
         with self._conn.transaction():
             with self._conn.cursor(row_factory=dict_row) as cur:
@@ -784,7 +879,14 @@ class RetrievePolicy:
                 rows = [dict(row) for row in cur.fetchall()]
         return rows, len(rows)
 
-    def _vector_query(self, query, vector, identity):
+    def _vector_query(
+        self,
+        query,
+        vector,
+        identity,
+        *,
+        today: date | None = None,
+    ):
         params = {
             "release_id": query.release_id,
             "query_embedding": vector,
@@ -795,7 +897,8 @@ class RetrievePolicy:
             "province": query.scope.province,
             "category": query.scope.category,
             "batch": query.scope.batch,
-            "today": self._today(),
+            "application_year": query.scope.application_year,
+            "today": today or self._today(),
             "school_ids": list(query.school_ids),
             "document_types": list(query.document_types),
         }
@@ -822,6 +925,8 @@ class RetrievePolicy:
     def _keyword_candidates(
         self,
         query: PolicyRetrievalQuery,
+        *,
+        today: date,
     ) -> tuple[list[dict], int]:
         terms = [
             term
@@ -837,7 +942,8 @@ class RetrievePolicy:
             "province": scope.province,
             "category": scope.category,
             "batch": scope.batch,
-            "today": self._today(),
+            "application_year": scope.application_year,
+            "today": today,
             "school_ids": list(query.school_ids),
             "document_types": list(query.document_types),
             "sim_query": " ".join(terms),

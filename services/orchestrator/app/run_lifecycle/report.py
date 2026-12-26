@@ -194,6 +194,7 @@ class ReportCandidate:
     estimation_confidence: str = ""
     data_quality_risks: tuple[str, ...] = ()
     strategy_tier_gate: ReportStrategyTierGate | None = None
+    school_id: str = ""
 
     @property
     def subject(self) -> str:
@@ -1221,7 +1222,9 @@ def _report_payload(
                 ),
                 "utility_score": candidate.utility_score,
                 "final_rank": candidate.final_rank,
+                "university_id": candidate.university_id,
                 "university_code": candidate.university_code,
+                "school_id": candidate.school_id,
                 "university_name": candidate.university_name,
                 "major_group": candidate.major_group,
                 "citations": _section_citations(
@@ -1696,6 +1699,12 @@ def _normalize_report_candidates(
         strategy_tier = str(
             probability.get("category") or "UNKNOWN"
         )
+        school_id = _optional_string(
+            candidate.get("school_id"),
+            field="稳定学校身份",
+        )
+        if len(school_id) > 64:
+            raise ValueError("稳定学校身份过长")
         if is_v2_algorithm:
             _validate_probability_coherence(
                 probability=probability_value,
@@ -1744,6 +1753,7 @@ def _normalize_report_candidates(
                 estimation_confidence=estimation_confidence,
                 data_quality_risks=data_quality_risks,
                 strategy_tier_gate=strategy_tier_gate,
+                school_id=school_id,
             )
         )
     return tuple(

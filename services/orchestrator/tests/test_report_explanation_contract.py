@@ -98,6 +98,135 @@ class _ScriptedModel:
 
 
 class ReportExplanationContractTests(unittest.TestCase):
+    def test_policy_tool_uses_stable_school_id_not_enrollment_code(self):
+        from app.run_lifecycle.report_explain_agent import (
+            CandidateResolution,
+            ReportEvidenceRegistry,
+            ReportPolicyTool,
+            ReportToolCall,
+        )
+        from rag.policy_retrieval import PolicyRetrievalResult
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v024_parent_payload()
+        release_id = payload["release_id"]
+
+        class Retriever:
+            def __init__(self):
+                self.queries = []
+
+            async def retrieve(self, query):
+                self.queries.append(query)
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-school-30",
+                            release_id=release_id,
+                            school_id="30",
+                        ),
+                    ),
+                )
+
+        retriever = Retriever()
+        tool = ReportPolicyTool(
+            retriever=retriever,
+            principal_id="principal",
+            release_id=release_id,
+            scope={
+                "province": "湖南",
+                "application_year": "2025",
+                "category": "物理类",
+                "batch": "本科批",
+            },
+            resolution=CandidateResolution(
+                status="RESOLVED",
+                candidate_ref="candidate:5001|（203）",
+                candidate_refs=("candidate:5001|（203）",),
+                candidate_labels=("北京工业大学 （203）专业组",),
+                university_code="5001",
+                school_id="30",
+            ),
+            applicable_as_of=None,
+            registry=ReportEvidenceRegistry(
+                release_id=release_id,
+                payload=payload,
+            ),
+        )
+
+        outcome = asyncio.run(
+            tool.search(
+                ReportToolCall(
+                    name="search_bound_policy",
+                    arguments={"query_text": "有哪些资格限制？"},
+                )
+            )
+        )
+
+        self.assertEqual(outcome.status, "FOUND")
+        self.assertEqual(retriever.queries[0].school_ids, ("30",))
+
+    def test_policy_tool_fails_closed_for_old_report_without_school_id(self):
+        from app.run_lifecycle.report_explain_agent import (
+            CandidateResolution,
+            ReportEvidenceRegistry,
+            ReportPolicyTool,
+            ReportToolCall,
+        )
+
+        payload = _load_v024_parent_payload()
+        class Retriever:
+            def __init__(self):
+                self.queries = []
+
+            async def retrieve(self, query):
+                self.queries.append(query)
+                raise AssertionError(
+                    "old report must not query policy retrieval"
+                )
+
+        retriever = Retriever()
+        tool = ReportPolicyTool(
+            retriever=retriever,
+            principal_id="principal",
+            release_id=payload["release_id"],
+            scope={
+                "province": "湖南",
+                "application_year": "2025",
+                "category": "物理类",
+                "batch": "本科批",
+            },
+            resolution=CandidateResolution(
+                status="RESOLVED",
+                candidate_ref="candidate:5001|（203）",
+                candidate_refs=("candidate:5001|（203）",),
+                candidate_labels=("北京工业大学 （203）专业组",),
+                university_code="5001",
+            ),
+            applicable_as_of=None,
+            registry=ReportEvidenceRegistry(
+                release_id=payload["release_id"],
+                payload=payload,
+            ),
+        )
+
+        outcome = asyncio.run(
+            tool.search(
+                ReportToolCall(
+                    name="search_bound_policy",
+                    arguments={"query_text": "有哪些资格限制？"},
+                )
+            )
+        )
+
+        self.assertEqual(outcome.status, "SCOPE_MISMATCH")
+        self.assertEqual(
+            outcome.failure_reason,
+            "POLICY_SCHOOL_IDENTITY_MISSING",
+        )
+        self.assertEqual(retriever.queries, [])
+
     def test_prompt_contract_versions_keep_legacy_answer_v2_separate(self):
         from app.run_lifecycle.report_explain_contract import (
             report_explain_contract_identity,

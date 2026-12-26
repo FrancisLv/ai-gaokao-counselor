@@ -6559,6 +6559,7 @@ class RunLifecycle:
         preview = snapshot.values.get("preview")
         if preview is None:
             preview = await self._build_algorithm_preview(conn, row)
+        await self._attach_stable_school_identities(conn, preview)
         if preview.get("backfill_required"):
             await self._park_eligibility_backfill(conn, row, preview)
             return
@@ -7024,7 +7025,64 @@ class RunLifecycle:
             optimized=optimized,
             allocation_warning=allocation_warning,
         )
+        await self._attach_stable_school_identities(conn, preview)
         return preview
+
+    @staticmethod
+    async def _attach_stable_school_identities(
+        conn,
+        preview: dict[str, Any],
+    ) -> None:
+        """在正式预览生成时固化 university_id -> school_id，不回查招生代码。"""
+        wishlist = preview.get("wishlist")
+        if not isinstance(wishlist, dict):
+            return
+        candidates = wishlist.get("candidates")
+        if not isinstance(candidates, list):
+            return
+        items = []
+        university_ids: set[int] = set()
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            cwp = item.get("cwp")
+            candidate = (
+                cwp.get("candidate")
+                if isinstance(cwp, dict)
+                else None
+            )
+            if not isinstance(candidate, dict):
+                continue
+            university_id = candidate.get("university_id")
+            if (
+                isinstance(university_id, int)
+                and not isinstance(university_id, bool)
+                and university_id > 0
+            ):
+                items.append((candidate, university_id))
+                university_ids.add(university_id)
+        if not university_ids:
+            return
+        rows = await (
+            await conn.execute(
+                """
+                SELECT id, school_id
+                FROM university
+                WHERE id = ANY(%s)
+                ORDER BY id
+                """,
+                (sorted(university_ids),),
+            )
+        ).fetchall()
+        school_by_university = {
+            int(row["id"]): str(row["school_id"] or "").strip()
+            for row in rows
+        }
+        for candidate, university_id in items:
+            candidate["school_id"] = school_by_university.get(
+                university_id,
+                "",
+            )
 
     @staticmethod
     def _apply_major_eligibility_to_wishlist(wishlist, eligibility) -> None:

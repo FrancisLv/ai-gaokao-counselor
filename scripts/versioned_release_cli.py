@@ -54,6 +54,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--report-explain-contract",
         default=CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
     )
+    prepare.add_argument("--policy-source-release-id")
+    prepare.add_argument("--policy-as-of")
+    prepare.add_argument("--policy-top-k", type=int)
+    prepare.add_argument("--policy-pool-k", type=int)
 
     activate = subparsers.add_parser(
         "activate",
@@ -118,6 +122,12 @@ def main(argv: list[str] | None = None) -> int:
                 parameter_version=args.parameter_version,
                 report_explain_contract=(
                     args.report_explain_contract
+                ),
+                policy_as_of=args.policy_as_of,
+                policy_top_k=args.policy_top_k,
+                policy_pool_k=args.policy_pool_k,
+                policy_source_release_id=(
+                    args.policy_source_release_id
                 ),
             )
         elif args.command == "activate":

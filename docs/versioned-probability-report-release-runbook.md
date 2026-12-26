@@ -93,10 +93,29 @@ make versioned-release-prepare \
 - 创建 `STAGING` release，不修改基础 release；
 - 复制适用范围、组件、政策/模型配置、规则集链接、有效规则版本及当前的省级规则
   激活记录（规则版本键重映射到新 release 的新版本号）；
+- 当基础 release 或 `POLICY_SOURCE_RELEASE_ID` 存在政策映射时，固化
+  `policy_snapshot` 与 `policy_snapshot_sha256` 到 manifest 并参与
+  `release_id` 计算；继承快照时默认沿用原历史检索时点与 `top_k/pool_k`，
+  也可显式传 `POLICY_AS_OF`、`POLICY_TOP_K`、`POLICY_POOL_K` 生成新快照；
 - 在目标 release 注册当前 `report-explain-v3` 所需的 Plan/Answer Prompt 与 Schema；
 - 确认基础 release 已配置 `report_explain` 模型路由。
 
 相同输入重放返回同一 release；manifest 冲突会失败，不覆盖已有内容。
+
+验收库导入真实 2025 招生章程时，使用非破坏性政策快照路径，不重置数据库：
+
+```bash
+make real-policy-snapshot-import \
+  SOURCE_DSN='postgresql://.../ai_gaokao_counselor' \
+  TARGET_DSN='postgresql://.../ai_gaokao_ticket2_test' \
+  POLICY_AS_OF='2025-11-19'
+```
+
+命令只追加新的不可变文档、chunk set、chunk 与 STAGING 政策快照，不修改 active
+release、历史 release 或历史报告。将输出的 `release_id` 作为
+`POLICY_SOURCE_RELEASE_ID` 传入 `versioned-release-prepare`，即可把该快照绑定到
+目标业务 release。`activate` 与 `rollback` 都会重新核对目标 release 的 live
+政策配置与 manifest 快照；缺失、摘要不一致或索引配置漂移均失败关闭。
 
 ## 4. 执行并签核真实模型基线
 

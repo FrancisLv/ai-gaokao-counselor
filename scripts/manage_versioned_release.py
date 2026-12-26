@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import date
 import hashlib
 from pathlib import Path
 import sys
@@ -29,11 +30,21 @@ from app.run_lifecycle.release_runtime import (  # noqa: E402
     ReleaseRuntimeConfigError,
     resolve_release_runtime_config,
 )
+from app.run_lifecycle.historical_demo import (  # noqa: E402
+    parse_historical_demo,
+)
+from app.run_lifecycle.models import RunLifecycleError  # noqa: E402
 from app.run_lifecycle.report_explain_contract import (  # noqa: E402
     CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
     report_explain_prompt_contract,
 )
 from eval.eval_run import verify_eval_run  # noqa: E402
+from eval.policy_snapshot import (  # noqa: E402
+    POLICY_SNAPSHOT_DEFAULT_POOL_K,
+    POLICY_SNAPSHOT_DEFAULT_TOP_K,
+    PolicySnapshotError,
+    parse_release_policy_snapshot,
+)
 from eval.versioned_release import (  # noqa: E402
     ActivationEvidence,
     EvidenceRef,
@@ -46,6 +57,10 @@ from eval.versioned_release import (  # noqa: E402
     validate_algorithm_golden,
     validate_release_manifest,
     versioned_release_id,
+)
+from rag.policy_snapshot_binding import (  # noqa: E402
+    load_live_policy_snapshot,
+    verify_release_policy_snapshot,
 )
 from versioned_release_content import (  # noqa: E402
     copy_release_configuration,
@@ -68,6 +83,70 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _policy_as_of(value: date | str | None) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError as exc:
+        raise VersionedReleaseEvidenceError(
+            "policy_as_of must be an ISO-8601 date"
+        ) from exc
+
+
+def _manifest_policy_as_of(
+    release_id: str,
+    manifest: dict[str, Any],
+) -> date | None:
+    try:
+        snapshot = parse_release_policy_snapshot(manifest)
+    except PolicySnapshotError as exc:
+        raise VersionedReleaseEvidenceError(
+            "source release policy snapshot is invalid"
+        ) from exc
+    if snapshot is not None:
+        return date.fromisoformat(snapshot["policy_as_of"])
+    try:
+        demo = parse_historical_demo(release_id, manifest)
+    except RunLifecycleError as exc:
+        raise VersionedReleaseEvidenceError(
+            "source release manifest is invalid"
+        ) from exc
+    return demo.retrieval_as_of if demo is not None else None
+
+
+def _has_policy_binding(conn, release_id: str) -> bool:
+    row = conn.execute(
+        """
+        SELECT
+            EXISTS (
+                SELECT 1
+                FROM release_policy_doc
+                WHERE release_id = %s
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM release_policy_index
+                WHERE release_id = %s
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM release_policy_relevance
+                WHERE release_id = %s
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM release_policy_rerank
+                WHERE release_id = %s
+            ) AS present
+        """,
+        (release_id, release_id, release_id, release_id),
+    ).fetchone()
+    return bool(row and row["present"])
 
 
 def _advisory_lock(conn, scope: str = DEFAULT_SCOPE) -> None:
@@ -206,6 +285,10 @@ def prepare_versioned_release(
     report_explain_contract: str = (
         CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
     ),
+    policy_as_of: date | str | None = None,
+    policy_top_k: int | None = None,
+    policy_pool_k: int | None = None,
+    policy_source_release_id: str | None = None,
 ) -> dict[str, Any]:
     actor_value = actor.strip()
     if not actor_value:
@@ -240,7 +323,7 @@ def prepare_versioned_release(
         _advisory_lock(conn)
         base = conn.execute(
             """
-            SELECT status, manifest_sha256, revoked_at
+            SELECT status, manifest, manifest_sha256, revoked_at
             FROM release
             WHERE release_id = %s
             """,
@@ -254,11 +337,111 @@ def prepare_versioned_release(
             raise VersionedReleaseEvidenceError(
                 "base release must be published and active"
             )
+        policy_release_id = (
+            str(policy_source_release_id or "").strip()
+            or base_release_id
+        )
+        if policy_release_id == base_release_id:
+            policy_source_manifest = base["manifest"]
+        else:
+            policy_source = conn.execute(
+                """
+                SELECT status, manifest, revoked_at
+                FROM release
+                WHERE release_id = %s
+                FOR SHARE
+                """,
+                (policy_release_id,),
+            ).fetchone()
+            if (
+                policy_source is None
+                or policy_source["status"] not in {
+                    "STAGING",
+                    "PUBLISHED",
+                }
+                or policy_source["revoked_at"] is not None
+            ):
+                raise VersionedReleaseEvidenceError(
+                    "policy source release is unavailable"
+                )
+            policy_source_manifest = policy_source["manifest"]
+        try:
+            source_policy_snapshot = parse_release_policy_snapshot(
+                policy_source_manifest
+            )
+        except PolicySnapshotError as exc:
+            raise VersionedReleaseEvidenceError(
+                "policy source snapshot is invalid"
+            ) from exc
+        if source_policy_snapshot is not None:
+            try:
+                verify_release_policy_snapshot(
+                    conn,
+                    policy_release_id,
+                    policy_source_manifest,
+                )
+            except PolicySnapshotError as exc:
+                raise VersionedReleaseEvidenceError(
+                    "policy source snapshot does not match live "
+                    "configuration"
+                ) from exc
+        has_policy = _has_policy_binding(conn, policy_release_id)
+        policy_snapshot = None
+        if (
+            has_policy
+            or source_policy_snapshot is not None
+            or policy_release_id != base_release_id
+            or policy_as_of is not None
+        ):
+            resolved_as_of = _policy_as_of(policy_as_of)
+            if resolved_as_of is None:
+                resolved_as_of = _manifest_policy_as_of(
+                    policy_release_id,
+                    policy_source_manifest,
+                )
+            if resolved_as_of is None:
+                raise VersionedReleaseEvidenceError(
+                    "policy_as_of is required for a policy snapshot"
+                )
+            resolved_top_k = (
+                policy_top_k
+                if policy_top_k is not None
+                else (
+                    source_policy_snapshot["top_k"]
+                    if source_policy_snapshot is not None
+                    else POLICY_SNAPSHOT_DEFAULT_TOP_K
+                )
+            )
+            resolved_pool_k = (
+                policy_pool_k
+                if policy_pool_k is not None
+                else (
+                    source_policy_snapshot["pool_k"]
+                    if source_policy_snapshot is not None
+                    else max(
+                        POLICY_SNAPSHOT_DEFAULT_POOL_K,
+                        resolved_top_k,
+                    )
+                )
+            )
+            try:
+                policy_snapshot = load_live_policy_snapshot(
+                    conn,
+                    policy_release_id,
+                    policy_as_of=resolved_as_of,
+                    top_k=resolved_top_k,
+                    pool_k=resolved_pool_k,
+                )
+            except PolicySnapshotError as exc:
+                raise VersionedReleaseEvidenceError(
+                    "source policy snapshot is invalid"
+                ) from exc
         manifest = build_release_manifest(
             base_release_id=base_release_id,
             base_manifest_sha256=base["manifest_sha256"],
             runtime=runtime,
             golden=golden,
+            policy_snapshot=policy_snapshot,
         )
         manifest_sha256 = canonical_manifest_sha256(manifest)
         release_id = versioned_release_id(manifest)
@@ -305,6 +488,11 @@ def prepare_versioned_release(
                 base_release_id=base_release_id,
                 target_release_id=release_id,
                 actor=actor_value,
+                policy_source_release_id=(
+                    policy_release_id
+                    if policy_release_id != base_release_id
+                    else None
+                ),
                 excluded_prompt_identities=(
                     (
                         contract.plan_prompt_key,
@@ -331,6 +519,17 @@ def prepare_versioned_release(
             release_id=release_id,
             runtime=runtime,
         )
+        try:
+            verify_release_policy_snapshot(
+                conn,
+                release_id,
+                manifest,
+            )
+        except PolicySnapshotError as exc:
+            raise VersionedReleaseEvidenceError(
+                "prepared release policy snapshot does not match live "
+                "configuration"
+            ) from exc
         conn.commit()
     return {
         "action": "PREPARE",
@@ -339,6 +538,9 @@ def prepare_versioned_release(
         "base_release_id": base_release_id,
         "operator_id": actor_value,
         "manifest_sha256": manifest_sha256,
+        "policy_snapshot_sha256": manifest.get(
+            "policy_snapshot_sha256"
+        ),
         "runtime_config": runtime.manifest_payload(),
         "replayed": replayed,
     }
@@ -405,6 +607,17 @@ def activate_versioned_release(
             release_id=release_id,
             runtime=runtime,
         )
+        try:
+            verify_release_policy_snapshot(
+                conn,
+                release_id,
+                release["manifest"],
+            )
+        except PolicySnapshotError as exc:
+            raise VersionedReleaseEvidenceError(
+                "target release policy snapshot does not match live "
+                "configuration"
+            ) from exc
         explain_ref = next(
             ref
             for ref in activation.refs
@@ -597,6 +810,18 @@ def rollback_versioned_release(
             raise VersionedReleaseEvidenceError(
                 "rollback target runtime config is invalid"
             ) from exc
+        try:
+            verify_release_policy_snapshot(
+                conn,
+                target_release_id,
+                target["manifest"],
+                require_snapshot_when_configured=False,
+            )
+        except PolicySnapshotError as exc:
+            raise VersionedReleaseEvidenceError(
+                "rollback target policy snapshot does not match live "
+                "configuration"
+            ) from exc
         refs = [{
             "kind": ROLLBACK_EVIDENCE_KIND,
             "artifact_id": (
@@ -721,6 +946,9 @@ def release_status(dsn: str) -> dict[str, Any]:
         "active_release_id": release_id,
         "release_status": release["status"],
         "runtime_config": runtime.manifest_payload(),
+        "policy_snapshot_sha256": release["manifest"].get(
+            "policy_snapshot_sha256"
+        ),
         "latest_switch": (
             {
                 "operation_id": int(current["operation_id"]),

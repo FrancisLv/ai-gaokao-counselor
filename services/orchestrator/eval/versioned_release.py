@@ -22,6 +22,12 @@ from app.run_lifecycle.report_explain_contract import (
     report_explain_contract_identity,
 )
 from evidence.canonical import sha256_payload
+from eval.policy_snapshot import (
+    PolicySnapshotError,
+    normalize_policy_snapshot,
+    parse_release_policy_snapshot,
+    policy_snapshot_sha256,
+)
 from eval.report_explain_eval import verify_report_explain_eval_run
 
 
@@ -695,8 +701,9 @@ def build_release_manifest(
     base_manifest_sha256: str,
     runtime: ReleaseRuntimeConfig,
     golden: EvidenceRef,
+    policy_snapshot: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    manifest = {
         "schema_version": RELEASE_MANIFEST_SCHEMA_VERSION,
         "kind": RELEASE_MANIFEST_KIND,
         "base_release_id": base_release_id,
@@ -715,6 +722,18 @@ def build_release_manifest(
             runtime.report_explain_contract_version
         ),
     }
+    if policy_snapshot is not None:
+        try:
+            normalized = normalize_policy_snapshot(policy_snapshot)
+        except PolicySnapshotError as exc:
+            raise VersionedReleaseEvidenceError(
+                "release policy snapshot is invalid"
+            ) from exc
+        manifest["policy_snapshot"] = normalized
+        manifest["policy_snapshot_sha256"] = policy_snapshot_sha256(
+            normalized
+        )
+    return manifest
 
 
 def canonical_manifest_sha256(manifest: Mapping[str, Any]) -> str:
@@ -762,6 +781,12 @@ def validate_release_manifest(
         ),
         "release explanation contract does not match activation",
     )
+    try:
+        parse_release_policy_snapshot(manifest)
+    except PolicySnapshotError as exc:
+        raise VersionedReleaseEvidenceError(
+            str(exc)
+        ) from exc
     golden = next(
         (
             ref
