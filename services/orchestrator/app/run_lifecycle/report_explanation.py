@@ -329,12 +329,24 @@ def _matched_candidates(
     candidates: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     question_tokens = set(_UNIVERSITY_PATTERN.findall(question))
-    matched = []
+    school_matched: list[dict[str, Any]] = []
     for candidate in candidates:
         name = _candidate_university_name(candidate)
         if name and name in question:
-            matched.append(dict(candidate))
-            continue
+            school_matched.append(dict(candidate))
+    if school_matched:
+        group_matched = [
+            candidate
+            for candidate in school_matched
+            if _mentions_major_group(
+                question,
+                str(candidate.get("major_group") or ""),
+            )
+        ]
+        return group_matched or school_matched
+
+    matched = []
+    for candidate in candidates:
         title = str(candidate.get("title") or "")
         body = str(candidate.get("body") or "")
         if question_tokens and any(
@@ -343,6 +355,46 @@ def _matched_candidates(
         ):
             matched.append(dict(candidate))
     return matched
+
+
+def _clean_major_group(value: Any) -> str:
+    group = str(value or "").strip()
+    if not group:
+        return ""
+    for left, right in (("（", "）"), ("(", ")")):
+        if group.startswith(left) and group.endswith(right):
+            group = group[1:-1].strip()
+            break
+    return group
+
+
+def _mentions_major_group(question: str, group: str) -> bool:
+    clean = _clean_major_group(group)
+    if not clean:
+        return False
+    escaped = re.escape(clean)
+    return (
+        re.search(
+            rf"(?<![0-9A-Za-z]){escaped}\s*(?:专业)?组",
+            question,
+            re.IGNORECASE,
+        )
+        is not None
+        or re.search(
+            rf"(?<![0-9A-Za-z])[（(]\s*{escaped}\s*[）)]"
+            r"\s*(?:专业)?组",
+            question,
+            re.IGNORECASE,
+        )
+        is not None
+        or re.search(
+            rf"专业组\s*(?:[（(]\s*{escaped}\s*[）)]|"
+            rf"{escaped}(?![0-9A-Za-z]))",
+            question,
+            re.IGNORECASE,
+        )
+        is not None
+    )
 
 
 def _candidate_university_name(section: Mapping[str, Any]) -> str:

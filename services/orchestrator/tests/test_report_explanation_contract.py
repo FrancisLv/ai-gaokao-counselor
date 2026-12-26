@@ -2,10 +2,99 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from pathlib import Path
 import unittest
 from uuid import uuid4
+
+
+def _load_v024_parent_payload() -> dict:
+    root = Path(__file__).resolve().parents[3]
+    return copy.deepcopy(
+        json.loads(
+            (
+                root
+                / "data"
+                / "golden"
+                / "report-explain-hunan-2025-v0.2.4"
+                / "fixtures"
+                / "parent-report.json"
+            ).read_text(encoding="utf-8")
+        )
+    )
+
+
+def _load_v024_payload_with_bju_102_and_203() -> dict:
+    payload = _load_v024_parent_payload()
+    sections = payload["report"]["sections"]
+    bju_203 = next(
+        section
+        for section in sections
+        if section.get("section_key")
+        == "candidate:5001|（203）"
+    )
+    bju_102 = copy.deepcopy(bju_203)
+    bju_102["section_key"] = "candidate:5001|（102）"
+    bju_102["title"] = "2. 北京工业大学 （102）专业组"
+    bju_102["body"] = (
+        "院校：北京工业大学 （102）专业组，院校代码 5001。"
+        "历史估计概率约 51%，策略分档：稳。"
+    )
+    bju_102["major_group"] = "（102）"
+    bju_102["historical_estimation_probability"] = 0.51
+    bju_102["probability"] = 0.51
+    bju_102["strategy_tier_basis"][
+        "historical_estimation_probability"
+    ] = 0.51
+    bju_102["probability_basis"]["raw_probability"] = 0.51
+    sections.insert(sections.index(bju_203), bju_102)
+    return payload
+
+
+def _explain_payload(
+    payload: dict,
+    question: str,
+    *,
+    model=None,
+    contract: str = "report-explain-v3",
+) -> dict:
+    from app.run_lifecycle.report_explain_agent import (
+        ReportExplanationAgent,
+    )
+
+    result = asyncio.run(
+        ReportExplanationAgent(model).explain(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            principal_id="principal",
+            session_id=uuid4(),
+            run_id=uuid4(),
+            release_id=payload["release_id"],
+            question=question,
+            parent_payload=payload,
+            scope={
+                "province": "湖南",
+                "application_year": "2025",
+                "category": "物理类",
+                "batch": "本科批",
+            },
+            report_explain_contract_version=contract,
+        )
+    )
+    return result.payload
+
+
+class _ScriptedModel:
+    def __init__(self, *, plans=(), answers=()):
+        self._plans = list(plans)
+        self._answers = list(answers)
+
+    async def plan(self, request):
+        return self._plans.pop(0)
+
+    async def answer(self, request):
+        return self._answers.pop(0)
 
 
 class ReportExplanationContractTests(unittest.TestCase):
@@ -343,6 +432,187 @@ class ReportExplanationContractTests(unittest.TestCase):
         )
         self.assertIn("至少有2年有效历史相互参考", safe_answer)
         self.assertNotIn("通过保档条件", safe_answer)
+
+    def test_candidate_risk_question_answers_only_requested_group(self):
+        payload = _load_v024_payload_with_bju_102_and_203()
+        output = _explain_payload(
+            payload,
+            "北京工业大学 203专业组的录取风险是什么？",
+        )
+        answer = output["answer"]
+
+        self.assertEqual(output["status"], "ANSWERED")
+        self.assertFalse(output["degraded"])
+        self.assertEqual(output["degradation_reason"], "")
+        self.assertEqual(
+            output["candidate_refs"],
+            ["candidate:5001|（203）"],
+        )
+        self.assertIn("北京工业大学 203专业组", answer)
+        self.assertNotIn("102", answer)
+        self.assertIn("历史数据", answer)
+        self.assertIn("估计可信度", answer)
+        self.assertIn("滑档风险", answer)
+        self.assertIn("不能进入保档", answer)
+        self.assertIn("不保证录取", answer)
+        self.assertIn(
+            "系统要求至少有2年有效历史相互参考",
+            answer,
+        )
+        self.assertNotIn("学校要求", answer)
+        self.assertNotIn("考试院要求", answer)
+        self.assertNotIn("这份方案先使用已确认的画像", answer)
+        self.assertLessEqual(len(answer), 250)
+        for forbidden in (
+            "命中强度",
+            "时效权重",
+            "加权平均",
+            "原始概率",
+            "1%–99%",
+            "映射置信度",
+            "保档门禁",
+        ):
+            self.assertNotIn(forbidden, answer)
+
+    def test_candidate_risk_question_does_not_use_numeric_model_draft(
+        self,
+    ):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportToolCall,
+            ReportToolPlan,
+        )
+
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:5001|（203）"
+                                )
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "北京工业大学 203专业组的主要风险是"
+                                "历史数据不足。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "历史估计概率99%：系统目前只有2024年"
+                                "历史录取数据，缺少2022、2023年数据。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        payload = _load_v024_parent_payload()
+        output = _explain_payload(
+            payload,
+            "北京工业大学 203专业组的录取风险是什么？",
+            model=model,
+        )
+
+        self.assertFalse(output["degraded"])
+        self.assertEqual(output["degradation_reason"], "")
+        self.assertEqual(
+            output["candidate_refs"],
+            ["candidate:5001|（203）"],
+        )
+        self.assertIn("历史数据不足", output["answer"])
+        self.assertNotIn(
+            "MODEL_OUTPUT_CONTAINS_DIGITS",
+            output["answer"],
+        )
+
+    def test_fallback_keeps_requested_candidate_group(self):
+        payload = _load_v024_payload_with_bju_102_and_203()
+        output = _explain_payload(
+            payload,
+            "北京工业大学 203专业组有哪些特色？",
+        )
+
+        self.assertEqual(
+            output["candidate_refs"],
+            ["candidate:5001|（203）"],
+        )
+        self.assertNotIn("102", output["answer"])
+
+    def test_candidate_risk_fact_contains_admission_risks(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportToolCall,
+            ReportToolPlan,
+        )
+
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:5001|（203）"
+                                )
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.5001.203.identity]]"
+                                "需要注意："
+                                "[[fact:candidate.5001.203.risk]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        payload = _load_v024_parent_payload()
+        output = _explain_payload(
+            payload,
+            "北京工业大学 203专业组有哪些需要注意的？",
+            model=model,
+        )
+        answer = output["answer"]
+
+        self.assertFalse(output["degraded"])
+        self.assertIn("估计可信度", answer)
+        self.assertIn("滑档风险", answer)
+        self.assertIn("不能进入保档", answer)
+        self.assertNotIn("未标记该候选的专项资格提醒", answer)
 
     def test_whole_percent_rounding_matches_frontend_math_round(self):
         import copy

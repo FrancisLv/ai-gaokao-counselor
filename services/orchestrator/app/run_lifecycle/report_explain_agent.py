@@ -178,6 +178,11 @@ _TIER_INTERNAL_PARAMETER_QUESTION_PATTERN = re.compile(
     r"权重|公式|内部参数|参数细节|具体参数|计算过程|"
     r"具体.{0,8}(?:怎么算|如何算|怎么计算|如何计算)"
 )
+_CANDIDATE_RISK_QUESTION_PATTERN = re.compile(
+    r"(?:录取|报考|滑档|退档).{0,8}风险|"
+    r"风险(?:是|有|有哪些|是什么|主要是什么)|"
+    r"有(?:什么|哪些)风险|是否存在风险|有多大风险"
+)
 _TIER_FOCUS_RULES = "TIER_RULES"
 _TIER_FOCUS_BOUNDARY = "TIER_BOUNDARY"
 _TIER_FOCUS_CONFIDENCE = "CONFIDENCE_REASON"
@@ -1224,6 +1229,31 @@ class ReportExplanationAgent:
             )
             else None
         )
+        risk_explanation = (
+            _build_candidate_risk_explanation(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                payload=parent_payload,
+                candidate_ref=candidate_resolution.candidate_ref,
+                eligibility_artifact=eligibility_artifact,
+                explains_safe_guard_basis=(
+                    contract.explains_safe_guard_basis
+                ),
+            )
+            if (
+                tier_skeleton is None
+                and not policy_question_required
+                and candidate_resolution.status == "RESOLVED"
+                and contract.explains_safe_guard_basis
+                and _CANDIDATE_RISK_QUESTION_PATTERN.search(question)
+                is not None
+            )
+            else None
+        )
+        if risk_explanation is not None:
+            return ReportExplanationOutcome(
+                payload=risk_explanation
+            )
         if (
             policy_question_required
             and candidate_resolution.status != "RESOLVED"
@@ -2416,7 +2446,12 @@ def _build_candidate_bundle(
     )
     add_fact(
         "risk",
-        _candidate_risk_text(section),
+        _candidate_risk_text(
+            section,
+            explains_safe_guard_basis=(
+                explains_safe_guard_basis
+            ),
+        ),
         evidence_ids=candidate_evidence,
         refs=candidate_refs,
     )
@@ -2790,6 +2825,132 @@ def _tier_supporting_risk_text(
         parts.append(eligibility)
     parts.append("历史估计概率仅供参考，不保证录取")
     return "；".join(parts) + "。"
+
+
+def _build_candidate_risk_explanation(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+    payload: Mapping[str, Any],
+    candidate_ref: str,
+    eligibility_artifact: Mapping[str, Any] | None,
+    explains_safe_guard_basis: bool = False,
+) -> dict[str, Any] | None:
+    report = _mapping(payload.get("report"))
+    sections = _mapping_sequence(report.get("sections"))
+    section = next(
+        (
+            item
+            for item in sections
+            if str(item.get("section_key") or "").strip()
+            == candidate_ref
+        ),
+        None,
+    )
+    if section is None:
+        return None
+    group = _clean_major_group(section.get("major_group"))
+    raw_group = str(section.get("major_group") or "").strip()
+    university_code = str(
+        section.get("university_code") or ""
+    ).strip()
+    eligibility = _candidate_eligibility_text(
+        eligibility_artifact=eligibility_artifact,
+        university_code=university_code,
+        major_group=raw_group or group,
+    ).rstrip("。")
+    identity = _candidate_label(section)
+    citations: dict[str, ReportExplanationCitationView] = {}
+    candidate_evidence = _collect_section_evidence(
+        section,
+        citations,
+        limit=10,
+    )
+    risk_section = next(
+        (
+            item
+            for item in sections
+            if str(item.get("section_key") or "") == "risk"
+        ),
+        None,
+    )
+    risk_evidence = (
+        _collect_section_evidence(
+            risk_section,
+            citations,
+            limit=3,
+        )
+        if risk_section is not None
+        else ()
+    )
+    combined_evidence = tuple(
+        _unique((*candidate_evidence, *risk_evidence))
+    )
+    eligibility_known = eligibility.startswith("资格核验：PASS；")
+    risk_text = _candidate_risk_text(
+        section,
+        explains_safe_guard_basis=explains_safe_guard_basis,
+    )
+    summary = f"{identity}的主要录取风险：{risk_text}"
+    eligibility_risk = (
+        f"{eligibility}；历史估计概率仅供参考，不保证录取。"
+        if not eligibility_known
+        else "资格核验通过；历史估计概率仅供参考，不保证录取。"
+    )
+    prefix = _candidate_fact_prefix(candidate_ref)
+    block_specs = (
+        ("SUMMARY", f"{prefix}.risk_summary", summary),
+        ("FACT", f"{prefix}.risk_eligibility", eligibility_risk),
+    )
+    blocks = [
+        {
+            "kind": kind,
+            "text": text,
+            "fact_refs": [fact_id],
+            "evidence_ids": list(combined_evidence),
+        }
+        for kind, fact_id, text in block_specs
+    ]
+    used_evidence_ids = list(
+        _unique(
+            evidence_id
+            for block in blocks
+            for evidence_id in block["evidence_ids"]
+        )
+    )
+    ordered_citations = tuple(
+        citations[evidence_id]
+        for evidence_id in used_evidence_ids
+        if evidence_id in citations
+    )
+    return {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": "\n".join(text for _, _, text in block_specs),
+        "status": "ANSWERED",
+        "blocks": blocks,
+        "candidate_refs": [candidate_ref],
+        "fact_refs": [fact_id for _, fact_id, _ in block_specs],
+        "citations": [
+            _citation_dict(citation)
+            for citation in ordered_citations
+        ],
+        "limitations": [],
+        "suggested_followups": [
+            f"{identity}有哪些资格限制？",
+            "如何降低滑档风险？",
+        ],
+        "suggested_actions": [
+            {
+                "kind": "REVISE_PLAN",
+                "label": "调整当前方案",
+                "message_text": "我想调整当前方案",
+            }
+        ],
+        "degraded": False,
+        "degradation_reason": "",
+    }
 
 
 def _tier_confidence_focus_support_text(
@@ -3659,7 +3820,9 @@ def _candidate_eligibility_text(
     return text + "。"
 
 
-def _candidate_risk_text(section: Mapping[str, Any]) -> str:
+def _candidate_advisory_messages(
+    section: Mapping[str, Any],
+) -> tuple[str, ...]:
     messages: list[str] = []
     for major in _mapping_sequence(section.get("majors")):
         for advisory in _mapping_sequence(
@@ -3672,12 +3835,99 @@ def _candidate_risk_text(section: Mapping[str, Any]) -> str:
             ).strip()
             if message and message not in messages:
                 messages.append(message)
+    return tuple(messages)
+
+
+def _candidate_advisory_risk_text(
+    section: Mapping[str, Any],
+) -> str:
+    messages = _candidate_advisory_messages(section)
     if not messages:
         return "当前报告未标记该候选的专项资格提醒。"
     rendered = "；".join(messages[:6])
     if len(messages) > 6:
         rendered += f"；另有 {len(messages) - 6} 条提醒未展开"
     return rendered
+
+
+def _candidate_risk_text(
+    section: Mapping[str, Any],
+    *,
+    explains_safe_guard_basis: bool = False,
+) -> str:
+    if not explains_safe_guard_basis:
+        return _candidate_advisory_risk_text(section)
+    tier = _candidate_tier(section)
+    probability = _number_or_none(section.get("probability"))
+    if probability is None:
+        probability = _number_or_none(
+            section.get("historical_estimation_probability")
+        )
+    basis = _mapping(section.get("probability_basis"))
+    tier_basis = _mapping(section.get("strategy_tier_basis"))
+    gate = _mapping(section.get("strategy_tier_gate"))
+    if not gate:
+        gate = _mapping(tier_basis.get("gate"))
+    confidence = str(
+        section.get("estimation_confidence") or ""
+    ).strip()
+    data_quality_risks = _string_tuple(
+        section.get("data_quality_risks")
+    )
+    valid_years, _ = _tier_year_lists(basis)
+    parts: list[str] = []
+    if (
+        confidence in {"低", "中"}
+        or "MISSING_HISTORY_YEARS" in data_quality_risks
+    ):
+        history = (
+            _tier_year_availability_text(valid_years)
+            if valid_years
+            else "可用历史年份不足"
+        )
+        parts.append(f"历史数据不足，{history}")
+        if confidence:
+            parts.append(f"估计可信度{confidence}")
+    elif "LOW_MAPPING_CONFIDENCE" in data_quality_risks:
+        parts.append("跨年专业组对应关系不够稳定")
+    elif tier == "冲":
+        parts.append("当前属于冲档，滑档风险相对更高")
+    elif probability is None:
+        parts.append("历史估计概率仅供参考，仍可能波动")
+    if probability is not None:
+        parts.append(
+            f"历史估计概率{_whole_percent_text(probability)}，"
+            "仍存在波动和滑档风险"
+        )
+    safe = _number_or_none(basis.get("safe_threshold"))
+    if (
+        tier == "稳"
+        and probability is not None
+        and safe is not None
+        and probability >= safe
+        and gate.get("safe_tier_eligible") is not True
+    ):
+        causes = "，且".join(
+            _tier_blocking_causes(
+                basis,
+                gate,
+                explains_safe_guard_basis=(
+                    explains_safe_guard_basis
+                ),
+            )
+        )
+        parts.append(
+            f"{causes}，不能进入保档或计入稳拿保底"
+        )
+    advisories = _candidate_advisory_messages(section)
+    if advisories:
+        rendered = "；".join(advisories[:6])
+        if len(advisories) > 6:
+            rendered += (
+                f"；另有 {len(advisories) - 6} 条提醒未展开"
+            )
+        parts.append(f"专项提醒：{rendered}")
+    return "；".join(parts) + "。"
 
 
 def _candidate_fact_prefix(section_key: str) -> str:
