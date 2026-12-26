@@ -16966,3 +16966,33 @@ operation 3 已回滚，旧激活 bundle 按失败关闭设计不能重放；本
   未配置数据库环境的相关用例按约定跳过。
 - 隔离测试库 release `prepare → activate → rollback` 集成测试 2/2 通过。
 - `git diff --check` 通过。
+
+## 519. 创建 report-explain-v3 STAGING release 并绑定 v0.2.4
+
+**日期与范围**：2026-12-26。Francis 明确要求启用已签核的
+`report-explain-hunan-2025-v0.2.4`。本次在专用验收库准备 STAGING release，
+不切换当前 active release，也不调用真实模型。
+
+### 产物
+
+- 以当前 active release `rel_vp_d5061c4067507029d069c417` 为基础，创建内容哈希
+  STAGING release `rel_vp_0d2ccb26cfae2855e1c22628`：
+  - `probability_algorithm_version=weighted-hit-v2`；
+  - `probability_parameter_version=weighted-hit-v2-defaults`；
+  - `report_explain_contract_version=report-explain-v3`；
+  - `manifest_sha256`：
+    `0d2ccb26cfae2855e1c226285ae9fdf20952e52985b4bba1aff6b31d3d6461b7`。
+- 新增不可变绑定目录
+  `data/golden/report-explain-hunan-2025-v0.2.4-rel_vp_0d2ccb26cfae2855e1c22628/`：
+  - `cases.jsonl` 与 `review-questions-zh.md` 原样继承；
+  - `parent-report.json` 与 `eligibility-artifact.json` 只替换为目标 release；
+  - 重算 fixture 与绑定签核记录哈希；
+  - `owner_status=SIGNED_OFF` 继承自正式 `v0.2.4`，真实基线仍为 `NOT_RUN`。
+- 原 `v0.2.4/`、`v0.2.4-draft/` 与 `v0.2.3/` 均未改写。
+
+### 验证
+
+- 新绑定目录加载及契约 fixture 回放通过：12/12、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`、`authoritative_quality=false`。
+- 专用验收库当前 active release 仍为
+  `rel_vp_d5061c4067507029d069c417`，新 release 保持 `STAGING`。

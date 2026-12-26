@@ -1,0 +1,42 @@
+{
+  "claim_limits": [
+    "本文件不包含真实模型指标",
+    "契约 fixture 只验证评测流水线和失败关闭，不代表模型回答质量",
+    "真实基线不构成零幻觉保证，也不替代完整 V1_FORMAL 验收"
+  ],
+  "contract": {
+    "answer_prompt_key": "m5b_report_explain_answer",
+    "answer_prompt_version": "v4",
+    "answer_schema_key": "m5b_report_explain_answer_v1",
+    "answer_schema_version": "v1",
+    "model_route_version": "report-explain-deepseek-v1",
+    "plan_prompt_key": "m5b_report_explain_plan",
+    "plan_prompt_version": "v4",
+    "plan_schema_key": "m5b_report_explain_plan_v1",
+    "plan_schema_version": "v3"
+  },
+  "dataset": {
+    "case_count": 12,
+    "evaluation_contract_version": "report-explain-eval-v2",
+    "fixtures": {
+      "eligibility_artifact_sha256": "38effb996c4fa48ffd9aee6fed13d0d32136606f7fd542b4be5c7861be608d91",
+      "parent_report_sha256": "e5f627d7de73c28b2723bd09b2763f6da1fb6b088da44f93ec1a215cdd81f047"
+    },
+    "owner_status": "SIGNED_OFF",
+    "sha256": "00b5f373dbcb42f0c2a0c26a23aa886529017172799d73195f85dfc1dfe53394",
+    "signed_off_at": "2026-12-26T12:17:21+08:00",
+    "version": "report-explain-hunan-2025-v0.2.4-rel_vp_0d2ccb26cfae2855e1c22628"
+  },
+  "execution_mode": "REAL_MODEL",
+  "reason": "已继承 Francis 对 v0.2.4 的签核，并在 2026-12-26 绑定到目标 STAGING release；尚未执行真实模型评测与人工逐条审阅，不得用确定性模型替身冒充真实语义质量。",
+  "release_id": "rel_vp_0d2ccb26cfae2855e1c22628",
+  "reproduction_command": "make report-explain-eval-real DATASET=data/golden/report-explain-hunan-2025-v0.2.4-rel_vp_0d2ccb26cfae2855e1c22628 OUTCOMES=/path/to/outcomes.jsonl OUTPUT=/tmp/report-explain-v024-rel-vp-0d2ccb26cfae2855e1c22628-real-baseline.json DSN=postgresql://...",
+  "required_before_run": [
+    "已发布且授权的 report_explain Prompt v4/模型路由与 release",
+    "LLM Gateway 真实模型凭据和明确费用预算",
+    "12 条真实执行 outcomes.jsonl",
+    "人工逐条审阅全部可回答样本并填写 human_reviewed/human_answer_quality_pass"
+  ],
+  "schema_version": "report-explain-real-baseline-status-v1",
+  "status": "NOT_RUN"
+}

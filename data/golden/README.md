@@ -90,6 +90,13 @@ Francis 于 2026-12-26 签核；真实模型基线状态仍为 `NOT_RUN`。原 `
 签核范围见
 [`report-explain-hunan-2025-v0.2.4/signoff-record.md`](report-explain-hunan-2025-v0.2.4/signoff-record.md)。
 
+专用验收库为启用 `report-explain-v3` 新建的 STAGING release
+`rel_vp_0d2ccb26cfae2855e1c22628` 另派生绑定目录
+`report-explain-hunan-2025-v0.2.4-rel_vp_0d2ccb26cfae2855e1c22628/`：继承已签核
+`v0.2.4` 的用例与审阅稿，只把 manifest 和两个 fixture 的 `release_id` 改为目标
+release，并重算 fixture 与绑定签核记录哈希。当前真实模型基线仍为 `NOT_RUN`，
+尚未用于激活。
+
 专用验收库的 STAGING release `rel_vp_d5061c4067507029d069c417` 另派生绑定目录
 `report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：继承已签核
 `v0.2.3` 的用例与审阅稿，只把 manifest 和两个 fixture 的 `release_id` 改为目标
