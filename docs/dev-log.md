@@ -17167,5 +17167,26 @@ attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后
 - `make py-check py-test` 通过：784 项通过、42 项按未配置数据库环境跳过。
 - 本机 PostgreSQL 集成回归通过：
   `test_report_explanation_contract`、`test_conversation_routing`、
-  `test_run_lifecycle_conversation` 共 99 项。
+  `test_run_lifecycle_conversation` 共 104 项（含审查修复新增用例）。
 - `git diff --check` 通过。
+
+### 代码审查修复
+
+- planner 返回非法的 `READY_TO_ANSWER + tool_calls`、越权参数或次数超限时，
+  政策问题不再直接泛化失败，而是转入确定性绑定检索并返回安全章程摘录；重复候选
+  工具仍保留进入回答模型以产生非降级答案。
+- `ReportPolicyTool` 的检索查询固定绑定原始用户问题，模型提供的
+  `query_text` 不能改写检索主题；报告内政策检索同时限定
+  `document_types=("charter",)` 且证据投影只接受 `charter + university` 文档，
+  遵守首版只依据学校招生章程的边界。
+- 修正政策输出语义门禁：允许“不是硬性资格要求，而是资格风险提醒”等否定分类与
+  “色盲考生不能报考”等第三人称章程规则；继续拒绝个人资格结论和
+  PASS/FAIL 状态输出；原文含“等专业/相关专业”时禁止扩写为
+  “所有专业/全部专业”或证据未点名的具体专业。
+- 正常模型回答也固定追加“仅依据当前绑定版本中的已发布招生章程”的范围限制，
+  不再只出现在确定性降级路径。
+- 抽取统一的政策 trace 状态映射、图状态读取 helper 与可选政策调用进度 helper，
+  将 `ReportFactBundle.policy_major_names` 更名为
+  `candidate_major_names`，并减少 `_validate_policy_model_claims` 的参数团。
+- 同步 `docs/gap-analysis.md` 的 FR-08、FR-09、P2-02 与证据索引，反映 #142/#143
+  当前代码现状。

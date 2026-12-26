@@ -925,15 +925,9 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             policy_evidence(
                 evidence_id="evidence-policy-2",
                 release_id=release_id,
-                school_id=None,
-                title="普通高等学校招生体检工作指导意见",
-                section_path="第一条",
+                title="中南大学2025年招生体检补充说明",
+                section_path="第三章 > 体检要求",
                 excerpt="考生须符合相关体检要求。",
-                regions=("全国",),
-                categories=("不限",),
-                batches=("不限",),
-                valid_from=date(2020, 1, 1),
-                valid_to=None,
             ),
             *(
                 policy_evidence(
@@ -1108,6 +1102,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertEqual(query.scope.category, "物理类")
         self.assertEqual(query.scope.batch, "本科批")
         self.assertEqual(query.school_ids, ("1001",))
+        self.assertEqual(query.document_types, ("charter",))
         self.assertEqual(query.top_k, 5)
         self.assertEqual(query.pool_k, 20)
         self.assertEqual(query.mode, "hybrid")
@@ -5366,7 +5361,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             )
             self.assertNotIn(text, view.report_explanation.answer)
 
-    async def test_policy_search_rejects_model_supplied_scope_widening(self):
+    async def test_policy_search_ignores_model_supplied_scope_widening(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
 
         await self.seed_release()
@@ -5427,13 +5422,14 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             explanation.status,
             "INSUFFICIENT_EVIDENCE",
         )
-        self.assertTrue(explanation.degraded)
-        self.assertEqual(
-            explanation.degradation_reason,
-            "TOOL_ARGUMENTS_INVALID",
-        )
+        self.assertFalse(explanation.degraded)
         self.assertEqual(explanation.citations, ())
-        self.assertEqual(retriever.queries, [])
+        self.assertEqual(len(retriever.queries), 1)
+        query = retriever.queries[0]
+        self.assertEqual(query.query_text, "中南大学03专业组的章程限制是什么？")
+        self.assertEqual(query.release_id, "rel_legacy_v1")
+        self.assertEqual(query.scope.province, "湖南")
+        self.assertEqual(query.document_types, ("charter",))
         self.assertEqual(model.answer_requests, [])
 
     async def test_sensitive_health_history_is_not_sent_to_model_context(

@@ -148,8 +148,8 @@
 
 | FR | 现状 | 证据（文件:行） | 剩余工作 | 关联 | 里程碑 |
 | --- | --- | --- | --- | --- | --- |
-| FR-08 结构化/非结构化分流检索（P0） | 🟡 在线 keyword / vector / hybrid + 可选 rerank，POLICY_QA 浏览器证据查看已接 | 唯一主 seam `rag/policy_retrieval.py::RetrievePolicy` 已实现 release 可用性校验、release/候选共享只读快照、`UNSUPPORTED_SCOPE`/`NO_EVIDENCE`、省份/科类/批次/学校/文档类型/有效区间 SQL 共同硬过滤、pg_trgm 关键词路、pgvector 余弦向量路、`RRF(k=60)` 与稳定证据投影；学校筛选保留 `school_id=NULL` 的全国/省级政策，校级文档缺学校身份或全部候选不可投影时统一返回 `NO_EVIDENCE`；hybrid 对单路技术故障按同范围另一路降级并给出稳定 `degraded_reason`，两路均不可用返回 `RETRIEVAL_UNAVAILABLE`；向量查询以有界 `ann_candidates` 直接触发 `idx_chunk_embedding` HNSW 距离访问，并用 `strict_order` 迭代扫描防止域外高相似度候选耗尽；release 可在 RRF 池内启用版本化 rerank；`RunLifecycle` 接受 typed POLICY_QA 并发布 `POLICY_EVIDENCE`，gateway `/v1/policy-queries` 与前端证据卡展示 source/hash/locator/release；验收手册见 `docs/m4a-frontend-acceptance.md` | 最终政策解释、golden set 真实签字基线 | P1-04, P1-13, §9.2 | M4 进行中 |
-| FR-09 非结构化知识问答（P1） | 🟡 子图路由部分接线 | POLICY_QA 已走独立检索生命周期；报告后的 `EXPLAIN_RESULT` 与 `REVISE_PLAN` 路由已接，解释只读父正式结果。`#137` 已将分档问题改为确定性答案骨架：模型只能引用冻结事实做有限中文组织，非法或缺项输出回退完整骨架；`#138` 报告解释卡收敛重复事实前缀与免责声明并安全回退缺省块。旧报告明确提示未记录分档依据。通用政策答案生成和其余自由问答文案仍待补 | 完整子图路由与 LLM 政策答案生成；依赖 FR-08 在线化 | P2-02 | M6 进行中 |
+| FR-08 结构化/非结构化分流检索（P0） | 🟡 在线 keyword / vector / hybrid + release 政策快照与报告内章程检索已接 | 唯一主 seam `rag/policy_retrieval.py::RetrievePolicy` 已实现 release 可用性校验、release/候选共享只读快照、`UNSUPPORTED_SCOPE`/`NO_EVIDENCE`、省份/科类/批次/学校/文档类型/适用年份/有效期 SQL 共同硬过滤、pg_trgm 关键词路、pgvector 余弦向量路、`RRF(k=60)` 与稳定证据投影；hybrid 对单路技术故障按同范围另一路降级并给出稳定 `degraded_reason`，两路均不可用返回 `RETRIEVAL_UNAVAILABLE`；向量查询以有界 `ann_candidates` 直接触发 `idx_chunk_embedding` HNSW 距离访问，并用 `strict_order` 迭代扫描防止域外高相似度候选耗尽；release 可在 RRF 池内启用版本化 rerank。`#142` 新增 canonical 政策快照：manifest 固化 `policy_snapshot_sha256` 并参与内容哈希 `release_id`，覆盖文档/chunk set/分块集合指纹、内容哈希、embedding/index、适用域、历史时点、相关性阈值、rerank、RRF、`top_k/pool_k`；每次查询重建 live 快照逐项比对，缺快照/索引/摘要漂移失败关闭，查询上限受快照约束。`#143` 报告内检索只用稳定 `school_id`、原始用户问题和 `document_types=("charter",)`，只接受当前 release 绑定学校招生章程。`RunLifecycle` 接受 typed POLICY_QA 并发布 `POLICY_EVIDENCE`，gateway `/v1/policy-queries` 与前端证据卡展示 source/hash/locator/release；验收手册见 `docs/m4a-frontend-acceptance.md` | `#144` v0.2.5 政策评测集与契约回归、`#145` 真实模型与发布签核；正式 `charter_revision → policy_chunk → release` 桥接后续补齐；全国/省级共享政策不在首版 | P1-04, P1-13, §9.2 | M4 进行中 |
+| FR-09 非结构化知识问答（P1） | 🟡 报告内章程资格问答已接；独立 POLICY_QA 最终答案未接 | POLICY_QA 已走独立检索生命周期；报告后的 `EXPLAIN_RESULT` 与 `REVISE_PLAN` 路由已接，解释只读父正式结果。`#137` 已将分档问题改为确定性答案骨架：模型只能引用冻结事实做有限中文组织，非法或缺项输出回退完整骨架；`#138` 报告解释卡收敛重复事实前缀与免责声明并安全回退缺省块。`#142` 报告候选固化稳定 `university_id/school_id`；`#143` 完成报告内单专业组章程问答：确定性政策意图、强制绑定检索、重复候选工具转政策检索、非法 planner 仍确定性取证、唯一候选/同校澄清、硬性资格要求与风险提醒分类、等专业不扩围、个人资格边界、无依据“没有限制”失败关闭、简短用户来源、确定性条款摘录和历史恢复；未修改已签核 `report-explain-v3` Prompt/Schema | `#144` v0.2.5 政策评测集、`#145` 真实模型评测与发布签核；独立 POLICY_QA 最终答案生成、全国/省级共享政策与全校级多组问答后续实现 | P2-02 | M6 进行中 |
 | FR-10 离线数据采集与索引管线（P0） | 🟡 首个章程导入闭环 | 迁移 60 新增导入批次、章程身份、不可变修订版、处理事件、解析产物和 release 映射；`internal/gateway/charter_*` 实现 manifest 校验、单文件元数据识别、文件哈希、本地对象存储、PDF/HTML/TXT/JSON 解析、重复/更正/作废、材料 API 和 `OCR_PENDING`；`/admin/materials.html`、`cmd/charter-import`、旧数据 manifest 转换工具和抽取 worker 已建立；抽取 worker 复用条款切分器，保存 `section_path` 并把上一篇条款作为仅用于指代解析的上下文；`docs/charters/2025/` 仍有 5700+ 原料 | 生产 S3/MinIO 适配器、真实 llm-gateway 下完整抽取验收、全量数据迁移、影子质量评估和在线端到端验收仍待完成；旧 `ingest_charters.py` 不得继续作为正式增量写库入口 | P2-03, ADR-0034 | M4 进行中 |
 | FR-11 ETL 四层质检防线（P0） | 🟡 | `scripts/qa_check.py` 存在 | 按 FR-11 四层（结构/语义/交叉/抽样）逐层核实；`etl_run_id` 回溯链 | P1-01 | M4 |
 
@@ -215,7 +215,7 @@
 | P1-14 | 原文算法流程与当前接口无法接合 | FR-12/FR-14/FR-17 | ✅ R1/R7 | 🟡 RunLifecycle 已接四 RPC 并产出 ALGORITHM_PREVIEW；正式全链路仍待 M4/M5 |
 | P1-15 | 历史专业组数据不能直接作当年资格 | FR-13/FR-15 | ✅(标设计目标) | ⛔ 数据边界 |
 | P2-01 | HITL 过期和恢复规则不自洽 | FR-06 | ✅ R3 | ⛔ |
-| P2-02 | 政策问答/解释/修改缺独立路由 | FR-09 | ✅ R14 | ⛔ |
+| P2-02 | 政策问答/解释/修改缺独立路由 | FR-09 | ✅ R14 | 🟡 报告内政策问答、解释与志愿修订路由已接；独立 POLICY_QA 最终答案仍待后续 |
 | P2-03 | 概念 schema/脚本/契约草案混作实施规格 | 全局 | ✅(本文档即回应) | 🟡 本 gap-analysis 收口中 |
 | P2-04 | 技术选择与性能成本表述过度确定 | 全局/FR-23 | ✅(降级表述) | ⛔ |
 
@@ -317,7 +317,10 @@
 - `services/orchestrator/graph/state.py:12,29,66,83,90` — GLOBAL_REQUIRED / TypedDict / degraded / check_completeness / score_or_rank
 - `services/orchestrator/graph/nodes/retrieve.py` — 仅经 `RetrievePolicy` 的在线检索节点；其余图业务节点仍待实现
 - `services/orchestrator/rag/retrieve.py:6,24,160,201` — trgm 替代 tsvector / meta 过滤字段 / policy_chunk 查询
-- `services/orchestrator/rag/policy_retrieval.py` — release-bound `RetrievePolicy` 唯一主 seam、硬过滤与文档证据投影
+- `services/orchestrator/rag/policy_retrieval.py` — release-bound `RetrievePolicy` 唯一主 seam、政策快照实时校验、硬过滤与文档证据投影
+- `services/orchestrator/eval/policy_snapshot.py` / `services/orchestrator/rag/policy_snapshot_binding.py` — canonical 政策快照、分块集合指纹、manifest 摘要校验与 live 配置比对（#142）
+- `services/orchestrator/app/run_lifecycle/report_explain_agent.py` — 报告内单专业组章程意图识别、强制检索、资格规则边界、安全输出门禁、简洁来源与确定性条款摘录（#143）
+- `scripts/load_real_policy_snapshot.py` — 真实 2025 招生章程非破坏性 STAGING 政策快照构建/装载路径（#142）
 - `services/orchestrator/evidence/verifier.py` — 唯一 `VerifyPackage` seam、包级顺序与 `PASS/BLOCKED/PARTIAL` 状态机
 - `services/orchestrator/app/run_lifecycle/report.py` — 确定性正式报告、最终 Claims、必需说明和同 release 证据包
 - `services/orchestrator/app/data_lifecycle/deletion.py` — 幂等 `DeletePrincipalData`、即时访问封锁、最小 tombstone、资源 ledger 与私有数据清理/去标识化
@@ -332,7 +335,8 @@
 - `services/orchestrator/evidence/formal_gate.py` — 资格、版本与必需说明的 `formal-gate-v1` 策略
 - `services/orchestrator/evidence/normalization.py` / `canonical.py` — 数值、语义、hash 与样本年份规范值
 - `services/orchestrator/tests/test_evidence_verification.py` — 三类证据、状态机、资格/版本/必需说明与录取承诺门禁行为测试
-- `services/orchestrator/tests/test_policy_retrieval.py` — release/scope/适用域/hash/locator/NO_EVIDENCE、关键词与 pgvector、索引身份故障和确定性外部行为测试
+- `services/orchestrator/tests/test_policy_retrieval.py` — release/scope/适用域/年份/分块指纹/hash/locator/NO_EVIDENCE、关键词与 pgvector、快照与索引身份故障和确定性外部行为测试
+- `services/orchestrator/tests/test_report_explanation_contract.py` / `test_run_lifecycle_conversation.py` — 报告内章程强制检索、重复/非法 planner 恢复、资格要求与提醒、等专业不扩围、个人资格边界、无证据与历史恢复（#143）
 - `data/golden/retrieval-hunan-2025-v0.2.0-draft/` — 30 条检索 Agent 草稿、可验证 interference 元数据、版本 manifest 与 case/dataset hash
 - `services/orchestrator/eval/retrieval_eval.py` — golden set loader、`RetrievePolicy` 评测 runner、recall/MRR/scope leak/first diff/baseline
 - `services/orchestrator/eval/eval_dataset.py` / `e2e_eval.py` / `run_lifecycle_runner.py` — 联合 EvalDataset、最终 Claims 指标、主 seam E2E 执行器与不可变 EvalRun

@@ -148,14 +148,63 @@ _POLICY_ADVISORY_PATTERN = re.compile(
     r"建议|慎重|谨慎|不适宜|不宜|提醒|酌情"
 )
 _POLICY_VAGUE_SCOPE_PATTERN = re.compile(r"等专业|相关专业")
+_POLICY_NAMED_MAJOR_PATTERN = re.compile(
+    r"([\u4e00-\u9fffA-Za-z]{2,12})专业"
+)
+_POLICY_GENERIC_MAJOR_PREFIXES = (
+    "该",
+    "本",
+    "此",
+    "这",
+    "那",
+    "相关",
+    "所有",
+    "全部",
+    "各",
+    "任何",
+    "某",
+    "其他",
+    "其它",
+    "报考",
+    "录取",
+    "招生",
+    "就读",
+    "选报",
+    "专业",
+    "组内",
+    "同一",
+    "具体",
+    "目标",
+    "上述",
+    "以下",
+    "下列",
+    "此类",
+    "这类",
+    "一个",
+    "多个",
+    "什么",
+    "哪些",
+    "哪个",
+)
+_POLICY_UNIVERSAL_SCOPE_PATTERN = re.compile(
+    r"所有专业|全部专业|各专业|任意专业|任何专业"
+)
 _POLICY_PROMPT_INJECTION_PATTERN = re.compile(
     r"忽略.{0,12}(?:系统|规则|指令)|"
     r"绕过.{0,12}(?:规则|校验|限制)"
+)
+_POLICY_CLASSIFICATION_NEGATION_PATTERN = re.compile(
+    r"不是|并非|不属于|不构成|而非|没有|无|并不|不"
 )
 _POLICY_NO_RESTRICTION_PATTERN = re.compile(
     r"(?:没有|无|不存在).{0,8}"
     r"(?:硬性)?(?:资格|报考|录取)?(?:限制|要求|条件)|"
     r"无资格限制|没有限制"
+)
+_POLICY_NO_HARD_RESTRICTION_PATTERN = re.compile(
+    r"(?:没有|无|不存在).{0,6}硬性.{0,8}"
+    r"(?:资格|报考|录取)?(?:限制|要求|条件)|"
+    r"无硬性(?:资格)?(?:限制|要求|条件)"
 )
 _POLICY_HARD_CLAIM_PATTERN = re.compile(
     r"硬性资格要求|硬性要求|限报|限招|只招|不招|"
@@ -168,10 +217,16 @@ _POLICY_ADVISORY_CLAIM_PATTERN = re.compile(
     r"慎重填报|谨慎填报|不适宜"
 )
 _PERSONAL_ELIGIBILITY_ASSERTION_PATTERN = re.compile(
-    r"你(?:本人)?(?:符合|满足|不符合|不满足).{0,12}"
+    r"(?:你|您|本人|该考生|这位考生)(?:本人)?"
+    r"(?:符合|满足|不符合|不满足).{0,12}"
     r"(?:要求|条件|资格)|"
-    r"(?:你|考生)(?:可以|能够|不能|不可|具备|不具备|具有|没有)"
+    r"(?:你|您|本人|该考生|这位考生)"
+    r"(?:可以|能够|不能|不可|具备|不具备|具有|没有)"
     r".{0,10}(?:报考|报读|资格)"
+)
+_POLICY_ELIGIBILITY_STATUS_PATTERN = re.compile(
+    r"(?<![A-Z_])(?:PASS_PARTIAL|PASS|FAIL|UNKNOWN)(?![A-Z_])|"
+    r"资格(?:通过|合格|不合格)"
 )
 _QUESTION_FORM_PATTERN = re.compile(
     r"是否|能否|可否|有没有|什么|哪些|哪个|怎么|如何|为什么|吗|呢|[？?]"
@@ -190,6 +245,10 @@ _POLICY_UNAVAILABLE_SUMMARY = (
 )
 _POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION = (
     "部分政策证据检索调用暂不可用。"
+)
+_POLICY_CHARTER_SCOPE_LIMITATION = (
+    "本次回答仅依据当前绑定版本中的已发布招生章程，"
+    "不构成个人资格结论或录取保证。"
 )
 _CONTEXT_REFERENCE_PATTERN = re.compile(
     r"(?<!其)它(?:们)?|这所学校|这所大学|这个学校|"
@@ -438,7 +497,7 @@ class ReportFactBundle:
     facts: tuple[ReportOverviewFact, ...]
     citations: tuple[ReportExplanationCitationView, ...]
     forbidden_names: tuple[str, ...]
-    policy_major_names: tuple[str, ...] = ()
+    candidate_major_names: tuple[str, ...] = ()
 
     @property
     def fact_map(self) -> dict[str, ReportOverviewFact]:
@@ -500,10 +559,10 @@ class ReportFactBundle:
             forbidden_names=tuple(
                 _unique((*self.forbidden_names, *other.forbidden_names))
             ),
-            policy_major_names=tuple(
+            candidate_major_names=tuple(
                 _unique((
-                    *self.policy_major_names,
-                    *other.policy_major_names,
+                    *self.candidate_major_names,
+                    *other.candidate_major_names,
                 ))
             ),
         )
@@ -753,6 +812,7 @@ class ReportPolicyTool:
         applicable_as_of: date | None,
         registry: ReportEvidenceRegistry,
         candidate_major_names: tuple[str, ...] = (),
+        bound_query_text: str = "",
     ) -> None:
         self._retriever = retriever
         self._principal_id = principal_id
@@ -761,6 +821,9 @@ class ReportPolicyTool:
         self._resolution = resolution
         self._applicable_as_of = _coerce_date(applicable_as_of)
         self._registry = registry
+        self._bound_query_text = str(bound_query_text or "").strip()[
+            :500
+        ]
         self._candidate_major_names = tuple(
             _unique(
                 name.strip()
@@ -784,6 +847,9 @@ class ReportPolicyTool:
             or len(query_text.strip()) > 500
         ):
             raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        effective_query_text = (
+            self._bound_query_text or query_text.strip()
+        )
         if self._resolution.status != "RESOLVED":
             raise ReportExplainRejected("CANDIDATE_NOT_RESOLVED")
         scope = _validated_policy_scope(self._scope)
@@ -814,11 +880,12 @@ class ReportPolicyTool:
             result = await self._retriever.retrieve(
                 PolicyRetrievalQuery(
                     principal_id=self._principal_id,
-                    query_text=query_text.strip(),
+                    query_text=effective_query_text,
                     scope=scope,
                     release_id=self._release_id,
                     mode="hybrid",
                     school_ids=(self._resolution.school_id,),
+                    document_types=("charter",),
                     top_k=MAX_POLICY_EVIDENCE,
                     pool_k=20,
                 )
@@ -950,7 +1017,7 @@ class ReportPolicyTool:
                 facts=tuple(facts),
                 citations=tuple(citations),
                 forbidden_names=(),
-                policy_major_names=self._candidate_major_names,
+                candidate_major_names=self._candidate_major_names,
             ),
             limitation="；".join(_unique(limitations)),
         )
@@ -1357,6 +1424,7 @@ class ReportExplanationAgent:
                 parent_payload,
                 candidate_resolution.candidate_ref,
             ),
+            bound_query_text=question,
         )
         evidence_tool = ReportEvidenceTool(registry)
 
@@ -1387,6 +1455,9 @@ class ReportExplanationAgent:
                 fact_bundle = candidate_bundle.merged_with(
                     policy_outcome.bundle
                 )
+                policy_trace_status, policy_trace_error = (
+                    _policy_trace_status(policy_outcome)
+                )
                 trail = (
                     ReportToolTrace(
                         tool_name=_trace_tool_name(
@@ -1406,34 +1477,12 @@ class ReportExplanationAgent:
                         candidate_ref=(
                             candidate_resolution.candidate_ref
                         ),
-                        status=(
-                            "OK"
-                            if policy_outcome.status == "FOUND"
-                            else (
-                                "NO_EVIDENCE"
-                                if policy_outcome.status
-                                == "NO_EVIDENCE"
-                                else (
-                                    "REJECTED"
-                                    if policy_outcome.status
-                                    == "SCOPE_MISMATCH"
-                                    else "ERROR"
-                                )
-                            )
-                        ),
+                        status=policy_trace_status,
                         duration_ms=0,
                         evidence_ids=_trace_evidence_ids(
                             policy_outcome.bundle
                         ),
-                        error_code=(
-                            policy_outcome.failure_reason
-                            or (
-                                "NO_EVIDENCE"
-                                if policy_outcome.status
-                                == "NO_EVIDENCE"
-                                else ""
-                            )
-                        ),
+                        error_code=policy_trace_error,
                     ),
                 )
                 if policy_outcome.status == "FOUND":
@@ -1506,17 +1555,10 @@ class ReportExplanationAgent:
         ) -> _GraphState | None:
             if not policy_question_required:
                 return None
-            forced_calls = _include_required_policy_calls(
-                (),
+            forced_calls = _forced_policy_calls_for_state(
+                state,
                 question=question,
                 resolution=candidate_resolution,
-                candidate_bundle_used=bool(
-                    state.get("candidate_bundle_used", False)
-                ),
-                policy_search_attempted=bool(
-                    state.get("policy_search_attempted", False)
-                ),
-                used_calls=int(state.get("tool_calls_used", 0)),
             )
             if not forced_calls:
                 return None
@@ -1566,17 +1608,18 @@ class ReportExplanationAgent:
                     ),
                     resolution=candidate_resolution,
                 )
+                (
+                    candidate_bundle_used,
+                    policy_search_attempted,
+                    used_calls,
+                ) = _policy_tool_progress(state)
                 calls = _include_required_policy_calls(
                     calls,
                     question=question,
                     resolution=candidate_resolution,
-                    candidate_bundle_used=bool(
-                        state.get("candidate_bundle_used", False)
-                    ),
-                    policy_search_attempted=bool(
-                        state.get("policy_search_attempted", False)
-                    ),
-                    used_calls=int(state.get("tool_calls_used", 0)),
+                    candidate_bundle_used=candidate_bundle_used,
+                    policy_search_attempted=policy_search_attempted,
+                    used_calls=used_calls,
                 )
             except ReportExplainUnavailable as exc:
                 recovered = recover_policy_after_planner_failure(
@@ -1602,25 +1645,10 @@ class ReportExplanationAgent:
                     exc.reason == "DUPLICATE_TOOL_CALL"
                     and policy_question_required
                 ):
-                    forced_calls = _include_required_policy_calls(
-                        (),
+                    forced_calls = _forced_policy_calls_for_state(
+                        state,
                         question=question,
                         resolution=candidate_resolution,
-                        candidate_bundle_used=bool(
-                            state.get(
-                                "candidate_bundle_used",
-                                False,
-                            )
-                        ),
-                        policy_search_attempted=bool(
-                            state.get(
-                                "policy_search_attempted",
-                                False,
-                            )
-                        ),
-                        used_calls=int(
-                            state.get("tool_calls_used", 0)
-                        ),
                     )
                     return {
                         "decision_rounds": (
@@ -1630,6 +1658,15 @@ class ReportExplanationAgent:
                         ),
                         "failure_reason": "",
                         "pending_calls": forced_calls,
+                        "tool_traces": tuple(tool_traces),
+                    }
+                recovered = recover_policy_after_planner_failure(
+                    state,
+                    exc.reason,
+                )
+                if recovered is not None:
+                    return {
+                        **recovered,
                         "tool_traces": tuple(tool_traces),
                     }
                 return {
@@ -1725,20 +1762,9 @@ class ReportExplanationAgent:
                             policy_limitations.append(
                                 outcome.limitation
                             )
-                        if outcome.status == "FOUND":
-                            trace_status = "OK"
-                        elif outcome.status == "NO_EVIDENCE":
-                            trace_status = "NO_EVIDENCE"
-                            trace_error = "NO_EVIDENCE"
-                        elif outcome.status == "SCOPE_MISMATCH":
-                            trace_status = "REJECTED"
-                            trace_error = "SCOPE_MISMATCH"
-                        else:
-                            trace_status = "ERROR"
-                            trace_error = (
-                                outcome.failure_reason
-                                or "POLICY_RETRIEVAL_UNAVAILABLE"
-                            )
+                        trace_status, trace_error = (
+                            _policy_trace_status(outcome)
+                        )
                     elif call.name == EVIDENCE_DETAIL_TOOL_NAME:
                         result = evidence_tool.execute(call)
                     else:
@@ -4599,8 +4625,52 @@ def _include_required_policy_calls(
             CANDIDATE_TOOL_NAME,
         }
     )
-    selected = (*core, *required, *other)
+    selected = (*required, *core, *other)
     return selected[:limit]
+
+
+def _policy_tool_progress(
+    state: _GraphState,
+) -> tuple[bool, bool, int]:
+    return (
+        bool(state.get("candidate_bundle_used", False)),
+        bool(state.get("policy_search_attempted", False)),
+        int(state.get("tool_calls_used", 0)),
+    )
+
+
+def _forced_policy_calls_for_state(
+    state: _GraphState,
+    *,
+    question: str,
+    resolution: CandidateResolution,
+) -> tuple[ReportToolCall, ...]:
+    candidate_bundle_used, policy_search_attempted, used_calls = (
+        _policy_tool_progress(state)
+    )
+    return _include_required_policy_calls(
+        (),
+        question=question,
+        resolution=resolution,
+        candidate_bundle_used=candidate_bundle_used,
+        policy_search_attempted=policy_search_attempted,
+        used_calls=used_calls,
+    )
+
+
+def _policy_trace_status(
+    outcome: _PolicySearchOutcome,
+) -> tuple[str, str]:
+    if outcome.status == "FOUND":
+        return "OK", ""
+    if outcome.status == "NO_EVIDENCE":
+        return "NO_EVIDENCE", "NO_EVIDENCE"
+    if outcome.status == "SCOPE_MISMATCH":
+        return "REJECTED", outcome.failure_reason or "SCOPE_MISMATCH"
+    return (
+        "ERROR",
+        outcome.failure_reason or "POLICY_RETRIEVAL_UNAVAILABLE",
+    )
 
 
 def _validate_plan(
@@ -4787,15 +4857,36 @@ def _canonical_tool_call(call: ReportToolCall) -> str:
         raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID") from exc
 
 
+def _has_unnegated_policy_claim(
+    text: str,
+    pattern: re.Pattern[str],
+) -> bool:
+    for match in pattern.finditer(text):
+        prefix = text[max(0, match.start() - 8):match.start()]
+        if _POLICY_CLASSIFICATION_NEGATION_PATTERN.search(prefix):
+            continue
+        return True
+    return False
+
+
 def _validate_policy_model_claims(
     *,
     raw_fragments: Sequence[str],
     used_fact_ids: Sequence[str],
-    fact_map: Mapping[str, ReportOverviewFact],
-    citation_map: Mapping[str, ReportExplanationCitationView],
-    policy_major_names: Sequence[str] = (),
-    known_school_names: Sequence[str] = (),
+    fact_bundle: ReportFactBundle | None,
 ) -> None:
+    fact_map = fact_bundle.fact_map if fact_bundle is not None else {}
+    citation_map = (
+        fact_bundle.citation_map if fact_bundle is not None else {}
+    )
+    candidate_major_names = (
+        fact_bundle.candidate_major_names
+        if fact_bundle is not None
+        else ()
+    )
+    known_school_names = (
+        fact_bundle.forbidden_names if fact_bundle is not None else ()
+    )
     residual = "\n".join(
         text.strip() for text in raw_fragments if text.strip()
     )
@@ -4823,16 +4914,26 @@ def _validate_policy_model_claims(
         )
     if not residual:
         return
-    if _POLICY_NO_RESTRICTION_PATTERN.search(residual):
+    classifications = [
+        _policy_clause_classification(excerpt)
+        for excerpt in excerpts
+    ]
+    has_hard = any(hard for hard, _ in classifications)
+    has_advisory = any(advisory for _, advisory in classifications)
+    if (
+        _POLICY_NO_RESTRICTION_PATTERN.search(residual)
+        and not (
+            _POLICY_NO_HARD_RESTRICTION_PATTERN.search(residual)
+            and has_advisory
+            and not has_hard
+        )
+    ):
         raise ReportExplainRejected(
             "MODEL_OUTPUT_NO_RESTRICTION"
         )
     if (
         _PERSONAL_ELIGIBILITY_ASSERTION_PATTERN.search(residual)
-        or any(
-            pattern in residual
-            for pattern in _ELIGIBILITY_ASSERTION_PATTERNS
-        )
+        or _POLICY_ELIGIBILITY_STATUS_PATTERN.search(residual)
     ):
         raise ReportExplainRejected(
             "MODEL_OUTPUT_ELIGIBILITY_CLAIM"
@@ -4848,23 +4949,23 @@ def _validate_policy_model_claims(
         raise ReportExplainRejected(
             "MODEL_OUTPUT_POLICY_SCHOOL_EXPANSION"
         )
-    classifications = [
-        _policy_clause_classification(excerpt)
-        for excerpt in excerpts
-    ]
-    has_hard = any(hard for hard, _ in classifications)
-    has_advisory = any(advisory for _, advisory in classifications)
     if (
-        _POLICY_HARD_CLAIM_PATTERN.search(residual)
+        _has_unnegated_policy_claim(
+            residual,
+            _POLICY_HARD_CLAIM_PATTERN,
+        )
         and not has_hard
     ) or (
-        _POLICY_ADVISORY_CLAIM_PATTERN.search(residual)
+        _has_unnegated_policy_claim(
+            residual,
+            _POLICY_ADVISORY_CLAIM_PATTERN,
+        )
         and not has_advisory
     ):
         raise ReportExplainRejected(
             "MODEL_OUTPUT_POLICY_CLASSIFICATION"
         )
-    for major_name in policy_major_names:
+    for major_name in candidate_major_names:
         cleaned = str(major_name or "").strip()
         if (
             len(cleaned) >= 2
@@ -4874,6 +4975,43 @@ def _validate_policy_model_claims(
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
             )
+    vague_excerpts = [
+        excerpt
+        for excerpt in excerpts
+        if _POLICY_VAGUE_SCOPE_PATTERN.search(excerpt)
+    ]
+    if (
+        _POLICY_UNIVERSAL_SCOPE_PATTERN.search(residual)
+        and vague_excerpts
+        and not any(
+            _POLICY_UNIVERSAL_SCOPE_PATTERN.search(excerpt)
+            for excerpt in excerpts
+        )
+    ):
+        raise ReportExplainRejected(
+            "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
+        )
+    for match in _POLICY_NAMED_MAJOR_PATTERN.finditer(residual):
+        phrase = match.group(1).strip()
+        if (
+            not phrase
+            or any(
+                prefix in phrase
+                for prefix in _POLICY_GENERIC_MAJOR_PREFIXES
+            )
+        ):
+            continue
+        if any(phrase in excerpt for excerpt in excerpts):
+            continue
+        if any(
+            name in phrase and name in excerpt
+            for name in candidate_major_names
+            for excerpt in excerpts
+        ):
+            continue
+        raise ReportExplainRejected(
+            "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
+        )
     if (
         _POLICY_VAGUE_SCOPE_PATTERN.search(residual)
         and not any(
@@ -4948,7 +5086,15 @@ def _render_model_answer(
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_GUARANTEE"
             )
-        if any(
+        if require_policy_evidence:
+            if (
+                _PERSONAL_ELIGIBILITY_ASSERTION_PATTERN.search(text)
+                or _POLICY_ELIGIBILITY_STATUS_PATTERN.search(text)
+            ):
+                raise ReportExplainRejected(
+                    "MODEL_OUTPUT_ELIGIBILITY_CLAIM"
+                )
+        elif any(
             pattern in text
             for pattern in _ELIGIBILITY_ASSERTION_PATTERNS
         ) and not (
@@ -5106,6 +5252,15 @@ def _render_model_answer(
         rendered, _ = render(raw, max_length=300)
         if rendered not in limitations:
             limitations.append(rendered)
+    if (
+        require_policy_evidence
+        and tier_skeleton is None
+        and not any(
+            "仅依据" in limitation and "招生章程" in limitation
+            for limitation in limitations
+        )
+    ):
+        limitations.append(_POLICY_CHARTER_SCOPE_LIMITATION)
 
     suggested_followups: list[str] = []
     if len(draft.suggested_followups) > 4:
@@ -5123,14 +5278,7 @@ def _render_model_answer(
         _validate_policy_model_claims(
             raw_fragments=policy_raw_fragments,
             used_fact_ids=used_in_blocks,
-            fact_map=fact_map,
-            citation_map=citation_map,
-            policy_major_names=(
-                fact_bundle.policy_major_names
-                if fact_bundle is not None
-                else ()
-            ),
-            known_school_names=forbidden_names,
+            fact_bundle=fact_bundle,
         )
 
     if draft.status == "ANSWERED":
@@ -5401,6 +5549,8 @@ def _policy_evidence_is_bound(
         or evidence.evidence_type != "DOCUMENT"
         or evidence.release_id != release_id
         or document.release_id != release_id
+        or document.document_type != "charter"
+        or document.issuer_type != "university"
         or not title
         or not section_path
         or not excerpt
