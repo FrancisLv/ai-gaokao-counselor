@@ -275,6 +275,7 @@
 | RAG | 检索增强生成；本系统**仅用于非结构化章程文本** | 强结构化数据走 SQL，不走 RAG |
 | RRF | 倒数排名融合，合并向量与关键词两路检索结果（Σ 1/(k+rank)，k=60） | — |
 | policy_chunk / policy_doc | 招生章程 RAG 的**活表**（向量 + trgm） | **避免 charter_chunk / charter_doc**（孤儿空表，已废弃，见 ADR-0006） |
+| 政策快照 | 某个 **release** 通过 `release_policy_doc` 选定的不可变政策文档与 chunk set 集合；底层复用共享 `policy_chunk` 向量表，不复制整张表 | 不是查询时最新政策，也不是整张向量库的副本 |
 | golden set | 版本化管理的标注问答集，用于 CI 回归门禁（检索集 + 端到端集，见 ADR-0005） | — |
 | SSE | Server-Sent Events，服务端流式推送 | — |
 | ALGORITHM_PREVIEW | 仅使用确定性算法生成的内部受控验证结果，不宣称当年资格已完整核验 | 不得作为正式志愿方案 |
