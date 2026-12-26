@@ -223,4 +223,6 @@ release：
 - 目标 release 缺少/篡改契约 Prompt、Schema 或模型路由；
 - release manifest 与内容哈希 `release_id` 不一致。
 
-当前仓库只包含 draft 评测集与 `NOT_RUN` 状态文件，不代表上述正式切换证据已经存在。
+当前专用验收库的 `rel_vp_d5061c4067507029d069c417` 已通过五类证据只读校验，真实
+模型基线 `COMPLETED`、人工逐条审阅通过；目标 release 仍为 `STAGING`，尚未执行
+`versioned-release-activate`。原 `v0.2.3/` 状态文件保持 `NOT_RUN`，未原地改写。

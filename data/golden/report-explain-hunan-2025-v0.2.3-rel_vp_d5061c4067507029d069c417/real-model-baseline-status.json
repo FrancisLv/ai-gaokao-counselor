@@ -1,7 +1,7 @@
 {
   "claim_limits": [
-    "本文件不包含真实模型指标",
-    "契约 fixture 只验证评测流水线和失败关闭，不代表模型回答质量",
+    "本文件只记录真实模型基线身份与人工审阅结论，不替代完整 EvalRun",
+    "真实模型基线只绑定本次目标 STAGING release 与已签核评测集",
     "真实基线不构成零幻觉保证，也不替代完整 V1_FORMAL 验收"
   ],
   "contract": {
@@ -27,15 +27,22 @@
     "signed_off_at": "2026-12-25T23:17:03+08:00",
     "version": "report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417"
   },
+  "eval_run_id": "eval_a7ede705041ae2cdce2578757126dcffe4d205a089f62e85461dba837f3d456b",
   "execution_mode": "REAL_MODEL",
-  "reason": "数据集已绑定目标 STAGING release，但尚未获得真实模型费用上限，也未执行真实模型质量审阅；不得用确定性模型替身冒充真实语义质量。",
+  "human_review": {
+    "answerable_case_count": 11,
+    "answerable_quality_pass_count": 11,
+    "answerable_quality_reviewed_count": 11,
+    "answerable_quality_review_rate": 1.0,
+    "reviewed_at": "2026-12-26T10:46:52+08:00",
+    "reviewed_by": "Francis"
+  },
+  "reason": "已在目标 STAGING release 上完成 12 条真实模型执行；11 条可回答样本均由 Francis 逐条审阅并通过，1 条为澄清样本。",
   "release_id": "rel_vp_d5061c4067507029d069c417",
   "reproduction_command": "make report-explain-eval-real DATASET=data/golden/report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417 OUTCOMES=/path/to/outcomes.jsonl OUTPUT=/tmp/report-explain-v023-rel-vp-d5061c4067507029d069c417-real-baseline.json DSN=postgresql://...",
-  "required_before_run": [
-    "LLM Gateway 真实模型凭据和明确费用预算",
-    "12 条真实执行 outcomes.jsonl",
-    "人工逐条审阅可回答样本"
-  ],
+  "result_sha256": "a7ede705041ae2cdce2578757126dcffe4d205a089f62e85461dba837f3d456b",
   "schema_version": "report-explain-real-baseline-status-v1",
-  "status": "NOT_RUN"
+  "status": "COMPLETED",
+  "total_provider_attempts": 21,
+  "total_provider_cost_micro_usd": 40271
 }

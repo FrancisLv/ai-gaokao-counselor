@@ -69,7 +69,7 @@ Answer Schema `v1` 保持各自已发布身份。运行时只按父报告绑定 
 | `review-questions-zh.md` | 中文回答视角审阅版（v0.1.0 为 50 条，v0.2.3 为 12 条） |
 | `signoff-record.md` | 签核人、时间、审阅哈希与签核范围记录 |
 | `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
-| `real-model-baseline-status.json` | 真实模型基线执行状态；当前明确记录 `NOT_RUN` |
+| `real-model-baseline-status.json` | 真实模型基线执行状态；原 `v0.2.3/` 保持 `NOT_RUN`，目标 STAGING 绑定副本记录 `COMPLETED` |
 
 v0.2.3 对每条可回答样本增加 `expected.answer_quality`，固定：
 
@@ -216,11 +216,19 @@ make report-explain-eval-real \
 正式发布还要求 `git_sha` 为真实的非全零提交、`worktree_dirty=false`，并且算法分布
 证据与解释评测证据的 `git_sha` 完全一致。
 数据集已经签核，但真实运行还需要已发布且授权的 release、模型路由和明确预算；当前
-仓库未配置这些外部条件，因此只提交了 `real-model-baseline-status.json` 记录
-`NOT_RUN`，没有伪造质量结果。
+专用验收流程通过默认关闭的 LLM Gateway 评测放行参数完成该步骤。普通服务不配置
+放行参数时仍拒绝全部 `STAGING` 调用。
 
-v0.2.3 已由 Francis 签字，但真实模型基线仍为 `NOT_RUN`。必须再用真实供应商执行
-12 条 outcomes 并完成人工逐条审阅；模型替身或契约 fixture 不得替代该步骤。
+原 `report-explain-hunan-2025-v0.2.3/` 已由 Francis 签字并保持不可变，其
+`real-model-baseline-status.json` 仍为 `NOT_RUN`。专用验收库的目标 STAGING
+绑定副本 `report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`
+已完成真实供应商执行和人工逐条审阅：
+
+- `eval_run_id`：
+  `eval_a7ede705041ae2cdce2578757126dcffe4d205a089f62e85461dba837f3d456b`；
+- 12/12 机械硬门禁通过，11/11 可回答样本人工通过；
+- 21 次 provider attempts，总费用 `40,271 USD_MICRO`；
+- 最终基线状态为 `COMPLETED`，发布证据尚未执行激活切换。
 
 ```bash
 make report-explain-v2-eval \

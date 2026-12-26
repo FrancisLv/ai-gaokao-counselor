@@ -16789,3 +16789,36 @@ v1 对照和分布/档位变化报告，确认通过并签署。
 - Python 安全约束测试：固定身份稳定、批次号校验、预算/attempt 上限不可提高、真实
   outcome 保持待人工审阅，共 4 项通过。
 - `sqlc diff -f sqlc.yaml` 通过。
+
+## 513. 完成目标 STAGING release 真实模型评测与人工通过
+
+**日期与范围**：2026-12-26。Francis 确认按 10 元人民币与最多 36 次 provider
+attempts 执行真实模型验收，并逐条审阅 12 条回答后确认全部通过。
+
+### 执行结果
+
+- 评测在干净提交 `078851d1cf17fd4f8d66a47ac2238a0fb01bf141` 上执行，目标 release
+  仍为 STAGING，active release 未切换。
+- 12 条样本全部完成：11 条正常回答、1 条澄清，无降级；实际 21 次 provider
+  attempts、费用 `40,271 USD_MICRO`，未触发 36 attempts 或
+  `1,300,000 USD_MICRO` 硬上限。
+- Francis 逐条审阅真实回答后确认 12 条整体通过；11 条可回答样本写入
+  `human_reviewed=true` / `human_answer_quality_pass=true`，澄清样本保持不计入
+  人工质量分母。
+- 最终真实模型 EvalRun：
+  `eval_a7ede705041ae2cdce2578757126dcffe4d205a089f62e85461dba837f3d456b`，
+  `hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`、
+  人工质量通过率 `11/11`；已持久化到 `eval_run_record`。
+- 目标绑定目录的 `real-model-baseline-status.json` 更新为 `COMPLETED`；原
+  `v0.2.3/` 未改写。
+
+### 发布证据校验
+
+- 算法 golden：`history-probability-hunan-2025-v0.1.1`。
+- 分布门禁：`history-probability-gate-078851d.json`，10/10、PASS、
+  `worktree_dirty=false`、`git_sha=078851d...`。
+- 真实解释评测 EvalRun 与分布门禁 `git_sha` 一致，已持久化。
+- 生成 `versioned-report-release-signoff-v1`，签核人 Francis；
+  五类证据只读校验通过，evidence bundle SHA-256
+  `0294a30f8998f003eaf26956d0499d53b5f9624da27bab76fb2810634d3d1f9c`。
+- 截至本节记录时尚未执行 `versioned-release-activate`。
