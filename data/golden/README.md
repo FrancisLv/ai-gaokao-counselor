@@ -76,7 +76,8 @@ release，并重算 fixture 与绑定签核记录哈希。该目录已完成真�
 `eval_a7ede705041ae2cdce2578757126dcffe4d205a089f62e85461dba837f3d456b`
 12/12 机械硬门禁通过、11/11 可回答样本由 Francis 逐条审阅通过，真实执行 21 次
 provider attempts、费用 `40,271 USD_MICRO`；原 `v0.2.3/` 状态文件继续保持
-`NOT_RUN`，未原地修改。
+`NOT_RUN`，未原地修改。专用验收库随后完成激活、浏览器端到端验收与回滚演练；
+回滚后的 active release 回到旧版本，新 v2 报告及其解释保持不变。
 
 当前已签字的自然语言画像语义集：
 

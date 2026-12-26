@@ -16822,3 +16822,42 @@ attempts 执行真实模型验收，并逐条审阅 12 条回答后确认全部�
   五类证据只读校验通过，evidence bundle SHA-256
   `0294a30f8998f003eaf26956d0499d53b5f9624da27bab76fb2810634d3d1f9c`。
 - 截至本节记录时尚未执行 `versioned-release-activate`。
+
+## 514. 完成激活、真实浏览器验收与回滚演练
+
+**日期与范围**：2026-12-26。Francis 确认执行激活及后续浏览器验收、回滚演练。
+
+### 激活与浏览器验收
+
+- operation 2 将 active release 切到
+  `rel_vp_d5061c4067507029d069c417`，运行配置为 `weighted-hit-v2` /
+  `weighted-hit-v2-defaults` / `report-explain-v2`。
+- 使用现有验收账号 `guangzhou2025` 的临时可撤销会话完成无头浏览器真实链路：
+  - 创建新报告 `414ba5d9-b4b4-463f-93bf-08f419932e8b`，经过资格补充、二次画像确认
+    后产出 `V1_FORMAL`；
+  - 所有概率均为整数，候选同时展示历史估计概率与估计可信度；
+  - 候选预览和完整报告均展示分档依据、概率/历史窗口、数据质量风险、门禁与
+    `weighted-hit-v2` 版本；
+  - 对“北京工业大学 （102）专业组属于稳档”的真实追问按重点回答阈值、可信度与
+    风险，不展开内部参数；
+  - 对“它用了什么权重和公式？”说明历史因素和内部参数边界，不称商业机密、不拒答；
+  - 旧报告 `4f02087a-647e-47ab-8233-b8b00aacc178` 保持可读，并显示
+    “该报告未记录分档依据”；
+  - 9 项浏览器检查全部通过，无页面异常或控制台错误，截图与结果保存在
+    `/private/tmp/spec135-release-evidence/`。
+- 浏览器验收真实调用：报告叙事 1 次、解释 4 次，共 5 次 provider attempts、
+  费用 `10,630 USD_MICRO`。与本轮真实模型评测合计 26/36 次 attempts、
+  `50,901 USD_MICRO`，未超过 10 元人民币/36 attempts 授权上限。
+
+### 回滚验证
+
+- operation 3 执行 `ROLLBACK`，active release 回到
+  `rel_rule_set_752812ae5136ae9a61bc`，运行时恢复
+  `weighted-hit-v1` / `report-explain-v1`。
+- `runtime_release_operation` 保留 append-only 的 operation 1 `PUBLISH`、
+  operation 2 `ACTIVATE`、operation 3 `ROLLBACK`。
+- 回滚后历史 v2 报告及其两条解释保持可读、内容不变。
+- 回滚后创建的新 run `d36b0331-a7d1-4b40-b0c4-d1e17fdc2943` 绑定旧 release
+  `rel_rule_set_752812ae5136ae9a61bc`，并在画像确认前主动取消，证明回滚只影响
+  后续新 run。
+- 浏览器验收临时 `login_session` 记录及临时 token 文件已删除。
