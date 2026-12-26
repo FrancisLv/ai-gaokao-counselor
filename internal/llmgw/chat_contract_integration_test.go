@@ -331,6 +331,101 @@ func TestChatRejectsUnpublishedReleaseBeforeProvider(t *testing.T) {
 	}
 }
 
+func TestChatAllowsOnlyExplicitStagingEvaluationWithinAttemptCap(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	if _, err := fixture.pool.Exec(context.Background(), `
+		UPDATE release
+		SET status = 'STAGING', published_at = NULL, revoked_at = NULL
+		WHERE release_id = $1`,
+		fixture.releaseID,
+	); err != nil {
+		t.Fatalf("改为 STAGING release: %v", err)
+	}
+	provider := &fakeProvider{response: llmgw.ProviderResponse{
+		Content: `{"ok":true}`, InputTokens: 10, OutputTokens: 10,
+		FinishReason: "STOP", UsageStatus: llmgw.ProviderUsageTrusted,
+	}}
+	client := fixture.chatClientWithOptions(
+		t,
+		provider,
+		llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
+			ReleaseID:           fixture.releaseID,
+			PrincipalID:         fixture.principal,
+			SessionID:           fixture.sessionID,
+			Role:                "profile",
+			MaxProviderAttempts: 1,
+		}),
+	)
+
+	if _, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-staging-eval-1"),
+	); err != nil {
+		t.Fatalf("授权 STAGING 评测首次调用失败: %v", err)
+	}
+	_, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-staging-eval-2"),
+	)
+	assertStableError(
+		t,
+		err,
+		codes.ResourceExhausted,
+		llmgw.ReasonBudgetExceeded,
+	)
+	if calls := provider.callsSnapshot(); len(calls) != 1 {
+		t.Fatalf("超过评测 attempt 上限后仍调用 provider %d 次", len(calls))
+	}
+}
+
+func TestStagingEvaluationDoesNotRetryOrFallbackPerCall(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	fixture.enableFallback(t)
+	if _, err := fixture.pool.Exec(context.Background(), `
+		UPDATE release
+		SET status = 'STAGING', published_at = NULL, revoked_at = NULL
+		WHERE release_id = $1`,
+		fixture.releaseID,
+	); err != nil {
+		t.Fatalf("改为 STAGING release: %v", err)
+	}
+	provider := &fakeProvider{behaviors: []fakeBehavior{
+		{err: &llmgw.ProviderFailure{
+			Code:      llmgw.ReasonProviderRateLimited,
+			Retryable: true,
+		}},
+		{response: llmgw.ProviderResponse{
+			Content: `{"ok":true}`, InputTokens: 10, OutputTokens: 10,
+			FinishReason: "STOP", UsageStatus: llmgw.ProviderUsageTrusted,
+		}},
+	}}
+	client := fixture.chatClientWithOptions(
+		t,
+		provider,
+		llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
+			ReleaseID:           fixture.releaseID,
+			PrincipalID:         fixture.principal,
+			SessionID:           fixture.sessionID,
+			Role:                "profile",
+			MaxProviderAttempts: 2,
+		}),
+	)
+
+	_, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-staging-eval-no-fallback"),
+	)
+	assertStableError(
+		t,
+		err,
+		codes.ResourceExhausted,
+		llmgw.ReasonProviderRateLimited,
+	)
+	if calls := provider.callsSnapshot(); len(calls) != 1 {
+		t.Fatalf("评测模式不应在单次逻辑调用内重试，实际 provider calls=%d", len(calls))
+	}
+}
+
 func TestChatRejectsMissingRunBindingBeforeProvider(t *testing.T) {
 	fixture := newLLMTestFixture(t)
 	provider := &fakeProvider{response: llmgw.ProviderResponse{

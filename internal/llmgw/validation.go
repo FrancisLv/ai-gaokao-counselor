@@ -124,6 +124,13 @@ func (s *Service) loadRunBinding(ctx context.Context, req governedRequest) (runB
 	switch binding.releaseStatus {
 	case "PUBLISHED":
 		return binding, nil
+	case "STAGING":
+		if s.evaluation.allows(req) {
+			return binding, nil
+		}
+		return runBinding{}, newStableError(
+			codes.FailedPrecondition, 412, ReasonReleaseUnavailable, "release 尚未发布",
+		)
 	case "REVOKED":
 		return runBinding{}, newStableError(codes.FailedPrecondition, 412, ReasonReleaseRevoked, "release 已撤销")
 	default:
@@ -175,6 +182,9 @@ func (s *Service) loadRoute(ctx context.Context, req governedRequest, binding ru
 		maxAttempts:            routeRow.MaxAttempts,
 		allowResultCache:       routeRow.AllowResultCache,
 		requiresResponseSchema: routeRow.RequiresResponseSchema,
+	}
+	if binding.releaseStatus == "STAGING" && s.evaluation.allows(req) {
+		route.maxAttempts = 1
 	}
 	if !routeRow.PublishedAt.Valid || routeRow.EffectiveAt.Time.After(s.now()) {
 		return routeConfig{}, newStableError(

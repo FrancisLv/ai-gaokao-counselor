@@ -623,3 +623,11 @@ message 不得拼接供应商原始正文。
 已发布 release 的 Prompt/Schema 不原地修改。`manage_versioned_release.py prepare`
 只在新的 `STAGING` release 中补齐所选契约版本所需记录；模型 key 仍只存在于
 LLM Gateway。
+
+为在正式激活前执行解释质量证据，`cmd/llm-gateway` 支持默认关闭的独立评测启动参数：
+只有同时显式指定 `evaluation-release-id`、`evaluation-principal-id`、
+`evaluation-session-id` 与正数 `evaluation-max-provider-attempts`，且调用角色恰为
+`report_explain` 时，才允许读取对应 `STAGING` release 的已注册 Prompt/Schema。
+普通启动不传这些参数时仍拒绝全部 `STAGING` 调用；评测模式将单次逻辑调用限制为
+1 次 provider attempt，并在预算事务锁内按 release/主体/会话/角色统计
+`llm_provider_attempt`，达到硬上限后在 provider 调用前拒绝。

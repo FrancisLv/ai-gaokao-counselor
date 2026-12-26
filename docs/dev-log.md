@@ -16756,3 +16756,36 @@ v1 对照和分布/档位变化报告，确认通过并签署。
 - 新绑定目录加载校验通过：12 条、release 身份一致、fixture 哈希一致。
 - 契约 fixture 评测：`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`，
   `authoritative_quality=false`，未冒充真实模型质量。
+
+## 512. 增加授权 STAGING 真实评测通道与预算硬护栏
+
+**日期与范围**：2026-12-26。Francis 确认真实模型验收硬上限为 10 元人民币和最多
+36 次 provider attempts。为在激活前取得真实模型质量证据，需要在不改变正常
+`STAGING` 拒绝规则、不提前发布 release、不绕过 LLM Gateway 的前提下，为指定评测
+会话提供受控调用路径。
+
+### 实现
+
+- `llm-gateway` 新增显式启动参数 `evaluation-release-id`、
+  `evaluation-principal-id`、`evaluation-session-id` 与
+  `evaluation-max-provider-attempts`；四项不完整或未配置时保持原行为，所有
+  `STAGING` 调用继续在 provider 前失败关闭。
+- 评测策略精确匹配 release、主体、会话和 `report_explain` 角色；只在该策略下把
+  单次逻辑调用限制为 1 个 provider attempt，不在评测中自动重试或切换备用模型。
+- 新增 `CountEvaluationProviderAttempts` sqlc 查询；调用预占事务以 advisory lock
+  串行统计 `llm_provider_attempt`，达到总 attempt 上限后拒绝下一次 provider 调用。
+- 新增 `scripts/run_report_explain_real_eval.py`：为绑定 `STAGING` release 创建固定
+  session、合成 `BLOCKED/REPORT_EXPLAIN_EVAL` run 和单一预算作用域，逐例调用
+  `ReportExplanationAgent`，从治理账本回填真实调用数、attempt 数、费用和延迟。
+  脚本固定拒绝超过 36 attempts 或 `1,300,000 USD_MICRO`（按 1 USD = 7.69 CNY
+  仍低于 10 元人民币）的配置，并在人工审阅前保持
+  `human_reviewed=false` / `human_answer_quality_pass=null`。
+
+### 验证
+
+- Go 离线测试：`go test ./internal/llmgw ./cmd/llm-gateway -count=1` 通过。
+- LLM Gateway 隔离测试库集成测试：默认拒绝 `STAGING`、授权会话在 1 次 attempt
+  后拒绝第 2 次、单次调用不重试或 fallback 全部通过。
+- Python 安全约束测试：固定身份稳定、批次号校验、预算/attempt 上限不可提高、真实
+  outcome 保持待人工审阅，共 4 项通过。
+- `sqlc diff -f sqlc.yaml` 通过。

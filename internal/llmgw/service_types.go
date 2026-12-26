@@ -14,11 +14,12 @@ import (
 type Service struct {
 	llmgwv1.UnimplementedLLMGatewayServer
 
-	pool     *pgxpool.Pool
-	queries  *llmgwdb.Queries
-	provider Provider
-	now      func() time.Time
-	newID    func() string
+	pool       *pgxpool.Pool
+	queries    *llmgwdb.Queries
+	provider   Provider
+	now        func() time.Time
+	newID      func() string
+	evaluation EvaluationPolicy
 }
 
 const maxProviderAttempts int32 = 2

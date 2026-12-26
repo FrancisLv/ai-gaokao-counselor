@@ -42,6 +42,7 @@ SOURCE_FILES = (
     "services/orchestrator/eval/eval_run.py",
     "services/orchestrator/eval/report_explain_eval.py",
     "scripts/run_report_explain_eval.py",
+    "scripts/run_report_explain_real_eval.py",
 )
 
 

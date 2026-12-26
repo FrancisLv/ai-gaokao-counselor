@@ -45,6 +45,11 @@ type bootstrap struct {
 
 func main() {
 	configPath := flag.String("conf", "configs/llm-gateway.yaml", "服务配置文件路径")
+	grpcAddr := flag.String("grpc-addr", "", "覆盖 gRPC 监听地址")
+	evaluationReleaseID := flag.String("evaluation-release-id", "", "显式授权的 STAGING 评测 release")
+	evaluationPrincipalID := flag.String("evaluation-principal-id", "", "显式授权的评测主体")
+	evaluationSessionID := flag.String("evaluation-session-id", "", "显式授权的评测会话")
+	evaluationMaxAttempts := flag.Int64("evaluation-max-provider-attempts", 0, "评测 provider attempts 硬上限")
 	flag.Parse()
 	config := loadConfig(*configPath)
 	if mode := os.Getenv("LLM_PROVIDER_MODE"); mode != "" {
@@ -67,7 +72,10 @@ func main() {
 		log.Fatal("模型网关数据库连接不可用")
 	}
 
-	addr := config.Server.GRPC.Addr
+	addr := *grpcAddr
+	if addr == "" {
+		addr = config.Server.GRPC.Addr
+	}
 	if addr == "" {
 		addr = ":9001"
 	}
@@ -112,7 +120,32 @@ func main() {
 	default:
 		log.Fatalf("不支持的 LLM provider mode: %s", config.LLM.Provider.Mode)
 	}
-	llmgwv1.RegisterLLMGatewayServer(gs, llmgw.NewService(pool, provider))
+	serviceOptions := make([]llmgw.Option, 0, 1)
+	if *evaluationReleaseID != "" ||
+		*evaluationPrincipalID != "" ||
+		*evaluationSessionID != "" ||
+		*evaluationMaxAttempts != 0 {
+		if *evaluationReleaseID == "" ||
+			*evaluationPrincipalID == "" ||
+			*evaluationSessionID == "" ||
+			*evaluationMaxAttempts < 1 {
+			log.Fatal("评测放行参数必须完整且 provider attempts 上限为正数")
+		}
+		serviceOptions = append(
+			serviceOptions,
+			llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
+				ReleaseID:           *evaluationReleaseID,
+				PrincipalID:         *evaluationPrincipalID,
+				SessionID:           *evaluationSessionID,
+				Role:                "report_explain",
+				MaxProviderAttempts: *evaluationMaxAttempts,
+			}),
+		)
+	}
+	llmgwv1.RegisterLLMGatewayServer(
+		gs,
+		llmgw.NewService(pool, provider, serviceOptions...),
+	)
 
 	app := kratos.New(
 		kratos.Name("svc-llm-gateway"),

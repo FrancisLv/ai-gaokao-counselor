@@ -527,7 +527,16 @@ func (f *llmTestFixture) moveRunToClonedRelease(t *testing.T, releaseID string) 
 
 func (f *llmTestFixture) chatClient(t *testing.T, provider llmgw.Provider) llmgwv1.LLMGatewayClient {
 	t.Helper()
-	svc := llmgw.NewService(f.pool, provider)
+	return f.chatClientWithOptions(t, provider)
+}
+
+func (f *llmTestFixture) chatClientWithOptions(
+	t *testing.T,
+	provider llmgw.Provider,
+	options ...llmgw.Option,
+) llmgwv1.LLMGatewayClient {
+	t.Helper()
+	svc := llmgw.NewService(f.pool, provider, options...)
 	lis := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer()
 	llmgwv1.RegisterLLMGatewayServer(server, svc)

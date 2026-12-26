@@ -101,9 +101,55 @@ make versioned-release-prepare \
 针对刚生成的 `RELEASE_ID` 创建签核版解释数据集和真实模型执行结果，并持久化
 EvalRun：
 
+先取得目标 `STAGING` release 的固定评测身份：
+
+```bash
+PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3
+$PY scripts/run_report_explain_real_eval.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.3-rel_vp_<release-suffix> \
+  --print-binding
+```
+
+正常 `svc-llm-gateway` 继续拒绝 `STAGING` release。真实评测使用独立临时网关进程，
+显式传入上一步输出的 release、主体、会话和 attempt 上限；该模式只允许匹配的
+`report_explain` 调用，单次逻辑调用最多 1 次 provider attempt，并在账本事务中
+硬限制总尝试次数。模型 key 仍只由 LLM Gateway 环境读取。
+
+临时网关只绑定本机回环地址，执行完毕后立即停止：
+
+```bash
+LLM_PROVIDER_MODE=deepseek \
+LLMGW_DSN='postgresql://...' \
+go run ./cmd/llm-gateway \
+  -conf configs/llm-gateway.yaml \
+  -grpc-addr 127.0.0.1:19001 \
+  -evaluation-release-id '<binding.release_id>' \
+  -evaluation-principal-id '<binding.principal_id>' \
+  -evaluation-session-id '<binding.session_id>' \
+  -evaluation-max-provider-attempts 36
+```
+
+当前授权验收执行器另设 `1,300,000 USD_MICRO` 的保守费用上限（按 `1 USD = 7.69
+CNY` 仍低于 10 元人民币），并拒绝通过参数提高该上限或 36 次 attempts 上限：
+
+```bash
+$PY scripts/run_report_explain_real_eval.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.3-rel_vp_<release-suffix> \
+  --dsn 'postgresql://...' \
+  --llm-gateway 127.0.0.1:19001 \
+  --output /authorized/real-model-outcomes.jsonl \
+  --batch-id spec135-20261226-batch1
+```
+
+执行器只创建绑定额定 `STAGING` release 的合成 `BLOCKED/REPORT_EXPLAIN_EVAL`
+run 与单一预算作用域，不让正常 worker 拾取，也不切换 active release。它保留
+`human_reviewed=false`，真实回答必须由人逐条审阅后才能作为发布证据。
+
+完成真实执行和人工审阅后，再运行：
+
 ```bash
 make report-explain-eval-real \
-  DATASET='data/golden/report-explain-hunan-2025-v0.2.3' \
+  DATASET='data/golden/report-explain-hunan-2025-v0.2.3-rel_vp_<release-suffix>' \
   OUTCOMES='/authorized/real-model-outcomes.jsonl' \
   OUTPUT='/authorized/report-explain-real-baseline.json' \
   DSN='postgresql://...'
