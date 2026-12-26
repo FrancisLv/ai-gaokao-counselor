@@ -295,7 +295,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 root
                 / "data"
                 / "golden"
-                / "report-explain-hunan-2025-v0.2.4-draft"
+                / "report-explain-hunan-2025-v0.2.4"
                 / "fixtures"
                 / "parent-report.json"
             ).read_text(encoding="utf-8")

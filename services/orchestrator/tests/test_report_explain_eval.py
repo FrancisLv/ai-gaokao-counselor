@@ -33,6 +33,10 @@ V3_DRAFT_DATASET_DIR = (
     REPO_DATASET_ROOT
     / "report-explain-hunan-2025-v0.2.4-draft"
 )
+V3_SIGNED_DATASET_DIR = (
+    REPO_DATASET_ROOT
+    / "report-explain-hunan-2025-v0.2.4"
+)
 
 
 class ReportExplainEvalDatasetTests(unittest.TestCase):
@@ -153,6 +157,52 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             "未达到保档最低2年要求",
             quality["forbidden_patterns"],
         )
+
+    def test_loads_signed_v024_dataset_with_review_and_signoff(self):
+        import hashlib
+
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V3_SIGNED_DATASET_DIR
+        )
+        review_hash = hashlib.sha256(
+            (
+                V3_SIGNED_DATASET_DIR / "review-questions-zh.md"
+            ).read_bytes()
+        ).hexdigest()
+        signoff_hash = hashlib.sha256(
+            (
+                V3_SIGNED_DATASET_DIR / "signoff-record.md"
+            ).read_bytes()
+        ).hexdigest()
+
+        self.assertEqual(
+            dataset.manifest["dataset_version"],
+            "report-explain-hunan-2025-v0.2.4",
+        )
+        self.assertEqual(
+            dataset.manifest["owner_status"],
+            "SIGNED_OFF",
+        )
+        self.assertTrue(dataset.manifest["signed_off_at"])
+        self.assertEqual(
+            dataset.manifest["contract_identity"][
+                "answer_prompt_version"
+            ],
+            "v4",
+        )
+        self.assertEqual(
+            dataset.manifest["review_sha256"],
+            review_hash,
+        )
+        self.assertEqual(
+            dataset.manifest["signoff_record_sha256"],
+            signoff_hash,
+        )
+        self.assertTrue(dataset.is_authoritative_quality)
 
     def test_loads_signed_versioned_fifty_case_dataset(self):
         import hashlib

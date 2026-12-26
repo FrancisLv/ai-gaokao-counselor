@@ -126,7 +126,7 @@ def build_isolated_release_evidence(
         ROOT
         / "data"
         / "golden"
-        / "report-explain-hunan-2025-v0.2.4-draft",
+        / "report-explain-hunan-2025-v0.2.4",
         explain_dir,
     )
     explain_manifest_path = explain_dir / "manifest.json"

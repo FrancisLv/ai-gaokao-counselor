@@ -69,22 +69,26 @@ report-explain-hunan-2025-v0.2.3/
 面向人工签核的中文逐条说明见
 [`report-explain-hunan-2025-v0.2.3/review-questions-zh.md`](report-explain-hunan-2025-v0.2.3/review-questions-zh.md)。
 
-待人工签核的系统保档条件表述优化版：
+当前报告解释系统保档条件表述已签核版本：
 
 ```text
-report-explain-hunan-2025-v0.2.4-draft/
+report-explain-hunan-2025-v0.2.4/
   cases.jsonl
   fixtures/
   manifest.json
   review-questions-zh.md
+  signoff-record.md
   real-model-baseline-status.json
 ```
 
-该草稿绑定 `report-explain-v3` / answer Prompt v4，将“未达到保档最低2年要求”改为
+该版本绑定 `report-explain-v3` / answer Prompt v4，将“未达到保档最低2年要求”改为
 “系统要求至少有2年有效历史相互参考，以降低单一年份波动，目前不满足该条件”；对满足
-条件的保档候选补充“至少有2年有效历史相互参考”。原 `v0.2.3/` 与 `v0.2.3-draft/`
-保持不变。中文审阅稿见
-[`report-explain-hunan-2025-v0.2.4-draft/review-questions-zh.md`](report-explain-hunan-2025-v0.2.4-draft/review-questions-zh.md)。
+条件的保档候选补充“至少有2年有效历史相互参考”。`owner_status=SIGNED_OFF`，由
+Francis 于 2026-12-26 签核；真实模型基线状态仍为 `NOT_RUN`。原 `v0.2.3/`、
+`v0.2.3-draft/` 与 `v0.2.4-draft/` 保持不可变。中文审阅稿见
+[`report-explain-hunan-2025-v0.2.4/review-questions-zh.md`](report-explain-hunan-2025-v0.2.4/review-questions-zh.md)，
+签核范围见
+[`report-explain-hunan-2025-v0.2.4/signoff-record.md`](report-explain-hunan-2025-v0.2.4/signoff-record.md)。
 
 专用验收库的 STAGING release `rel_vp_d5061c4067507029d069c417` 另派生绑定目录
 `report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：继承已签核

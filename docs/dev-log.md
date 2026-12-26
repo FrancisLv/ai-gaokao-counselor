@@ -16934,3 +16934,35 @@ operation 3 已回滚，旧激活 bundle 按失败关闭设计不能重放；本
   prepare/activate/rollback 集成测试通过。
 - 全量 Python 测试通过（orchestrator 619 项、scripts 781 项，数据库用例按未配置
   环境跳过）。
+
+## 518. 签核报告解释评测集 v0.2.4
+
+**日期与范围**：2026-12-26。Francis 已审阅并明确同意签核
+`report-explain-hunan-2025-v0.2.4-draft`，确认系统保档历史年份条件的新表述及
+12 条预期回答通过。
+
+### 签核产物
+
+- 新增正式不可变目录 `data/golden/report-explain-hunan-2025-v0.2.4/`；
+  `manifest.json` 将版本更新为 `report-explain-hunan-2025-v0.2.4`、
+  `owner_status=SIGNED_OFF`，签核时间为
+  `2026-12-26T12:17:21+08:00`。
+- 新增 `signoff-record.md`，记录 Francis 的签核范围、审阅文件 SHA-256
+  `97f33527a38e36ba221d6552675e8e635208f34a2ec07612defa92ae5e4e01a3`、签核记录
+  SHA-256 `5029407109efb20eb68b75c47a6b4ce2a581c003bf4eebb9a9d5c6232af6b65b`
+  以及三项内容哈希。
+- `Makefile` 的 `report-explain-v3-eval` 和版本化 release 隔离测试改用正式
+  `v0.2.4`；新增正式签核目录加载与哈希校验测试。
+- 原 `v0.2.3/`、`v0.2.3-draft/` 与 `v0.2.4-draft/` 全部保留不变，未原地改写。
+- 本次不调用真实模型，不创建或激活新 release；`real-model-baseline-status.json`
+  保持 `NOT_RUN`。专用验收库当前 active release 仍为旧 v2。
+
+### 验证
+
+- `make report-explain-v3-eval`：正式 v0.2.4 契约回放 12/12、
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`、
+  `authoritative_quality=false`。
+- `make py-check py-test` 通过：orchestrator 620 项、scripts 781 项；
+  未配置数据库环境的相关用例按约定跳过。
+- 隔离测试库 release `prepare → activate → rollback` 集成测试 2/2 通过。
+- `git diff --check` 通过。

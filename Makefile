@@ -187,9 +187,9 @@ report-explain-v2-eval: api-py ## 报告解释 v0.2.3 已签核版本的契约�
 		--fixture \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-v023-contract-baseline.json)"
 
-report-explain-v3-eval: api-py ## 报告解释 v0.2.4 草稿的 v3 契约评测；不代表真实模型质量
+report-explain-v3-eval: api-py ## 报告解释 v0.2.4 已签核版本的 v3 契约评测；不代表真实模型质量
 	$(PY) scripts/run_report_explain_eval.py \
-		--dataset data/golden/report-explain-hunan-2025-v0.2.4-draft \
+		--dataset data/golden/report-explain-hunan-2025-v0.2.4 \
 		--fixture \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-v024-contract-baseline.json)"
 
