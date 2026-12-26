@@ -16861,3 +16861,22 @@ attempts 执行真实模型验收，并逐条审阅 12 条回答后确认全部�
   `rel_rule_set_752812ae5136ae9a61bc`，并在画像确认前主动取消，证明回滚只影响
   后续新 run。
 - 浏览器验收临时 `login_session` 记录及临时 token 文件已删除。
+
+## 515. 为人工验收重新激活目标 release
+
+**日期与范围**：2026-12-26。Francis 明确确认“重新激活用于人工验收”。由于
+operation 3 已回滚，旧激活 bundle 按失败关闭设计不能重放；本次保留原四项证据，
+新增签核时间 `2026-12-26T11:43:56+08:00`，形成新的
+`versioned-report-release-signoff-v1`。
+
+### 操作结果
+
+- 新 evidence bundle SHA-256：
+  `b3180a060c4294eda30291fe303903e1b1e30abcc3c2fbf873fbf3a7fcf386b2`。
+- operation 4 追加 `PUBLISH`，operation 5 追加 `ACTIVATE`；原 operation 1~3
+  保持不变，操作账本保持 append-only。
+- 当前 active release：
+  `rel_vp_d5061c4067507029d069c417`；运行时：
+  `weighted-hit-v2` / `weighted-hit-v2-defaults` / `report-explain-v2`。
+- 本次只切换 release 状态，未新增模型调用；专用验收服务继续运行在 5173 等原端口，
+  后续新 run 将使用新版本，可供 Francis 手动验收。

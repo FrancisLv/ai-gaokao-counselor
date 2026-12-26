@@ -225,7 +225,8 @@ release：
 
 当前专用验收库的 `rel_vp_d5061c4067507029d069c417` 已完成五类证据校验、真实模型
 基线、人工逐条审阅、operation 2 `ACTIVATE` 与 9 项浏览器端到端验收；验收最后通过
-operation 3 `ROLLBACK` 回到旧 release，因此当前 active 为
-`rel_rule_set_752812ae5136ae9a61bc`。回滚不修改历史 v2 报告或解释，只影响后续新
+operation 3 `ROLLBACK` 回到旧 release；Francis 确认人工验收后，使用新签核 bundle
+经 operation 4/5 重新激活，因此当前 active 为
+`rel_vp_d5061c4067507029d069c417`。回滚不修改历史 v2 报告或解释，只影响后续新
 run；同一激活证据在回滚后不能重放覆盖较新切换。原 `v0.2.3/` 状态文件保持
 `NOT_RUN`，未原地改写。

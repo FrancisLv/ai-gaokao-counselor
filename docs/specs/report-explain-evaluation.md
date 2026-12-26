@@ -229,7 +229,8 @@ make report-explain-eval-real \
 - 12/12 机械硬门禁通过，11/11 可回答样本人工通过；
 - 21 次 provider attempts，总费用 `40,271 USD_MICRO`；
 - 最终基线状态为 `COMPLETED`；专用验收库已用该证据执行激活、浏览器端到端验收和
-  回滚演练，回滚后 active release 回到旧版本。
+  回滚演练，并在 Francis 确认人工验收后用新签核 bundle 重新激活；当前 active
+  release 为 `rel_vp_d5061c4067507029d069c417`。
 
 ```bash
 make report-explain-v2-eval \
