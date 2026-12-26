@@ -1,7 +1,8 @@
 # 历史概率与报告解释 release 切换 Runbook
 
 本文说明如何在不改写历史 release、run、报告或解释的前提下，显式启用
-`weighted-hit-v2` 与 `report-explain-v2`，以及如何回退旧路径。
+`weighted-hit-v2` 与当前 `report-explain-v3`，以及如何兼容旧 `report-explain-v2`
+并回退历史路径。
 
 ## 1. 固定版本身份
 
@@ -10,7 +11,7 @@
 | `probability_algorithm_version` | `weighted-hit-v1` | `weighted-hit-v2` |
 | `probability_parameter_version` | 空字符串 | `weighted-hit-v2-defaults`（或新签核参数版本） |
 | `probability_parameters` | 不出现 | 与 golden 完全一致的实际窗口、衰减、阈值和门禁参数 |
-| `report_explain_contract_version` | `report-explain-v1` | `report-explain-v2` |
+| `report_explain_contract_version` | `report-explain-v1` | `report-explain-v3` |
 
 缺少 `runtime_config` 的历史 release 一律按旧路径解释，不补写新字段。新 release 的
 `runtime_config` 必须同时包含上述四项；任一未知或缺失都失败关闭。
@@ -23,6 +24,7 @@
 | --- | --- | --- | --- |
 | `report-explain-v1` | `m5b_report_explain_plan@v4` / `v3` | `m5b_report_explain_answer@v2` / `v1` | `report-explain-deepseek-v1` |
 | `report-explain-v2` | `m5b_report_explain_plan@v4` / `v3` | `m5b_report_explain_answer@v3` / `v1` | `report-explain-deepseek-v1` |
+| `report-explain-v3` | `m5b_report_explain_plan@v4` / `v3` | `m5b_report_explain_answer@v4` / `v1` | `report-explain-deepseek-v1` |
 
 ## 2. 启用前必须具备的五类证据
 
@@ -60,7 +62,7 @@
   "release_id": "rel_vp_...",
   "probability_algorithm_version": "weighted-hit-v2",
   "probability_parameter_version": "weighted-hit-v2-defaults",
-  "report_explain_contract_version": "report-explain-v2",
+  "report_explain_contract_version": "report-explain-v3",
   "signed_by": "Francis",
   "signed_at": "2026-12-25T18:30:00+08:00",
   "evidence_sha256": {
@@ -91,7 +93,7 @@ make versioned-release-prepare \
 - 创建 `STAGING` release，不修改基础 release；
 - 复制适用范围、组件、政策/模型配置、规则集链接、有效规则版本及当前的省级规则
   激活记录（规则版本键重映射到新 release 的新版本号）；
-- 在目标 release 注册 `report-explain-v2` 所需的 Plan/Answer Prompt 与 Schema；
+- 在目标 release 注册当前 `report-explain-v3` 所需的 Plan/Answer Prompt 与 Schema；
 - 确认基础 release 已配置 `report_explain` 模型路由。
 
 相同输入重放返回同一 release；manifest 冲突会失败，不覆盖已有内容。
@@ -106,7 +108,7 @@ EvalRun：
 ```bash
 PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3
 $PY scripts/run_report_explain_real_eval.py \
-  --dataset data/golden/report-explain-hunan-2025-v0.2.3-rel_vp_<release-suffix> \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.4-rel_vp_<release-suffix> \
   --print-binding
 ```
 
@@ -134,7 +136,7 @@ CNY` 仍低于 10 元人民币），并拒绝通过参数提高该上限或 36 �
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
-  --dataset data/golden/report-explain-hunan-2025-v0.2.3-rel_vp_<release-suffix> \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.4-rel_vp_<release-suffix> \
   --dsn 'postgresql://...' \
   --llm-gateway 127.0.0.1:19001 \
   --output /authorized/real-model-outcomes.jsonl \
@@ -149,7 +151,7 @@ run 与单一预算作用域，不让正常 worker 拾取，也不切换 active 
 
 ```bash
 make report-explain-eval-real \
-  DATASET='data/golden/report-explain-hunan-2025-v0.2.3-rel_vp_<release-suffix>' \
+  DATASET='data/golden/report-explain-hunan-2025-v0.2.4-rel_vp_<release-suffix>' \
   OUTCOMES='/authorized/real-model-outcomes.jsonl' \
   OUTPUT='/authorized/report-explain-real-baseline.json' \
   DSN='postgresql://...'

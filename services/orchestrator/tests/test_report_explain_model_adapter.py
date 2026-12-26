@@ -171,7 +171,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         )
         self.assertEqual(
             answer_request.prompt_template_version,
-            "v3",
+            "v4",
         )
         self.assertEqual(
             answer_request.response_schema_key,

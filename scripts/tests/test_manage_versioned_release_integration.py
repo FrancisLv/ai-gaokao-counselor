@@ -80,7 +80,7 @@ class VersionedReleaseOperationIntegrationTests(
                     prompt_template_version, system_template,
                     user_template, template_sha256
                 ) VALUES (
-                    %s, 'm5b_report_explain_answer', 'v3',
+                    %s, 'm5b_report_explain_answer', 'v4',
                     'legacy system', 'legacy user', %s
                 )
                 """,
@@ -142,7 +142,7 @@ class VersionedReleaseOperationIntegrationTests(
                         FROM llm_prompt_template
                         WHERE prompt_template_key =
                               'm5b_report_explain_answer'
-                          AND prompt_template_version = 'v3'
+                          AND prompt_template_version = 'v4'
                           AND release_id = ANY(%s)
                         ORDER BY release_id
                         """,

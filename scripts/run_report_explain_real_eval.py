@@ -31,7 +31,6 @@ from app.run_lifecycle.report_explain_agent import (  # noqa: E402
     ReportExplanationAgent,
 )
 from app.run_lifecycle.report_explain_contract import (  # noqa: E402
-    REPORT_EXPLAIN_CONTRACT_V2,
     report_explain_contract_identity,
 )
 from eval.report_explain_eval import (  # noqa: E402
@@ -167,7 +166,7 @@ def _insert_binding_records(
     binding: dict[str, Any],
     *,
     cost_limit_micro_usd: int,
-) -> None:
+) -> str:
     release_id = binding["release_id"]
     release = conn.execute(
         """
@@ -191,13 +190,22 @@ def _insert_binding_records(
     if (
         runtime.get("probability_algorithm_version")
         != "weighted-hit-v2"
-        or runtime.get("report_explain_contract_version")
-        != REPORT_EXPLAIN_CONTRACT_V2
+        or not str(
+            runtime.get("report_explain_contract_version") or ""
+        ).strip()
     ):
         raise ValueError("目标 STAGING release 的运行时契约不匹配")
-    contract = report_explain_contract_identity(
-        REPORT_EXPLAIN_CONTRACT_V2
-    )
+    contract_version = str(
+        runtime["report_explain_contract_version"]
+    ).strip()
+    try:
+        contract = report_explain_contract_identity(
+            contract_version
+        )
+    except ValueError as exc:
+        raise ValueError(
+            "目标 STAGING release 的报告解释契约版本不受支持"
+        ) from exc
     if dataset.manifest.get("contract_identity") != contract:
         raise ValueError("评测数据集契约与目标 release 不匹配")
     route = conn.execute(
@@ -329,6 +337,7 @@ def _insert_binding_records(
             or run["release_id"] != release_id
         ):
             raise ValueError(f"{case_id}: 评测 run 身份冲突")
+    return contract_version
 
 
 def _session_usage(
@@ -492,6 +501,7 @@ async def _execute_cases(
     llm_gateway: str,
     max_provider_attempts: int,
     cost_limit_micro_usd: int,
+    report_explain_contract_version: str,
 ) -> list[ReportExplainCaseOutcome]:
     started_attempts, started_cost = _session_usage(conn, binding)
     if started_attempts >= max_provider_attempts:
@@ -554,7 +564,7 @@ async def _execute_cases(
                     "conversation_context"
                 ),
                 report_explain_contract_version=(
-                    REPORT_EXPLAIN_CONTRACT_V2
+                    report_explain_contract_version
                 ),
             )
             latency_ms = max(
@@ -653,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
             row_factory=dict_row,
         ) as conn:
             with conn.transaction():
-                _insert_binding_records(
+                contract_version = _insert_binding_records(
                     conn,
                     dataset,
                     binding,
@@ -672,6 +682,9 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                     cost_limit_micro_usd=(
                         args.cost_limit_micro_usd
+                    ),
+                    report_explain_contract_version=(
+                        contract_version
                     ),
                 )
             )

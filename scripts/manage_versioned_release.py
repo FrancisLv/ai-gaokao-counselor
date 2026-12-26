@@ -229,7 +229,8 @@ def prepare_versioned_release(
         != CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
     ):
         raise VersionedReleaseEvidenceError(
-            "new release requires weighted-hit-v2 and report-explain-v2"
+            "new release requires weighted-hit-v2 and "
+            + CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
         )
     golden = validate_algorithm_golden(
         algorithm_golden,

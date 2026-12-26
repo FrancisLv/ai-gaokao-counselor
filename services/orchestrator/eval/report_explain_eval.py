@@ -399,10 +399,20 @@ def _build_deterministic_v2_outcomes(
     )
     from app.run_lifecycle.report_explain_contract import (
         REPORT_EXPLAIN_CONTRACT_V2,
+        REPORT_EXPLAIN_CONTRACT_V3,
     )
 
     agent = ReportExplanationAgent(None)
     contract = dataset.manifest["contract_identity"]
+    contract_version = (
+        REPORT_EXPLAIN_CONTRACT_V3
+        if contract.get("answer_prompt_version") == "v4"
+        else (
+            REPORT_EXPLAIN_CONTRACT_V2
+            if contract.get("answer_prompt_version") == "v3"
+            else "report-explain-v1"
+        )
+    )
 
     async def build() -> dict[str, ReportExplainCaseOutcome]:
         outcomes: dict[str, ReportExplainCaseOutcome] = {}
@@ -423,10 +433,7 @@ def _build_deterministic_v2_outcomes(
                         "conversation_context"
                     ),
                     report_explain_contract_version=(
-                        REPORT_EXPLAIN_CONTRACT_V2
-                        if contract.get("answer_prompt_version")
-                        == "v3"
-                        else "report-explain-v1"
+                        contract_version
                     ),
                 )
             ).payload

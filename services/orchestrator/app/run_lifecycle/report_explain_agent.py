@@ -549,12 +549,16 @@ class ReportCandidateTool:
         *,
         payload: Mapping[str, Any],
         eligibility_artifact: Mapping[str, Any] | None,
+        explains_safe_guard_basis: bool = False,
     ) -> None:
         self._payload = payload
         self._eligibility_artifact = (
             dict(eligibility_artifact)
             if eligibility_artifact is not None
             else None
+        )
+        self._explains_safe_guard_basis = (
+            explains_safe_guard_basis
         )
 
     def execute(self, call: ReportToolCall) -> ReportFactBundle:
@@ -571,6 +575,9 @@ class ReportCandidateTool:
             payload=self._payload,
             eligibility_artifact=self._eligibility_artifact,
             candidate_ref=candidate_ref.strip(),
+            explains_safe_guard_basis=(
+                self._explains_safe_guard_basis
+            ),
         )
         if bundle is None:
             raise ReportExplainRejected("CANDIDATE_REF_MISMATCH")
@@ -1193,6 +1200,9 @@ class ReportExplanationAgent:
                 candidate_ref=candidate_resolution.candidate_ref,
                 eligibility_artifact=eligibility_artifact,
                 question=question,
+                explains_safe_guard_basis=(
+                    contract.explains_safe_guard_basis
+                ),
             )
             if (
                 not policy_question_required
@@ -1256,6 +1266,9 @@ class ReportExplanationAgent:
         candidate_tool = ReportCandidateTool(
             payload=parent_payload,
             eligibility_artifact=eligibility_artifact,
+            explains_safe_guard_basis=(
+                contract.explains_safe_guard_basis
+            ),
         )
         policy_tool = ReportPolicyTool(
             retriever=self._policy_retriever,
@@ -2202,6 +2215,7 @@ def _build_candidate_bundle(
     payload: Mapping[str, Any],
     eligibility_artifact: Mapping[str, Any] | None,
     candidate_ref: str,
+    explains_safe_guard_basis: bool = False,
 ) -> ReportFactBundle | None:
     report = _mapping(payload.get("report"))
     sections = _mapping_sequence(report.get("sections"))
@@ -2320,6 +2334,9 @@ def _build_candidate_bundle(
                 probability=probability_value,
                 basis=probability_basis,
                 gate=strategy_tier_gate,
+                explains_safe_guard_basis=(
+                    explains_safe_guard_basis
+                ),
             ),
             evidence_ids=candidate_evidence,
             refs=candidate_refs,
@@ -2546,6 +2563,8 @@ def _tier_data_quality_detail_text(
 def _tier_blocking_causes(
     basis: Mapping[str, Any],
     gate: Mapping[str, Any],
+    *,
+    explains_safe_guard_basis: bool = False,
 ) -> tuple[str, ...]:
     causes: list[str] = []
     for reason in _string_tuple(gate.get("blocking_reasons")):
@@ -2553,11 +2572,25 @@ def _tier_blocking_causes(
             min_years = _positive_int_or_none(
                 basis.get("min_safe_guard_years")
             )
-            causes.append(
-                f"未达到保档最低{min_years}年要求"
-                if min_years is not None
-                else "可用历史年份不足"
-            )
+            if explains_safe_guard_basis:
+                causes.append(
+                    (
+                        f"系统要求至少有{min_years}年有效历史"
+                        "相互参考，以降低单一年份波动，"
+                        "目前不满足该条件"
+                    )
+                    if min_years is not None
+                    else (
+                        "系统要求更多有效历史相互参考，"
+                        "以降低单一年份波动，目前不满足该条件"
+                    )
+                )
+            else:
+                causes.append(
+                    f"未达到保档最低{min_years}年要求"
+                    if min_years is not None
+                    else "可用历史年份不足"
+                )
         elif reason == "LOW_MAPPING_CONFIDENCE":
             causes.append("跨年对应关系不够稳定")
         else:
@@ -2573,6 +2606,7 @@ def _tier_boundary_focus_text(
     gate: Mapping[str, Any],
     include_probability: bool = True,
     full_rules: bool = False,
+    explains_safe_guard_basis: bool = False,
 ) -> str:
     rush = _number_or_none(basis.get("rush_threshold"))
     stable = _number_or_none(basis.get("stable_threshold"))
@@ -2590,7 +2624,13 @@ def _tier_boundary_focus_text(
     safe_eligible = gate.get("safe_tier_eligible") is True
     if tier == "稳" and probability >= safe and not safe_eligible:
         causes = "，且".join(
-            _tier_blocking_causes(basis, gate)
+            _tier_blocking_causes(
+                basis,
+                gate,
+                explains_safe_guard_basis=(
+                    explains_safe_guard_basis
+                ),
+            )
         )
         reason = (
             f"{probability_prefix}虽然已达到{_percent_text(safe)}保档门槛，"
@@ -2611,10 +2651,17 @@ def _tier_boundary_focus_text(
             f"未达到{_percent_text(stable)}稳档门槛，所以不是稳档。"
         )
     elif tier == "保":
-        reason = (
-            f"{probability_prefix}达到{_percent_text(safe)}保档门槛"
-            "并通过保档条件，所以属于保档，而不是稳档或冲档。"
-        )
+        if explains_safe_guard_basis:
+            reason = (
+                f"{probability_prefix}达到{_percent_text(safe)}保档门槛，"
+                f"且{_tier_safe_guard_satisfied_text(basis)}，"
+                "因此属于保档，而不是稳档或冲档。"
+            )
+        else:
+            reason = (
+                f"{probability_prefix}达到{_percent_text(safe)}保档门槛"
+                "并通过保档条件，所以属于保档，而不是稳档或冲档。"
+            )
     else:
         reason = "当前报告未记录可确认的相邻档边界。"
     if not full_rules:
@@ -2752,13 +2799,20 @@ def _tier_confidence_focus_support_text(
     basis: Mapping[str, Any],
     gate: Mapping[str, Any],
     eligibility: str,
+    explains_safe_guard_basis: bool = False,
 ) -> str:
     stable = _number_or_none(basis.get("stable_threshold"))
     safe = _number_or_none(basis.get("safe_threshold"))
     safe_eligible = gate.get("safe_tier_eligible") is True
     if tier == "稳" and probability >= (safe or 0) and not safe_eligible:
         causes = "，且".join(
-            _tier_blocking_causes(basis, gate)
+            _tier_blocking_causes(
+                basis,
+                gate,
+                explains_safe_guard_basis=(
+                    explains_safe_guard_basis
+                ),
+            )
         )
         core = (
             f"虽然历史估计概率{_whole_percent_text(probability)}，"
@@ -2776,11 +2830,19 @@ def _tier_confidence_focus_support_text(
             f"未达到{_percent_text(stable or 0.5)}稳档门槛"
         )
     elif tier == "保":
-        core = (
-            f"历史估计概率{_whole_percent_text(probability)}"
-            f"达到{_percent_text(safe or 0.8)}保档门槛"
-            "并满足保档要求，因此属于保档"
-        )
+        if explains_safe_guard_basis:
+            core = (
+                f"历史估计概率{_whole_percent_text(probability)}"
+                f"达到{_percent_text(safe or 0.8)}保档门槛，"
+                f"且{_tier_safe_guard_satisfied_text(basis)}，"
+                "因此属于保档"
+            )
+        else:
+            core = (
+                f"历史估计概率{_whole_percent_text(probability)}"
+                f"达到{_percent_text(safe or 0.8)}保档门槛"
+                "并满足保档要求，因此属于保档"
+            )
     else:
         core = (
             f"历史估计概率{_whole_percent_text(probability)}"
@@ -2800,6 +2862,7 @@ def _build_tier_explanation_skeleton(
     candidate_ref: str,
     eligibility_artifact: Mapping[str, Any] | None,
     question: str,
+    explains_safe_guard_basis: bool = False,
 ) -> TierExplanationSkeleton | None:
     report = _mapping(payload.get("report"))
     sections = _mapping_sequence(report.get("sections"))
@@ -2926,6 +2989,9 @@ def _build_tier_explanation_skeleton(
                     basis=basis,
                     gate=gate,
                     eligibility=eligibility,
+                    explains_safe_guard_basis=(
+                        explains_safe_guard_basis
+                    ),
                 ),
                 evidence_ids=combined_evidence,
             )
@@ -2944,6 +3010,9 @@ def _build_tier_explanation_skeleton(
                     basis=basis,
                     gate=gate,
                     include_probability=True,
+                    explains_safe_guard_basis=(
+                        explains_safe_guard_basis
+                    ),
                 ),
                 evidence_ids=candidate_evidence,
             )
@@ -3012,6 +3081,9 @@ def _build_tier_explanation_skeleton(
                     basis=basis,
                     gate=gate,
                     include_probability=False,
+                    explains_safe_guard_basis=(
+                        explains_safe_guard_basis
+                    ),
                 ),
                 evidence_ids=candidate_evidence,
             )
@@ -3045,6 +3117,9 @@ def _build_tier_explanation_skeleton(
                     gate=gate,
                     include_probability=True,
                     full_rules=focus == _TIER_FOCUS_RULES,
+                    explains_safe_guard_basis=(
+                        explains_safe_guard_basis
+                    ),
                 ),
                 evidence_ids=candidate_evidence,
             )
@@ -3199,6 +3274,7 @@ def _tier_rule_and_boundary_text(
     probability: float,
     basis: Mapping[str, Any],
     gate: Mapping[str, Any],
+    explains_safe_guard_basis: bool = False,
 ) -> str:
     rush = _number_or_none(basis.get("rush_threshold"))
     stable = _number_or_none(basis.get("stable_threshold"))
@@ -3218,9 +3294,16 @@ def _tier_rule_and_boundary_text(
         gate.get("blocking_reasons")
     )
     if tier == "稳" and probability >= safe and not safe_eligible:
+        blocking = _tier_gate_blocking_text(
+            basis,
+            blocking_reasons,
+            explains_safe_guard_basis=(
+                explains_safe_guard_basis
+            ),
+        )
         return (
             f"{rule}；"
-            f"{_tier_gate_blocking_text(basis, blocking_reasons)}，"
+            f"{blocking}，"
             "不能进入保档或计入稳拿保底，也不属于冲档。"
         )
     if tier == "稳":
@@ -3237,6 +3320,12 @@ def _tier_rule_and_boundary_text(
             "因此不属于稳档。"
         )
     if tier == "保":
+        if explains_safe_guard_basis:
+            return (
+                f"{rule}；该候选达到{_percent_text(safe)}保档门槛，"
+                f"且{_tier_safe_guard_satisfied_text(basis)}，"
+                "因此属于保档，而不是稳档或冲档。"
+            )
         return (
             f"{rule}；该候选达到{_percent_text(safe)}保档门槛"
             "并通过保档条件，因此属于保档，而不是稳档或冲档。"
@@ -3247,6 +3336,8 @@ def _tier_rule_and_boundary_text(
 def _tier_gate_blocking_text(
     basis: Mapping[str, Any],
     blocking_reasons: Sequence[str],
+    *,
+    explains_safe_guard_basis: bool = False,
 ) -> str:
     labels = {
         "INSUFFICIENT_HISTORY_YEARS": "可用历史不足",
@@ -3259,6 +3350,25 @@ def _tier_gate_blocking_text(
             min_years = _positive_int_or_none(
                 basis.get("min_safe_guard_years")
             )
+            if explains_safe_guard_basis:
+                requirement = (
+                    f"系统要求至少有{min_years}年有效历史"
+                    "相互参考，以降低单一年份波动"
+                    if min_years is not None
+                    else (
+                        "系统要求更多有效历史相互参考，"
+                        "以降低单一年份波动"
+                    )
+                )
+                parts.append(
+                    (
+                        f"目前只有{len(valid_years)}年可用历史，"
+                        if valid_years
+                        else "目前没有可用历史，"
+                    )
+                    + requirement
+                )
+                continue
             if not valid_years and min_years is None:
                 parts.append(labels[reason])
             else:
@@ -3275,6 +3385,17 @@ def _tier_gate_blocking_text(
     return "、".join(_unique(part for part in parts if part)) or (
         "当前保档条件不足"
     )
+
+
+def _tier_safe_guard_satisfied_text(
+    basis: Mapping[str, Any],
+) -> str:
+    min_years = _positive_int_or_none(
+        basis.get("min_safe_guard_years")
+    )
+    if min_years is None:
+        return "已有足够的有效历史相互参考"
+    return f"至少有{min_years}年有效历史相互参考"
 
 
 def _tier_probability_basis_text(

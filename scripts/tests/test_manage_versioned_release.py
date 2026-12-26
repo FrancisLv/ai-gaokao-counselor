@@ -51,7 +51,7 @@ class ManageVersionedReleaseTests(unittest.TestCase):
                     "/tmp/golden",
                 ])
 
-    def test_prepare_uses_explicit_v2_runtime_defaults(self):
+    def test_prepare_uses_current_v3_runtime_defaults(self):
         args = RELEASE.parse_args([
             "prepare",
             "--dsn",
@@ -70,7 +70,7 @@ class ManageVersionedReleaseTests(unittest.TestCase):
         )
         self.assertEqual(
             args.report_explain_contract,
-            "report-explain-v2",
+            "report-explain-v3",
         )
 
 

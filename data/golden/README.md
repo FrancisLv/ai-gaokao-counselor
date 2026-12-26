@@ -69,6 +69,23 @@ report-explain-hunan-2025-v0.2.3/
 面向人工签核的中文逐条说明见
 [`report-explain-hunan-2025-v0.2.3/review-questions-zh.md`](report-explain-hunan-2025-v0.2.3/review-questions-zh.md)。
 
+待人工签核的系统保档条件表述优化版：
+
+```text
+report-explain-hunan-2025-v0.2.4-draft/
+  cases.jsonl
+  fixtures/
+  manifest.json
+  review-questions-zh.md
+  real-model-baseline-status.json
+```
+
+该草稿绑定 `report-explain-v3` / answer Prompt v4，将“未达到保档最低2年要求”改为
+“系统要求至少有2年有效历史相互参考，以降低单一年份波动，目前不满足该条件”；对满足
+条件的保档候选补充“至少有2年有效历史相互参考”。原 `v0.2.3/` 与 `v0.2.3-draft/`
+保持不变。中文审阅稿见
+[`report-explain-hunan-2025-v0.2.4-draft/review-questions-zh.md`](report-explain-hunan-2025-v0.2.4-draft/review-questions-zh.md)。
+
 专用验收库的 STAGING release `rel_vp_d5061c4067507029d069c417` 另派生绑定目录
 `report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：继承已签核
 `v0.2.3` 的用例与审阅稿，只把 manifest 和两个 fixture 的 `release_id` 改为目标

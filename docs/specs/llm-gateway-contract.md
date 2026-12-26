@@ -605,9 +605,9 @@ message 不得拼接供应商原始正文。
 | 项 | 值／行为 |
 | --- | --- |
 | 角色 | `report_explain` |
-| 契约版本 | 由父报告绑定 release 的 `runtime_config.report_explain_contract_version` 决定；旧 release 无配置时为 `report-explain-v1`，新 release 显式为 `report-explain-v2` |
+| 契约版本 | 由父报告绑定 release 的 `runtime_config.report_explain_contract_version` 决定；旧 release 无配置时为 `report-explain-v1`，历史目标 release 可为 `report-explain-v2`，新 release 显式为 `report-explain-v3` |
 | 规划 Prompt/Schema | `m5b_report_explain_plan@v4` / `m5b_report_explain_plan_v1@v3`；提供四个白名单只读工具、候选解析结果、有限对话上下文和当前轮次 |
-| 回答 Prompt/Schema | `report-explain-v1`：`m5b_report_explain_answer@v2` / `m5b_report_explain_answer_v1@v1`；`report-explain-v2`：`m5b_report_explain_answer@v3` / `m5b_report_explain_answer_v1@v1`。新契约的分档问题须按确定性答案骨架逐项引用事实，模型只能做有限中文组织 |
+| 回答 Prompt/Schema | `report-explain-v1`：`m5b_report_explain_answer@v2` / `m5b_report_explain_answer_v1@v1`；`report-explain-v2`：`m5b_report_explain_answer@v3` / `m5b_report_explain_answer_v1@v1`；`report-explain-v3`：`m5b_report_explain_answer@v4` / `m5b_report_explain_answer_v1@v1`。新契约的分档问题须按确定性答案骨架逐项引用事实，模型只能做有限中文组织；v3 额外要求明确解释保档所需有效历史年份是系统稳定性要求，而非外部录取政策 |
 | 数据分类 | `PRINCIPAL_DATA`；只发送用户问题、有限近期消息、必要引用标识、最小报告事实与工具结果，不发送敏感资格或健康信息 |
 | logical call ID | 规划：`report-explain:{run_id}:plan:{round_no}`；回答：`report-explain:{run_id}:answer` |
 | 工具边界 | 仅允许 `get_report_overview`、`get_candidate_explanation_bundle`、`search_bound_policy` 与 `get_evidence_detail`；最多两轮工具决策、六次不重复调用 |

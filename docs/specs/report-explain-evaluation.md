@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0 与 v0.2.3 已签核 |
+| 状态 | 已实现；v0.1.0 与 v0.2.3 已签核，v0.2.4-draft 待签核 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -36,6 +36,16 @@ data/golden/report-explain-hunan-2025-v0.2.3/
 由 Francis 于 2026-12-25 审阅签核；原 `report-explain-hunan-2025-v0.2.3-draft/`
 以及 `v0.2.0-draft`、`v0.2.1-draft`、`v0.2.2-draft` 保持不可变。
 
+新的表述优化草稿：
+
+```text
+data/golden/report-explain-hunan-2025-v0.2.4-draft/
+```
+
+该草稿将“保档最低2年要求”改为用户能理解的系统稳定性说明：“系统要求至少有2年有效
+历史相互参考，以降低单一年份波动，目前不满足该条件”；对已满足条件的保档候选，也
+明确说明“至少有2年有效历史相互参考”。原 `v0.2.3/` 与 `v0.2.3-draft/` 保持不变。
+
 `CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
 `reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺历史估计
 概率、缺相邻档原因、重复前缀、长度越界和旧报告提示缺失，也能拦住面向用户回答中
@@ -48,10 +58,10 @@ data/golden/report-explain-hunan-2025-v0.2.3/
 契约回放仍只输出 `BLOCKED_CONTRACT_ONLY`，不证明真实模型质量。
 
 Prompt/Schema 通过 release manifest 的 `report_explain_contract_version` 显式绑定：
-旧路径 `report-explain-v1` 使用 answer Prompt `v2`，新路径
-`report-explain-v2` 使用 answer Prompt `v3`；Plan Prompt `v4` / Schema `v3` 与
-Answer Schema `v1` 保持各自已发布身份。运行时只按父报告绑定 release 解析版本，
-不会把旧 release 原地升级到新 Prompt。真实模型基线只有在签核数据集、
+旧路径 `report-explain-v1` 使用 answer Prompt `v2`，`report-explain-v2` 使用
+answer Prompt `v3`，当前 `report-explain-v3` 使用 answer Prompt `v4`；Plan Prompt
+`v4` / Schema `v3` 与 Answer Schema `v1` 保持各自已发布身份。运行时只按父报告绑定
+release 解析版本，不会把旧 release 原地升级到新 Prompt。真实模型基线只有在签核数据集、
 `REAL_MODEL` EvalRun 持久化、人工逐条审阅、基线状态 `COMPLETED` 和人工发布签核
 身份全部匹配时才可用于显式切换；详见
 [release 切换 runbook](../versioned-probability-report-release-runbook.md)。

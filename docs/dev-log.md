@@ -16905,3 +16905,32 @@ operation 3 已回滚，旧激活 bundle 按失败关闭设计不能重放；本
 - `App` 会话恢复回归覆盖：历史解释卡只恢复正文和限制，不重新渲染证据清单。
 - `test_server_resume` 覆盖传输投影：用户响应只保留答案、候选与后续操作，
   citations 和内部事实/证据引用为空；内部 `RunView` 的回归继续验证完整引用。
+
+## 517. 增加系统保档历史年份条件的用户化表述
+
+**日期与范围**：2026-12-26。用户反馈“未达到保档最低2年要求”难以理解，且容易被
+误认为学校或考试院的录取政策。Francis 同意新建下一版评测集并保留原版本证据。
+
+### 实现
+
+- 保留 `report-explain-v2` / Answer Prompt `v3` 的旧行为与旧证据不变，新增
+  `report-explain-v3` / Answer Prompt `v4`。
+- 新契约在历史年份阻断保档时改为：
+  “系统要求至少有2年有效历史相互参考，以降低单一年份波动，目前不满足该条件”。
+- 满足保档历史条件时也明确说明“至少有2年有效历史相互参考”，不再只说
+  “通过保档条件”或“满足保档要求”。
+- 新增 `data/golden/report-explain-hunan-2025-v0.2.4-draft/`：更新 5 条涉及的
+  reference answer / quality patterns，绑定 `report-explain-v3` 与 Answer Prompt
+  v4；原 `v0.2.3/` 与 `v0.2.3-draft/` 保持不变。
+- 版本化评测与 release 准备默认使用当前契约 v3；真实模型评测脚本按目标 release
+  的 runtime contract 动态执行，不再写死 v2。
+
+### 验证
+
+- `v0.2.4-draft` 契约 fixture：12/12、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`、`authoritative_quality=false`。
+- `report-explain-v2` 旧文案仍保持原样，旧 v0.2.3 与目标绑定 v0.2.3 回归通过。
+- 针对性契约、评测、运行时和版本测试 35 项通过；隔离测试库 release
+  prepare/activate/rollback 集成测试通过。
+- 全量 Python 测试通过（orchestrator 619 项、scripts 781 项，数据库用例按未配置
+  环境跳过）。

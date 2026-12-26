@@ -20,12 +20,20 @@ class ReportExplanationContractTests(unittest.TestCase):
         current = report_explain_contract_identity(
             "report-explain-v2"
         )
+        clarified = report_explain_contract_identity(
+            "report-explain-v3"
+        )
 
         self.assertEqual(legacy["answer_prompt_version"], "v2")
         self.assertEqual(current["answer_prompt_version"], "v3")
+        self.assertEqual(clarified["answer_prompt_version"], "v4")
         self.assertEqual(
             legacy["plan_prompt_version"],
             current["plan_prompt_version"],
+        )
+        self.assertEqual(
+            current["plan_prompt_version"],
+            clarified["plan_prompt_version"],
         )
 
     def test_legacy_contract_does_not_enable_new_tier_skeleton(self):
@@ -275,6 +283,66 @@ class ReportExplanationContractTests(unittest.TestCase):
                 "保档门禁",
             ):
                 self.assertNotIn(forbidden, answer)
+
+    def test_v3_explains_system_safe_guard_years_clearly(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+
+        root = Path(__file__).resolve().parents[3]
+        payload = json.loads(
+            (
+                root
+                / "data"
+                / "golden"
+                / "report-explain-hunan-2025-v0.2.4-draft"
+                / "fixtures"
+                / "parent-report.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        def answer_for(question: str, contract: str) -> str:
+            result = asyncio.run(
+                ReportExplanationAgent(None).explain(
+                    result_version=uuid4(),
+                    parent_result_version=uuid4(),
+                    principal_id="principal",
+                    session_id=uuid4(),
+                    run_id=uuid4(),
+                    release_id=payload["release_id"],
+                    question=question,
+                    parent_payload=payload,
+                    scope={
+                        "province": "湖南",
+                        "application_year": "2025",
+                        "category": "物理类",
+                        "batch": "本科批",
+                    },
+                    report_explain_contract_version=contract,
+                )
+            )
+            return result.payload["answer"]
+
+        question = "为什么北京工业大学 （203）专业组属于稳档？"
+        v2_answer = answer_for(question, "report-explain-v2")
+        v3_answer = answer_for(question, "report-explain-v3")
+
+        self.assertIn("未达到保档最低2年要求", v2_answer)
+        self.assertIn(
+            "系统要求至少有2年有效历史相互参考",
+            v3_answer,
+        )
+        self.assertIn("以降低单一年份波动", v3_answer)
+        self.assertIn("目前不满足该条件", v3_answer)
+        self.assertNotIn("未达到保档最低2年要求", v3_answer)
+        self.assertLessEqual(len(v3_answer), 250)
+
+        safe_answer = answer_for(
+            "湖南大学01专业组为什么属于保档，而不是稳档？",
+            "report-explain-v3",
+        )
+        self.assertIn("至少有2年有效历史相互参考", safe_answer)
+        self.assertNotIn("通过保档条件", safe_answer)
 
     def test_whole_percent_rounding_matches_frontend_math_round(self):
         import copy

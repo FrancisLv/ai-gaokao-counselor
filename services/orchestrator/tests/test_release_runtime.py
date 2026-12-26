@@ -71,6 +71,26 @@ class ReleaseRuntimeConfigTests(unittest.TestCase):
             },
         )
 
+    def test_explicit_v3_release_runtime_config_is_resolved(self):
+        from app.run_lifecycle.release_runtime import (
+            CURRENT_RELEASE_RUNTIME_CONFIG,
+            resolve_release_runtime_config,
+        )
+
+        payload = CURRENT_RELEASE_RUNTIME_CONFIG.manifest_payload()
+        config = resolve_release_runtime_config({
+            "runtime_config": payload
+        })
+
+        self.assertEqual(
+            config.report_explain_contract_version,
+            "report-explain-v3",
+        )
+        self.assertEqual(
+            config.probability_algorithm_version,
+            "weighted-hit-v2",
+        )
+
     def test_incomplete_or_unknown_runtime_config_fails_closed(self):
         from app.run_lifecycle.release_runtime import (
             ReleaseRuntimeConfigError,

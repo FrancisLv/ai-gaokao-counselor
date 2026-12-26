@@ -29,6 +29,10 @@ V2_SIGNED_DATASET_DIR = (
     REPO_DATASET_ROOT
     / "report-explain-hunan-2025-v0.2.3"
 )
+V3_DRAFT_DATASET_DIR = (
+    REPO_DATASET_ROOT
+    / "report-explain-hunan-2025-v0.2.4-draft"
+)
 
 
 class ReportExplainEvalDatasetTests(unittest.TestCase):
@@ -109,6 +113,45 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
         self.assertEqual(
             status["contract"]["answer_prompt_version"],
             "v3",
+        )
+
+    def test_loads_v024_draft_with_clear_safe_guard_contract(self):
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V3_DRAFT_DATASET_DIR
+        )
+
+        self.assertEqual(
+            dataset.manifest["dataset_version"],
+            "report-explain-hunan-2025-v0.2.4-draft",
+        )
+        self.assertEqual(
+            dataset.manifest["owner_status"],
+            "PENDING_SIGNOFF",
+        )
+        self.assertEqual(
+            dataset.manifest["contract_identity"][
+                "answer_prompt_version"
+            ],
+            "v4",
+        )
+        self.assertEqual(dataset.manifest["case_count"], 12)
+        case = next(
+            item
+            for item in dataset.cases
+            if item["case_id"] == "rex-201"
+        )
+        quality = case["expected"]["answer_quality"]
+        self.assertIn(
+            "系统要求至少有2年有效历史相互参考",
+            quality["required_patterns"],
+        )
+        self.assertIn(
+            "未达到保档最低2年要求",
+            quality["forbidden_patterns"],
         )
 
     def test_loads_signed_versioned_fifty_case_dataset(self):

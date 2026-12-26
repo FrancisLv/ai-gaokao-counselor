@@ -121,12 +121,12 @@ def build_isolated_release_evidence(
         },
     )
 
-    explain_dir = root / "report-explain-hunan-2025-v0.2.3"
+    explain_dir = root / "report-explain-hunan-2025-v0.2.4"
     shutil.copytree(
         ROOT
         / "data"
         / "golden"
-        / "report-explain-hunan-2025-v0.2.3-draft",
+        / "report-explain-hunan-2025-v0.2.4-draft",
         explain_dir,
     )
     explain_manifest_path = explain_dir / "manifest.json"
@@ -152,6 +152,18 @@ def build_isolated_release_evidence(
     explain_manifest["fixtures"]["parent_report_sha256"] = _sha256(
         parent_report_path
     )
+    eligibility_path = (
+        explain_dir
+        / explain_manifest["fixtures"]["eligibility_artifact_file"]
+    )
+    eligibility = json.loads(
+        eligibility_path.read_text(encoding="utf-8")
+    )
+    eligibility["release_id"] = release_id
+    _write_json(eligibility_path, eligibility)
+    explain_manifest["fixtures"][
+        "eligibility_artifact_sha256"
+    ] = _sha256(eligibility_path)
     _write_json(explain_manifest_path, explain_manifest)
     dataset = load_report_explain_eval_dataset(explain_dir)
     outcomes = build_contract_stub_outcomes(dataset)
