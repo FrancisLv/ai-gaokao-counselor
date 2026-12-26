@@ -241,12 +241,10 @@ make report-explain-eval-real \
 - 12/12 机械硬门禁通过，11/11 可回答样本人工通过；
 - 21 次 provider attempts，总费用 `40,271 USD_MICRO`；
 - 最终基线状态为 `COMPLETED`；专用验收库已用该证据执行激活、浏览器端到端验收和
-  回滚演练，并在 Francis 确认人工验收后用新签核 bundle 重新激活；当前 active
-  release 为 `rel_vp_d5061c4067507029d069c417`。
+  回滚演练，并在 Francis 确认人工验收后用新签核 bundle 重新激活。
 
 原 `report-explain-hunan-2025-v0.2.4/` 已由 Francis 签字并保持不可变，其
-`real-model-baseline-status.json` 仍为 `NOT_RUN`。专用验收库的目标 STAGING
-绑定副本
+`real-model-baseline-status.json` 仍为 `NOT_RUN`。专用验收库的目标 release 绑定副本
 `report-explain-hunan-2025-v0.2.4-rel_vp_0d2ccb26cfae2855e1c22628/` 已完成真实
 供应商执行和人工逐条审阅：
 
@@ -254,7 +252,9 @@ make report-explain-eval-real \
   `eval_aa332a78156769a91088e8ac37a1691afa4d7ba8815659c99f46b80003e9591f`；
 - 12/12 机械硬门禁通过，11/11 可回答样本人工通过；
 - 21 次 provider attempts，总费用 `41,558 USD_MICRO`；
-- 最终基线状态为 `COMPLETED`，发布签核与激活尚未完成。
+- 最终基线状态为 `COMPLETED`；专用验收库已用该证据完成五类证据发布签核，并经
+  operation 7 激活，当前 active release 为
+  `rel_vp_0d2ccb26cfae2855e1c22628`。
 
 ```bash
 make report-explain-v2-eval \

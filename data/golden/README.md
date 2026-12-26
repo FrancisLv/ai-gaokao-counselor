@@ -90,7 +90,7 @@ Francis 于 2026-12-26 签核；真实模型基线状态仍为 `NOT_RUN`。原 `
 签核范围见
 [`report-explain-hunan-2025-v0.2.4/signoff-record.md`](report-explain-hunan-2025-v0.2.4/signoff-record.md)。
 
-专用验收库为启用 `report-explain-v3` 新建的 STAGING release
+专用验收库为启用 `report-explain-v3` 创建并激活的 release
 `rel_vp_0d2ccb26cfae2855e1c22628` 另派生绑定目录
 `report-explain-hunan-2025-v0.2.4-rel_vp_0d2ccb26cfae2855e1c22628/`：继承已签核
 `v0.2.4` 的用例与审阅稿，只把 manifest 和两个 fixture 的 `release_id` 改为目标
@@ -98,7 +98,9 @@ release，并重算 fixture 与绑定签核记录哈希。该目录已完成真�
 `eval_aa332a78156769a91088e8ac37a1691afa4d7ba8815659c99f46b80003e9591f`
 12/12 机械硬门禁通过、11/11 可回答样本由 Francis 逐条审阅通过，真实执行 21 次
 provider attempts、费用 `41,558 USD_MICRO`；原 `v0.2.4/` 状态文件继续保持
-`NOT_RUN`，未原地修改。发布签核与激活尚未完成。
+`NOT_RUN`，未原地修改。该 release 已通过五类证据发布签核并经 operation 7
+激活，当前 active release 为 `rel_vp_0d2ccb26cfae2855e1c22628`；历史 v2 报告及
+其解释保持不变。
 
 专用验收库的 STAGING release `rel_vp_d5061c4067507029d069c417` 另派生绑定目录
 `report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：继承已签核

@@ -17023,3 +17023,34 @@ attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后
   `1bf8f5d8def4bdb9c8dc85777acc4805cb3d5e65`，且 `worktree_dirty=false`。
 - 当前 active release 仍为 `rel_vp_d5061c4067507029d069c417`；下一步生成发布
   签核并执行 `versioned-release-activate`。
+
+## 521. 发布并激活 report-explain-v3 release
+
+**日期与范围**：2026-12-26。Francis 确认 12 条真实模型回答全部通过后，生成发布
+签核并完成目标 release 的发布与切换。
+
+### 发布结果
+
+- 五类证据校验全部通过：
+  - 算法 golden：`history-probability-hunan-2025-v0.1.1`；
+  - 分布门禁：`hard_gate=PASS`、`release_gate=PASS`、`worktree_dirty=false`；
+  - 真实模型解释评测：
+    `eval_aa332a78156769a91088e8ac37a1691afa4d7ba8815659c99f46b80003e9591f`，
+    12/12 机械硬门禁通过、11/11 可回答样本人工通过；
+  - 真实模型基线：`COMPLETED`，21 次 provider attempts，费用
+    `41,558 USD_MICRO`；
+  - 人工发布签核：`APPROVED`，签核人 Francis。
+- operation 7 追加 `ACTIVATE`；evidence bundle SHA-256 为
+  `b63e57e464bdb482318561440804b24149d4d4681bee6c70dff3edc72aede92b`。
+- active release 从 `rel_vp_d5061c4067507029d069c417`（`report-explain-v2`）
+  切换为 `rel_vp_0d2ccb26cfae2855e1c22628`（`report-explain-v3`）。
+- 运行时保持 `weighted-hit-v2` / `weighted-hit-v2-defaults`，只升级报告解释契约；
+  未新增模型调用，未修改历史 v2 报告、解释或 run。
+
+### 服务确认
+
+- 为加载新契约代码，优雅停止旧验收 orchestrator 并以同一专用验收库配置重启；
+  新进程监听 `9100`，父进程为 launchd PID 1。
+- `algo:9002`、`llm-gateway:9001`、新版 orchestrator `9100` 与前端 `5173`
+  均在监听；`http://localhost:5173/` 返回 HTTP 200。
+- 原 `v0.2.3/` 与正式 `v0.2.4/` 保持不可变，其真实模型基线仍为 `NOT_RUN`。

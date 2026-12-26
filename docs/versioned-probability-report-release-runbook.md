@@ -228,15 +228,15 @@ release：
 当前专用验收库的 `rel_vp_d5061c4067507029d069c417` 已完成五类证据校验、真实模型
 基线、人工逐条审阅、operation 2 `ACTIVATE` 与 9 项浏览器端到端验收；验收最后通过
 operation 3 `ROLLBACK` 回到旧 release；Francis 确认人工验收后，使用新签核 bundle
-经 operation 4/5 重新激活，因此当前 active 为
-`rel_vp_d5061c4067507029d069c417`。回滚不修改历史 v2 报告或解释，只影响后续新
+经 operation 4/5 重新激活。回滚不修改历史 v2 报告或解释，只影响后续新
 run；同一激活证据在回滚后不能重放覆盖较新切换。原 `v0.2.3/` 状态文件保持
 `NOT_RUN`，未原地改写。
 
-专用验收库另已准备绑定 `report-explain-v3` 的 STAGING release
+专用验收库已发布并激活绑定 `report-explain-v3` 的 release
 `rel_vp_0d2ccb26cfae2855e1c22628`。其真实模型基线已完成：12/12 机械硬门禁通过、
 11/11 可回答样本由 Francis 人工通过、21 次 provider attempts、费用
 `41,558 USD_MICRO`；最终 EvalRun 为
 `eval_aa332a78156769a91088e8ac37a1691afa4d7ba8815659c99f46b80003e9591f`。
-该 release 尚未执行 `versioned-release-activate`，当前 active 仍为
-`rel_vp_d5061c4067507029d069c417`。
+经五类证据与人工发布签核校验后，operation 7 `ACTIVATE` 将 active 从
+`rel_vp_d5061c4067507029d069c417` 切换为该 release；原 `v0.2.4/` 状态文件保持
+`NOT_RUN`，历史 v2 报告及其解释保持不变。
