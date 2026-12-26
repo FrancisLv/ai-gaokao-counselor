@@ -1412,7 +1412,7 @@ describe("全局健康前置确认", () => {
 });
 
 describe("报告解释结构化结果", () => {
-  it("从会话历史恢复结构化回答卡和证据限制", async () => {
+  it("从会话历史恢复结构化回答卡和限制，不展示证据来源清单", async () => {
     history.replaceState(
       {},
       "",
@@ -1557,8 +1557,8 @@ describe("报告解释结构化结果", () => {
     expect(card.text()).toContain("中南大学 03专业组");
     expect(card.text()).toContain("限制与风险");
     expect(card.text()).toContain("概率为历史估计");
-    expect(card.text()).toContain("证据来源");
-    expect(card.text()).toContain(
+    expect(card.text()).not.toContain("证据来源");
+    expect(card.text()).not.toContain(
       "中南大学 03专业组录取概率为 0.34 比例",
     );
     wrapper.unmount();
@@ -1791,7 +1791,9 @@ describe("报告解释结构化结果", () => {
     expect(cards).toHaveLength(2);
     expect(cards[0]!.text()).toContain("第一轮解释");
     expect(cards[1]!.text()).toContain("第二轮解释");
-    expect(cards[1]!.text()).toContain("中南大学2025年招生章程");
+    expect(cards[1]!.text()).not.toContain("证据来源");
+    expect(cards[1]!.text()).not.toContain("中南大学2025年招生章程");
+    expect(cards[1]!.text()).not.toContain("该专业组按投档成绩择优录取");
 
     await cards[1]!.get(".explanation-followup").trigger("click");
     const textarea = wrapper.get(

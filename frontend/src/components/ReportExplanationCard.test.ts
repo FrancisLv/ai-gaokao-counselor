@@ -59,7 +59,7 @@ function explanation(
 }
 
 describe("ReportExplanationCard", () => {
-  it("展示结构化解释、证据、限制和后续追问", async () => {
+  it("展示结构化解释、限制和后续追问，不展示证据来源清单", async () => {
     const wrapper = mount(ReportExplanationCard, {
       props: { explanation: explanation() },
     });
@@ -69,8 +69,8 @@ describe("ReportExplanationCard", () => {
     expect(wrapper.text()).toContain("中南大学 03专业组");
     expect(wrapper.text()).toContain("限制与风险");
     expect(wrapper.text()).toContain("概率为历史估计");
-    expect(wrapper.text()).toContain("证据来源");
-    expect(wrapper.text()).toContain("中南大学 03专业组录取概率为 0.34 比例");
+    expect(wrapper.text()).not.toContain("证据来源");
+    expect(wrapper.text()).not.toContain("evidence:1001|03:probability");
 
     const followUp = wrapper
       .findAll("button")
@@ -131,7 +131,7 @@ describe("ReportExplanationCard", () => {
     expect(wrapper.text()).not.toContain("tool_name");
   });
 
-  it("展示候选级解释、证据和澄清状态", () => {
+  it("展示候选级解释和澄清状态，但忽略旧响应中的证据详情", () => {
     const wrapper = mount(ReportExplanationCard, {
       props: {
         explanation: explanation({
@@ -169,18 +169,14 @@ describe("ReportExplanationCard", () => {
 
     expect(wrapper.text()).toContain("需要澄清");
     expect(wrapper.text()).toContain("中南大学 03专业组");
-    expect(wrapper.text()).toContain("证据来源");
-    expect(wrapper.text()).toContain(
+    expect(wrapper.text()).not.toContain("证据来源");
+    expect(wrapper.text()).not.toContain(
       "中南大学 03专业组录取概率为 0.34 比例",
     );
-    expect(wrapper.text()).toContain("适用候选");
-    expect(wrapper.text()).toContain("第二章 > 录取规则");
-    expect(wrapper.text()).toContain("rel_legacy_v1");
-    expect(wrapper.text()).toContain("该专业组按投档成绩择优录取");
-    expect(wrapper.find("details.evidence-card").exists()).toBe(true);
-    expect(wrapper.text()).not.toContain("DOCUMENT");
-    expect(wrapper.text()).not.toContain("https://example.invalid/charter");
-    expect(wrapper.text()).not.toContain("d".repeat(12));
+    expect(wrapper.find("details.evidence-card").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("第二章 > 录取规则");
+    expect(wrapper.text()).not.toContain("rel_legacy_v1");
+    expect(wrapper.text()).not.toContain("该专业组按投档成绩择优录取");
   });
 
   it("展示有用的分档解释且不重复事实前缀和免责声明", () => {

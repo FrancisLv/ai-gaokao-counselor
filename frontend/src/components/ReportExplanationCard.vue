@@ -27,7 +27,6 @@ const statusLabels: Record<ReportExplanationStatus, string> = {
 const statusLabel = computed(
   () => statusLabels[props.explanation.status] ?? "报告解释",
 );
-const citations = computed(() => props.explanation.citations ?? []);
 const suggestedFollowups = computed(
   () => props.explanation.suggestedFollowups ?? [],
 );
@@ -182,47 +181,6 @@ function blockLabel(kind: ReportExplanationBlock["kind"]): string {
       </ul>
     </section>
 
-    <section
-      v-if="citations.length"
-      class="explanation-evidence"
-    >
-      <h4>证据来源</h4>
-      <details
-        v-for="citation in citations"
-        :key="citation.evidenceId"
-        class="evidence-card"
-      >
-        <summary>{{ citation.label || "查看证据" }}</summary>
-        <dl>
-          <template
-            v-if="
-              citation.applicableCandidateLabels &&
-              citation.applicableCandidateLabels.length
-            "
-          >
-            <dt>适用候选</dt>
-            <dd>
-              {{ citation.applicableCandidateLabels.join("、") }}
-            </dd>
-          </template>
-          <template v-if="citation.sectionPath">
-            <dt>定位</dt>
-            <dd>{{ citation.sectionPath }}</dd>
-          </template>
-          <template v-if="citation.releaseId">
-            <dt>release</dt>
-            <dd>{{ citation.releaseId }}</dd>
-          </template>
-        </dl>
-        <p
-          v-if="citation.excerpt"
-          class="evidence-excerpt"
-        >
-          {{ citation.excerpt }}
-        </p>
-      </details>
-    </section>
-
     <div
       v-if="suggestedFollowups.length || suggestedActions.length"
       class="explanation-next"
@@ -317,13 +275,11 @@ function blockLabel(kind: ReportExplanationBlock["kind"]): string {
   font-weight: 600;
 }
 
-.explanation-limitations,
-.explanation-evidence {
+.explanation-limitations {
   margin-top: 14px;
 }
 
-.explanation-limitations h4,
-.explanation-evidence h4 {
+.explanation-limitations h4 {
   margin: 0 0 7px;
   font-size: 13px;
   color: #52677f;
@@ -333,44 +289,6 @@ function blockLabel(kind: ReportExplanationBlock["kind"]): string {
   margin: 0;
   padding-left: 20px;
   color: #6b4e16;
-  line-height: 1.55;
-}
-
-.evidence-card {
-  margin: 6px 0;
-  border: 1px solid #d8e2ee;
-  border-radius: 8px;
-  background: #fff;
-  padding: 8px 10px;
-}
-
-.evidence-card summary {
-  cursor: pointer;
-  color: #315273;
-  font-weight: 600;
-}
-
-.evidence-card dl {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 4px 10px;
-  margin: 10px 0 0;
-  font-size: 12px;
-}
-
-.evidence-card dt {
-  color: #718096;
-}
-
-.evidence-card dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.evidence-excerpt {
-  margin: 8px 0 0;
-  color: #334155;
-  font-size: 13px;
   line-height: 1.55;
 }
 

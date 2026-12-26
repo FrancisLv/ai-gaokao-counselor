@@ -16880,3 +16880,24 @@ operation 3 已回滚，旧激活 bundle 按失败关闭设计不能重放；本
   `weighted-hit-v2` / `weighted-hit-v2-defaults` / `report-explain-v2`。
 - 本次只切换 release 状态，未新增模型调用；专用验收服务继续运行在 5173 等原端口，
   后续新 run 将使用新版本，可供 Francis 手动验收。
+
+## 516. 精简报告解释卡，不再展示证据来源清单
+
+**日期与范围**：2026-12-26。人工验收发现，用户追问志愿表内容后，解释卡会展示
+10 余条技术证据来源，压过正文并增加理解负担。
+
+### 实现
+
+- `ReportExplanationCard.vue` 移除“证据来源”区及 citation 技术详情，只保留解释
+  正文、限制与风险、建议追问和后续操作。
+- 服务端 `run_result`、内部 `RunView`、真实模型评测和门禁校验仍保留完整
+  `citations` / evidence 引用；旧会话即使继续携带这些字段，前端也统一忽略。
+- 报告页的“查看概率与分档依据”保持不变，继续作为需要时的审计展开入口。
+- 新增 ADR-0123，并在 `run-lifecycle.md` 明确“对话解释不再重复展示证据清单”的
+  用户侧边界。
+
+### 验证
+
+- `ReportExplanationCard` 回归覆盖：带 citations 的新旧载荷都不再出现“证据来源”、
+  citation label、定位、release 或原文摘录。
+- `App` 会话恢复回归覆盖：历史解释卡只恢复正文和限制，不重新渲染证据清单。
