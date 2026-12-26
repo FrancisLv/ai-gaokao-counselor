@@ -1039,32 +1039,12 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             answer=view.answer,
         )
         message.candidate_refs.extend(view.candidate_refs)
-        message.fact_refs.extend(view.fact_refs)
         message.limitations.extend(view.limitations)
         message.suggested_followups.extend(view.suggested_followups)
         for block in view.blocks:
             item = message.blocks.add(
                 kind=block.kind,
                 text=block.text,
-            )
-            item.fact_refs.extend(block.fact_refs)
-            item.evidence_ids.extend(block.evidence_ids)
-        for citation in view.citations:
-            item = message.citations.add(
-                evidence_id=citation.evidence_id,
-                evidence_type=citation.evidence_type,
-                label=citation.label,
-                source_uri=citation.source_uri,
-                section_path=citation.section_path,
-                release_id=citation.release_id,
-                content_sha256=citation.content_sha256,
-                excerpt=citation.excerpt,
-            )
-            item.applicable_candidate_refs.extend(
-                citation.applicable_candidate_refs
-            )
-            item.applicable_candidate_labels.extend(
-                citation.applicable_candidate_labels
             )
         for action in view.suggested_actions:
             message.suggested_actions.add(

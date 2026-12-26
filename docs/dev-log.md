@@ -16890,6 +16890,8 @@ operation 3 已回滚，旧激活 bundle 按失败关闭设计不能重放；本
 
 - `ReportExplanationCard.vue` 移除“证据来源”区及 citation 技术详情，只保留解释
   正文、限制与风险、建议追问和后续操作。
+- `OrchestratorServicer._report_explanation_message` 不再向用户响应填充
+  `citations`、顶层/分块 `fact_refs` 和 `evidence_ids`；proto 字段定义保留兼容。
 - 服务端 `run_result`、内部 `RunView`、真实模型评测和门禁校验仍保留完整
   `citations` / evidence 引用；旧会话即使继续携带这些字段，前端也统一忽略。
 - 报告页的“查看概率与分档依据”保持不变，继续作为需要时的审计展开入口。
@@ -16901,3 +16903,5 @@ operation 3 已回滚，旧激活 bundle 按失败关闭设计不能重放；本
 - `ReportExplanationCard` 回归覆盖：带 citations 的新旧载荷都不再出现“证据来源”、
   citation label、定位、release 或原文摘录。
 - `App` 会话恢复回归覆盖：历史解释卡只恢复正文和限制，不重新渲染证据清单。
+- `test_server_resume` 覆盖传输投影：用户响应只保留答案、候选与后续操作，
+  citations 和内部事实/证据引用为空；内部 `RunView` 的回归继续验证完整引用。

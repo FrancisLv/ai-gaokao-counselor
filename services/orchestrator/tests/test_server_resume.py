@@ -35,6 +35,65 @@ class _Lifecycle:
 
 
 class ResumeRunConversionTests(IsolatedAsyncioTestCase):
+    def test_report_explanation_transport_omits_audit_evidence(self):
+        from app.run_lifecycle.models import (
+            ReportExplanationBlockView,
+            ReportExplanationCitationView,
+            ReportExplanationView,
+        )
+        from app.server import OrchestratorServicer
+
+        view = ReportExplanationView(
+            result_version=UUID(
+                "00000000-0000-0000-0000-000000000010"
+            ),
+            parent_result_version=UUID(
+                "00000000-0000-0000-0000-000000000011"
+            ),
+            status="ANSWERED",
+            blocks=(
+                ReportExplanationBlockView(
+                    kind="SUMMARY",
+                    text="北京工业大学 203专业组的策略分档：稳。",
+                    fact_refs=("candidate.5001.203.tier_conclusion",),
+                    evidence_ids=("evidence:candidate:5001:probability",),
+                ),
+            ),
+            candidate_refs=("candidate:5001|（203）",),
+            fact_refs=("candidate.5001.203.tier_conclusion",),
+            citations=(
+                ReportExplanationCitationView(
+                    evidence_id="evidence:candidate:5001:probability",
+                    evidence_type="DERIVED",
+                    label="北京工业大学 203专业组历史估计概率为 0.99。",
+                    source_uri="",
+                    section_path="candidate:5001|（203）:probability",
+                    release_id="rel_vp_test",
+                    content_sha256="a" * 64,
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+            suggested_actions=(),
+            degraded=False,
+            degradation_reason="",
+            answer="北京工业大学 203专业组的策略分档：稳。",
+        )
+
+        message = OrchestratorServicer._report_explanation_message(view)
+
+        self.assertEqual(message.answer, view.answer)
+        self.assertEqual(
+            list(message.candidate_refs),
+            ["candidate:5001|（203）"],
+        )
+        self.assertEqual(len(message.blocks), 1)
+        self.assertEqual(message.blocks[0].text, view.blocks[0].text)
+        self.assertEqual(len(message.fact_refs), 0)
+        self.assertEqual(len(message.blocks[0].fact_refs), 0)
+        self.assertEqual(len(message.blocks[0].evidence_ids), 0)
+        self.assertEqual(len(message.citations), 0)
+
     async def test_answer_fields_are_converted_from_the_nested_map(self):
         from app.server import OrchestratorServicer
 

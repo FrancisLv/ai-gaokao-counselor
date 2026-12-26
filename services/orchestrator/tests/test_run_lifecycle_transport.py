@@ -725,11 +725,8 @@ class RunLifecycleGrpcTests(RunLifecyclePostgresTest):
             "candidate:1001|03",
             list(view.report_explanation.candidate_refs),
         )
-        self.assertEqual(len(view.report_explanation.citations), 1)
-        self.assertEqual(
-            view.report_explanation.citations[0].evidence_id,
-            "evidence:1001|03:probability",
-        )
+        self.assertEqual(len(view.report_explanation.citations), 0)
+        self.assertEqual(len(view.report_explanation.blocks[0].evidence_ids), 0)
 
         events = self.client.WatchRun(
             pb.WatchRunRequest(
