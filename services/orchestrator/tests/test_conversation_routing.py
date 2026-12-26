@@ -27,6 +27,28 @@ class ConversationRoutingTests(unittest.TestCase):
             "CLARIFY",
         )
 
+    def test_policy_terms_without_question_words_explain_report(self):
+        from app.run_lifecycle.service import RunLifecycle
+
+        self.assertEqual(
+            RunLifecycle._conversation_decision(
+                "北京工业大学 203专业组色弱"
+            ),
+            "EXPLAIN_RESULT",
+        )
+        self.assertEqual(
+            RunLifecycle._conversation_decision(
+                "北京工业大学 203专业组体检要求"
+            ),
+            "EXPLAIN_RESULT",
+        )
+        self.assertEqual(
+            RunLifecycle._conversation_decision(
+                "不要报考有体检要求的专业组"
+            ),
+            "REVISE_PLAN",
+        )
+
     def test_filter_language_creates_a_revision(self):
         from app.run_lifecycle.service import RunLifecycle
 

@@ -169,6 +169,7 @@ from app.run_lifecycle.report_explain_agent import (
     ReportExplanationModel,
     ReportToolTrace,
     question_refers_to_previous_report_context,
+    question_requires_policy_evidence,
 )
 from evidence import (
     DerivedEvidenceRecomputer,
@@ -3287,6 +3288,8 @@ class RunLifecycle:
         )
         if action is not None:
             return "REVISE_PLAN"
+        if question_requires_policy_evidence(text):
+            return "EXPLAIN_RESULT"
         asks_question = re.search(
             r"(为什么|怎么|如何|解释|依据|排名|概率|风险|限制|"
             r"什么|哪些|哪个|是否|能不能|可以吗|吗[？?]?|"
