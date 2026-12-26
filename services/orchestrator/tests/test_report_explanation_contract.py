@@ -98,6 +98,189 @@ class _ScriptedModel:
 
 
 class ReportExplanationContractTests(unittest.TestCase):
+    def test_policy_answer_allows_question_form_followups(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportExplanationAgent,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-policy-followup",
+                            release_id=release_id,
+                            school_id="30",
+                            excerpt=(
+                                "色盲考生不得录取到计算机科学与技术专业。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(action="READY_TO_ANSWER"),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.5001.203.identity]]的"
+                                "章程条款：[[fact:policy.evidence."
+                                "evidence-policy-followup.source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(
+                        "有没有资格限制？",
+                        "我可以报考吗？",
+                    ),
+                ),
+            ),
+        )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertFalse(outcome.payload["degraded"])
+        self.assertEqual(
+            outcome.payload["suggested_followups"],
+            [
+                "有没有资格限制？",
+                "我可以报考吗？",
+            ],
+        )
+
+    def test_policy_terms_force_retrieval_with_stable_school_identity(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            def __init__(self):
+                self.queries = []
+
+            async def retrieve(self, query):
+                self.queries.append(query)
+                return PolicyRetrievalResult(
+                    status="NO_EVIDENCE",
+                    release_id=release_id,
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        terms = (
+            "资格限制",
+            "章程限制",
+            "体检",
+            "色弱",
+            "色盲",
+            "单科",
+            "语种",
+            "选科要求",
+            "限报",
+        )
+        for term in terms:
+            with self.subTest(term=term):
+                retriever = Retriever()
+                model = _ScriptedModel(
+                    plans=(
+                        ReportToolPlan(action="READY_TO_ANSWER"),
+                        ReportToolPlan(action="READY_TO_ANSWER"),
+                    ),
+                )
+                outcome = asyncio.run(
+                    ReportExplanationAgent(
+                        model,
+                        policy_retriever=retriever,
+                    ).explain(
+                        result_version=uuid4(),
+                        parent_result_version=uuid4(),
+                        principal_id="principal",
+                        session_id=uuid4(),
+                        run_id=uuid4(),
+                        release_id=release_id,
+                        question=(
+                            f"北京工业大学 203专业组{term}是什么？"
+                        ),
+                        parent_payload=payload,
+                        scope={
+                            "province": "湖南",
+                            "application_year": "2025",
+                            "category": "物理类",
+                            "batch": "本科批",
+                        },
+                    )
+                )
+                self.assertEqual(len(retriever.queries), 1)
+                self.assertEqual(
+                    retriever.queries[0].school_ids,
+                    ("30",),
+                )
+                self.assertEqual(
+                    outcome.payload["status"],
+                    "INSUFFICIENT_EVIDENCE",
+                )
+
     def test_policy_tool_uses_stable_school_id_not_enrollment_code(self):
         from app.run_lifecycle.report_explain_agent import (
             CandidateResolution,
