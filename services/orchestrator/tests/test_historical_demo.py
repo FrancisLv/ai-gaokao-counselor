@@ -306,7 +306,13 @@ class HistoricalRetrievalTests(unittest.TestCase):
             PostgresPolicyRetriever("unused", as_of=date(2026, 1, 1))._retrieve_sync(query)
         self.assertEqual(retrieve.call_args.kwargs["today"](), date(2025, 6, 30))
         self.assertNotIn("autocommit", connect.call_args.kwargs)
-        conn.execute.assert_any_call("SET TRANSACTION READ ONLY")
+        conn.execute.assert_any_call(
+            "SET TRANSACTION ISOLATION LEVEL "
+            "REPEATABLE READ, READ ONLY"
+        )
+        retrieve.return_value.retrieve_in_read_only_transaction.assert_called_once_with(
+            query
+        )
         conn.close.assert_called_once()
 
     def test_ordinary_release_keeps_configured_time(self):
@@ -332,3 +338,145 @@ class HistoricalRetrievalTests(unittest.TestCase):
                     SimpleNamespace(release_id="bad", mode="keyword"))
         retrieve.assert_not_called()
         conn.close.assert_called_once()
+
+    def test_evaluation_retriever_passes_staging_and_strict_vector_contract(self):
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = {"manifest": {}}
+        query = SimpleNamespace(release_id="rel-eval", mode="hybrid")
+        retriever = PostgresPolicyRetriever(
+            "unused",
+            evaluation_release_id="rel-eval",
+            strict_embedding=True,
+        )
+        retriever._embedder = SimpleNamespace(
+            model_name="BAAI/bge-large-zh-v1.5",
+            dim=1024,
+        )
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ), patch("app.run_lifecycle.policy.RetrievePolicy") as retrieve:
+            retriever._retrieve_sync(query)
+
+        self.assertEqual(
+            retrieve.call_args.kwargs["evaluation_release_id"],
+            "rel-eval",
+        )
+        self.assertTrue(
+            retrieve.call_args.kwargs["fail_on_vector_unavailable"]
+        )
+        retrieve.return_value.retrieve_in_read_only_transaction.assert_called_once_with(
+            query
+        )
+
+    def test_strict_retriever_rejects_missing_embedding_before_database(self):
+        from rag.policy_retrieval import PolicyRetrievalError
+
+        retriever = PostgresPolicyRetriever(
+            "unused",
+            strict_embedding=True,
+        )
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect"
+        ) as connect:
+            with self.assertRaises(PolicyRetrievalError) as raised:
+                retriever._retrieve_sync(
+                    SimpleNamespace(
+                        release_id="rel-eval",
+                        mode="hybrid",
+                    )
+                )
+
+        self.assertEqual(
+            raised.exception.reason,
+            "VECTOR_UNAVAILABLE",
+        )
+        connect.assert_not_called()
+
+    def test_evaluation_preflight_loads_snapshot_bound_embedding(self):
+        from test_policy_snapshot import sample_policy_snapshot
+
+        snapshot = sample_policy_snapshot()
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = {
+            "status": "STAGING",
+            "revoked_at": None,
+            "manifest": {},
+        }
+        embedder = SimpleNamespace(
+            model_name=snapshot["embedding_model"],
+            dim=snapshot["embedding_dim"],
+        )
+        retriever = PostgresPolicyRetriever(
+            "unused",
+            evaluation_release_id="rel-eval",
+            strict_embedding=True,
+        )
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ), patch(
+            "app.run_lifecycle.policy.verify_release_policy_snapshot",
+            return_value=snapshot,
+        ), patch(
+            "rag.embedder.Embedder",
+            return_value=embedder,
+        ) as embedder_cls:
+            actual = retriever.preflight_evaluation("rel-eval")
+
+        self.assertEqual(actual, snapshot)
+        embedder_cls.assert_called_once_with(
+            model_name=snapshot["embedding_model"]
+        )
+        self.assertEqual(
+            retriever._embedding_model,
+            snapshot["embedding_model"],
+        )
+        self.assertIs(retriever._embedder, embedder)
+
+    def test_evaluation_preflight_fails_closed_without_snapshot_or_embedding(self):
+        from rag.policy_retrieval import PolicyRetrievalError
+        from test_policy_snapshot import sample_policy_snapshot
+
+        snapshot = sample_policy_snapshot()
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = {
+            "status": "STAGING",
+            "revoked_at": None,
+            "manifest": {},
+        }
+        retriever = PostgresPolicyRetriever(
+            "unused",
+            evaluation_release_id="rel-eval",
+            strict_embedding=True,
+        )
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ), patch(
+            "app.run_lifecycle.policy.verify_release_policy_snapshot",
+            return_value=None,
+        ):
+            with self.assertRaises(PolicyRetrievalError) as missing:
+                retriever.preflight_evaluation("rel-eval")
+        self.assertEqual(
+            missing.exception.reason,
+            "RETRIEVAL_CONFIG_MISMATCH",
+        )
+
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ), patch(
+            "app.run_lifecycle.policy.verify_release_policy_snapshot",
+            return_value=snapshot,
+        ), patch(
+            "rag.embedder.Embedder",
+            side_effect=RuntimeError("embedding unavailable"),
+        ):
+            with self.assertRaises(PolicyRetrievalError) as unavailable:
+                retriever.preflight_evaluation("rel-eval")
+        self.assertEqual(
+            unavailable.exception.reason,
+            "VECTOR_UNAVAILABLE",
+        )

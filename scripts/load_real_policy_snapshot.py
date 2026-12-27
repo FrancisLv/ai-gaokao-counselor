@@ -138,9 +138,16 @@ def _load_source_documents(source) -> list[dict]:
         FROM policy_doc d
         WHERE d.raw_path IS NOT NULL
           AND btrim(d.raw_path) <> ''
+          AND d.effective_year = %s
         ORDER BY d.id
     """
-    return [dict(row) for row in source.execute(doc_sql).fetchall()]
+    return [
+        dict(row)
+        for row in source.execute(
+            doc_sql,
+            (POLICY_YEAR,),
+        ).fetchall()
+    ]
 
 
 def _iter_source_chunks(source):

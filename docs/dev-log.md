@@ -17244,3 +17244,51 @@ attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后
   `policy_contract` 拆分；CLI 测试抽取公共 `_run_fixture_cli` helper。
 - `Makefile` 保留显式 `report-explain-v025-eval` 目标，避免为少一次 recipe
   重复而牺牲目标可发现性。
+
+## 526. Ticket #145：政策快照真实评测接线与 release 绑定准备
+
+**日期与范围**：2026-12-27。补齐报告内政策问答进入真实模型验收前的代码闭环；
+本轮不调用真实模型、不写入专用验收库、不修改 active release、历史 release 或
+任何 golden 数据。
+
+### 实现
+
+- `scripts/run_report_explain_real_eval.py` 对政策评测集强制注入真实
+  `PostgresPolicyRetriever`，不再允许空检索器或契约 fixture 冒充真实政策检索；
+  每个样本按自己的 `scope` 执行，`rex-219` 的 2026 年范围不再被硬编码 2025
+  覆盖。
+- 真实执行只接受 `SIGNED_OFF` 数据集；政策评测集在创建预算/run 记录和连接
+  LLM Gateway 前，先通过目标 `STAGING` release 的 manifest/live 快照和
+  embedding 模型预检。模型缺失、加载失败、live 快照漂移或向量路故障均失败关闭，
+  不静默退化为关键词结果。
+- `RetrievePolicy` 默认仍只允许 `PUBLISHED`；仅对精确绑定的授权评测 release
+  打开 `STAGING` 读取，且允许严格模式禁止 hybrid 向量故障降级。正常在线路径不
+  使用该放行。
+- 修复真实 PostgreSQL 路径中的嵌套事务错误：`PostgresPolicyRetriever` 现在一次
+  建立 `REPEATABLE READ, READ ONLY` 快照，读取 manifest 与调用 `RetrievePolicy`
+  共用同一事务，不再在已有查询后重设隔离级别。
+- 新增 `scripts/bind_report_explain_eval_release.py`：从已签核 v0.2.5 生成目标
+  STAGING release 绑定目录。该工具无模型调用，按样本范围和稳定 `school_id`
+  执行真实 hybrid 检索，逐条确认标题、章节、学校、来源与已审阅原文一致后，才把
+  真实 `evidence_id` / `fact_ref` 写入新不可变目录；预期无证据/澄清却检索到章程、
+  已审阅条款未命中或契约门禁不通过时均失败关闭。
+- 真实政策快照导入 SQL 显式只选择 `effective_year=2025` 的源文档，避免未来源库
+  混入其他年份时被静默标成 2025。
+- 同步更新报告政策 spec、算法说明与版本化发布 runbook。
+
+### 验证
+
+- `make py-check py-test` 通过：orchestrator 677 项（326 项按未配置数据库环境
+  跳过）、scripts 794 项（42 项跳过）。
+- 隔离测试库 `ai_gaokao_ticket2_test`：政策检索 73 项与真实政策快照装载 1 项，
+  共 74 项 PostgreSQL 回归通过，包含 STAGING 授权读取和真实事务快照预检。
+- `scripts/run_report_explain_real_eval.py --print-binding` 对 v0.2.5-draft
+  输出 20 条固定 run/result 身份；未连接验收库或模型。
+- `git diff --check` 通过。
+
+### 尚未执行
+
+- v0.2.5-draft 仍需 Francis 人工审阅签核；正式 v0.2.5 尚未生成。
+- 真实 2025 章程尚未写入专用验收库；目标 STAGING release、release 绑定目录、
+  真实模型执行与费用确认、人工逐条审阅、发布签核、激活、5173 验收和回滚演练
+  均仍待执行。

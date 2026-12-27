@@ -122,12 +122,40 @@ release、历史 release 或历史报告。将输出的 `release_id` 作为
 针对刚生成的 `RELEASE_ID` 创建签核版解释数据集和真实模型执行结果，并持久化
 EvalRun：
 
-先取得目标 `STAGING` release 的固定评测身份：
+先由 Francis 审阅并签核 `report-explain-hunan-2025-v0.2.5-draft`，形成正式
+`report-explain-hunan-2025-v0.2.5`。再将该已签核目录机械绑定到刚创建的
+`STAGING` release：
 
 ```bash
 PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3
+$PY scripts/bind_report_explain_eval_release.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.5 \
+  --output data/golden/report-explain-hunan-2025-v0.2.5-rel_vp_<release-suffix> \
+  --release-id '<target-staging-release-id>' \
+  --dsn 'postgresql://...' \
+  --confirmed-by Francis \
+  --confirmed-at '<ISO-8601-with-timezone>'
+```
+
+该命令不调用模型，只执行以下只读校验：
+
+- 确认输入评测集为 `SIGNED_OFF`，且输出目录不存在；
+- 调用 `PostgresPolicyRetriever.preflight_evaluation` 校验目标 `STAGING`
+  release 的 manifest/live 政策快照、embedding 模型与维度；
+- 对政策样本按各自的 `scope` 执行真实 hybrid 检索，确认标题、章节、学校、
+  来源和原文覆盖已审阅条款；
+- 仅把确认命中的真实 `evidence_id` 与 `fact_ref` 写入新绑定目录；预期无证据或
+  澄清的样本若意外检索到章程，则绑定失败关闭；
+- 用绑定后的 fixture 回放一次确定性契约门禁，失败则不产出目录。
+
+不能把 fixture 中的语义 ID 直接带进真实模型结果；那会让真实检索的内容哈希
+证据身份无法通过机械门禁，也不能为了让门禁通过而改写 outcomes。
+
+先取得目标 `STAGING` release 的固定评测身份：
+
+```bash
 $PY scripts/run_report_explain_real_eval.py \
-  --dataset data/golden/report-explain-hunan-2025-v0.2.4-rel_vp_<release-suffix> \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.5-rel_vp_<release-suffix> \
   --print-binding
 ```
 
@@ -155,22 +183,25 @@ CNY` 仍低于 10 元人民币），并拒绝通过参数提高该上限或 36 �
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
-  --dataset data/golden/report-explain-hunan-2025-v0.2.4-rel_vp_<release-suffix> \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.5-rel_vp_<release-suffix> \
   --dsn 'postgresql://...' \
   --llm-gateway 127.0.0.1:19001 \
   --output /authorized/real-model-outcomes.jsonl \
-  --batch-id spec135-20261226-batch1
+  --batch-id spec141-20261227-batch1
 ```
 
 执行器只创建绑定额定 `STAGING` release 的合成 `BLOCKED/REPORT_EXPLAIN_EVAL`
 run 与单一预算作用域，不让正常 worker 拾取，也不切换 active release。它保留
-`human_reviewed=false`，真实回答必须由人逐条审阅后才能作为发布证据。
+`human_reviewed=false`，真实回答必须由人逐条审阅后才能作为发布证据。真实执行器
+拒绝 `PENDING_SIGNOFF` 数据集；政策评测集必须注入严格绑定目标 `STAGING` release
+的真实 `PostgresPolicyRetriever`，缺少政策快照、embedding 模型或向量路时不会在
+provider 调用前静默降级，也不会使用契约 fixture 代替真实检索。
 
 完成真实执行和人工审阅后，再运行：
 
 ```bash
 make report-explain-eval-real \
-  DATASET='data/golden/report-explain-hunan-2025-v0.2.4-rel_vp_<release-suffix>' \
+  DATASET='data/golden/report-explain-hunan-2025-v0.2.5-rel_vp_<release-suffix>' \
   OUTCOMES='/authorized/real-model-outcomes.jsonl' \
   OUTPUT='/authorized/report-explain-real-baseline.json' \
   DSN='postgresql://...'

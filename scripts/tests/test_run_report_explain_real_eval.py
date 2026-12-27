@@ -1,9 +1,14 @@
 """授权真实报告解释评测执行器的离线安全约束。"""
 from __future__ import annotations
 
+import asyncio
+from contextlib import redirect_stderr
+import io
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from uuid import UUID
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,9 +28,219 @@ DATASET = (
     / "golden"
     / "report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417"
 )
+DATASET_V025 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "report-explain-hunan-2025-v0.2.5-draft"
+)
+
+
+class _LedgerResult:
+    def __init__(self, row):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _LedgerConnection:
+    def execute(self, _sql, _params=()):
+        return _LedgerResult({
+            "attempts": 0,
+            "cost_micro_usd": 0,
+            "calls": 0,
+        })
+
+
+class _ScriptedPlanModel:
+    def __init__(self):
+        self.plans = []
+
+    async def plan(self, request):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportToolPlan,
+        )
+
+        self.plans.append(request)
+        return ReportToolPlan(action="READY_TO_ANSWER")
+
+    async def answer(self, _request):
+        raise AssertionError(
+            "无证据政策问题不应调用回答模型"
+        )
+
+
+class _RecordingNoEvidenceRetriever:
+    def __init__(self):
+        self.queries = []
+
+    async def retrieve(self, query):
+        from rag.policy_retrieval import PolicyRetrievalResult
+
+        self.queries.append(query)
+        return PolicyRetrievalResult(
+            status="NO_EVIDENCE",
+            release_id=query.release_id,
+        )
 
 
 class ReportExplainRealEvalRunnerTests(unittest.TestCase):
+    def test_policy_cases_require_retrieval_and_use_per_case_scope(self):
+        dataset = load_report_explain_eval_dataset(DATASET_V025)
+        cases = {
+            case["case_id"]: case for case in dataset.cases
+        }
+
+        self.assertTrue(
+            RUNNER.dataset_requires_policy_retrieval(dataset)
+        )
+        self.assertEqual(
+            RUNNER.evaluation_scope_for_case(cases["rex-219"]),
+            {
+                "province": "湖南",
+                "application_year": "2026",
+                "category": "物理类",
+                "batch": "本科批",
+            },
+        )
+        self.assertEqual(
+            RUNNER.evaluation_scope_for_case(cases["rex-213"]),
+            {
+                "province": "湖南",
+                "application_year": "2025",
+                "category": "物理类",
+                "batch": "本科批",
+            },
+        )
+
+        legacy = load_report_explain_eval_dataset(DATASET)
+        self.assertFalse(
+            RUNNER.dataset_requires_policy_retrieval(legacy)
+        )
+        self.assertEqual(
+            RUNNER.evaluation_scope_for_case(legacy.cases[0]),
+            RUNNER.REPORT_EXPLAIN_SCOPE,
+        )
+
+    def test_policy_dataset_requires_a_real_policy_retriever(self):
+        dataset = load_report_explain_eval_dataset(DATASET_V025)
+        case = dataset.cases[-1]
+        binding = {
+            "release_id": dataset.manifest["release_id"],
+            "principal_id": "eval-policy",
+            "session_id": "session-policy",
+            "parent_result_version": "parent-policy",
+            "case_runs": {
+                case["case_id"]: {
+                    "run_id": "run-policy",
+                    "result_version": "result-policy",
+                },
+            },
+        }
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "真实政策检索器",
+        ):
+            asyncio.run(
+                RUNNER._execute_cases(
+                    dataset=dataset,
+                    binding=binding,
+                    conn=_LedgerConnection(),
+                    llm_gateway="unused",
+                    max_provider_attempts=36,
+                    cost_limit_micro_usd=1_300_000,
+                    report_explain_contract_version=(
+                        "report-explain-v3"
+                    ),
+                )
+            )
+
+    def test_policy_case_execution_injects_retriever_and_scope(self):
+        from eval.report_explain_eval import (
+            ReportExplainEvalDataset,
+        )
+
+        loaded = load_report_explain_eval_dataset(DATASET_V025)
+        case = next(
+            item
+            for item in loaded.cases
+            if item["case_id"] == "rex-219"
+        )
+        dataset = ReportExplainEvalDataset(
+            manifest=loaded.manifest,
+            cases=(case,),
+            parent_report=loaded.parent_report,
+            eligibility_artifact=loaded.eligibility_artifact,
+            policy_evidence=loaded.policy_evidence,
+        )
+        binding = {
+            "release_id": dataset.manifest["release_id"],
+            "principal_id": "eval-policy",
+            "session_id": str(UUID(int=1)),
+            "parent_result_version": str(UUID(int=2)),
+            "case_runs": {
+                case["case_id"]: {
+                    "run_id": str(UUID(int=3)),
+                    "result_version": str(UUID(int=4)),
+                },
+            },
+        }
+        model = _ScriptedPlanModel()
+        retriever = _RecordingNoEvidenceRetriever()
+
+        outcomes = asyncio.run(
+            RUNNER._execute_cases(
+                dataset=dataset,
+                binding=binding,
+                conn=_LedgerConnection(),
+                llm_gateway="unused",
+                max_provider_attempts=36,
+                cost_limit_micro_usd=1_300_000,
+                report_explain_contract_version=(
+                    "report-explain-v3"
+                ),
+                model=model,
+                policy_retriever=retriever,
+            )
+        )
+
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(
+            outcomes[0].explanation_status,
+            "INSUFFICIENT_EVIDENCE",
+        )
+        self.assertEqual(len(retriever.queries), 1)
+        query = retriever.queries[0]
+        self.assertEqual(query.release_id, binding["release_id"])
+        self.assertEqual(query.school_ids, ("30",))
+        self.assertEqual(query.scope.application_year, 2026)
+        self.assertEqual(query.scope.province, "湖南")
+        self.assertEqual(query.scope.category, "物理类")
+        self.assertEqual(query.scope.batch, "本科批")
+
+    def test_real_execution_refuses_unsigned_dataset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "outcomes.jsonl"
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                exit_code = RUNNER.main([
+                    "--dataset",
+                    str(DATASET_V025),
+                    "--dsn",
+                    "postgresql://unused",
+                    "--llm-gateway",
+                    "127.0.0.1:1",
+                    "--output",
+                    str(output),
+                ])
+            output_exists = output.exists()
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn("SIGNED_OFF", stderr.getvalue())
+        self.assertFalse(output_exists)
+
     def test_binding_is_stable_and_release_bound(self):
         dataset = load_report_explain_eval_dataset(DATASET)
         first = RUNNER.evaluation_binding(

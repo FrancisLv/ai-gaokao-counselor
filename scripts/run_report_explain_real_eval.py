@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Mapping
 from datetime import date
 import json
 from pathlib import Path
@@ -26,9 +27,14 @@ for path in (ORCHESTRATOR_PB, ORCHESTRATOR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+from app.run_lifecycle.policy import (  # noqa: E402
+    PostgresPolicyRetriever,
+)
 from app.run_lifecycle.report_explain_agent import (  # noqa: E402
     GrpcReportExplanationModel,
     ReportExplanationAgent,
+    ReportExplanationModel,
+    ReportPolicyRetriever,
 )
 from app.run_lifecycle.report_explain_contract import (  # noqa: E402
     report_explain_contract_identity,
@@ -39,13 +45,14 @@ from eval.report_explain_eval import (  # noqa: E402
     load_report_explain_eval_dataset,
     report_explain_outcome_payload,
 )
+from rag.policy_retrieval import PolicyRetrievalError  # noqa: E402
 
 
 AUTHORIZED_MAX_PROVIDER_ATTEMPTS = 36
 # $1.30 在 1 USD = 7.69 CNY 时仍低于 10 元人民币。
 AUTHORIZED_COST_LIMIT_MICRO_USD = 1_300_000
 AUTHORIZED_TOKEN_LIMIT = 5_000_000
-DEFAULT_BATCH_ID = "spec135-20261226-batch1"
+DEFAULT_BATCH_ID = "spec141-20261227-batch1"
 REPORT_EXPLAIN_SCOPE = {
     "province": "湖南",
     "application_year": "2025",
@@ -61,6 +68,44 @@ FATAL_DEGRADATION_REASONS = frozenset({
     "SENSITIVE_DATA_NOT_ALLOWED",
 })
 _BATCH_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
+
+
+def dataset_requires_policy_retrieval(
+    dataset: ReportExplainEvalDataset,
+) -> bool:
+    return any(
+        case.get("category") == "policy_evidence"
+        for case in dataset.cases
+    )
+
+
+def evaluation_scope_for_case(
+    case: Mapping[str, Any],
+) -> dict[str, str]:
+    raw_scope = case.get("scope")
+    if raw_scope is None:
+        return dict(REPORT_EXPLAIN_SCOPE)
+    if not isinstance(raw_scope, Mapping):
+        raise ValueError("case.scope 必须是对象")
+    scope: dict[str, str] = {}
+    for field in ("province", "category", "batch"):
+        value = raw_scope.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"case.scope.{field} 无效")
+        scope[field] = value.strip()
+    raw_year = raw_scope.get("application_year")
+    if isinstance(raw_year, bool):
+        raise ValueError("case.scope.application_year 无效")
+    try:
+        application_year = int(str(raw_year).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "case.scope.application_year 无效"
+        ) from exc
+    if application_year <= 0:
+        raise ValueError("case.scope.application_year 无效")
+    scope["application_year"] = str(application_year)
+    return scope
 
 
 def parse_args(argv: list[str] | None = None):
@@ -502,26 +547,41 @@ async def _execute_cases(
     max_provider_attempts: int,
     cost_limit_micro_usd: int,
     report_explain_contract_version: str,
+    model: ReportExplanationModel | None = None,
+    policy_retriever: ReportPolicyRetriever | None = None,
 ) -> list[ReportExplainCaseOutcome]:
+    if (
+        dataset_requires_policy_retrieval(dataset)
+        and policy_retriever is None
+    ):
+        raise RuntimeError(
+            "政策问答评测必须注入真实政策检索器，"
+            "不能使用契约 fixture"
+        )
     started_attempts, started_cost = _session_usage(conn, binding)
     if started_attempts >= max_provider_attempts:
         raise RuntimeError("授权 provider attempts 已用尽")
     if started_cost >= cost_limit_micro_usd:
         raise RuntimeError("授权费用上限已用尽")
 
-    channel = grpc.aio.insecure_channel(llm_gateway)
-    try:
-        await asyncio.wait_for(
-            channel.channel_ready(),
-            timeout=10,
-        )
-    except Exception as exc:
-        await channel.close()
-        raise RuntimeError(
-            "无法连接授权评测 LLM Gateway"
-        ) from exc
-    model = GrpcReportExplanationModel(channel)
-    agent = ReportExplanationAgent(model)
+    channel = None
+    if model is None:
+        channel = grpc.aio.insecure_channel(llm_gateway)
+        try:
+            await asyncio.wait_for(
+                channel.channel_ready(),
+                timeout=10,
+            )
+        except Exception as exc:
+            await channel.close()
+            raise RuntimeError(
+                "无法连接授权评测 LLM Gateway"
+            ) from exc
+        model = GrpcReportExplanationModel(channel)
+    agent = ReportExplanationAgent(
+        model,
+        policy_retriever=policy_retriever,
+    )
     outcomes: list[ReportExplainCaseOutcome] = []
     try:
         for case in dataset.cases:
@@ -548,7 +608,7 @@ async def _execute_cases(
                 release_id=binding["release_id"],
                 question=case["question"],
                 parent_payload=dataset.parent_report,
-                scope=REPORT_EXPLAIN_SCOPE,
+                scope=evaluation_scope_for_case(case),
                 eligibility_artifact=(
                     dataset.eligibility_artifact
                 ),
@@ -607,7 +667,8 @@ async def _execute_cases(
                 )
         return outcomes
     finally:
-        await channel.close()
+        if channel is not None:
+            await channel.close()
 
 
 def _write_outcomes(
@@ -655,8 +716,22 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(
                 "实际执行时必须提供 --dsn、--llm-gateway 和 --output"
             )
+        if dataset.manifest["owner_status"] != "SIGNED_OFF":
+            raise ValueError(
+                "真实模型评测只接受 SIGNED_OFF 数据集"
+            )
         if args.output.exists():
             raise RuntimeError("拒绝覆盖已有 outcomes.jsonl")
+        policy_retriever: PostgresPolicyRetriever | None = None
+        if dataset_requires_policy_retrieval(dataset):
+            policy_retriever = PostgresPolicyRetriever(
+                args.dsn,
+                evaluation_release_id=binding["release_id"],
+                strict_embedding=True,
+            )
+            policy_retriever.preflight_evaluation(
+                binding["release_id"]
+            )
         with psycopg.connect(
             args.dsn,
             autocommit=True,
@@ -686,6 +761,7 @@ def main(argv: list[str] | None = None) -> int:
                     report_explain_contract_version=(
                         contract_version
                     ),
+                    policy_retriever=policy_retriever,
                 )
             )
             attempts, cost = _session_usage(conn, binding)
@@ -695,6 +771,12 @@ def main(argv: list[str] | None = None) -> int:
             f"cost_micro_usd={cost} output={args.output}"
         )
         return 0
+    except PolicyRetrievalError as exc:
+        print(
+            f"error: {exc.reason}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
     except (
         OSError,
         RuntimeError,
