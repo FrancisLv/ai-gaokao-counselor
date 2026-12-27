@@ -371,9 +371,12 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
                 outcome.explanation_status,
                 "INSUFFICIENT_EVIDENCE",
             )
-            self.assertIn("无法确认资格限制", outcome.answer)
             self.assertIn(
-                "不能据此认为不存在资格限制",
+                "暂时无法确认是否存在该限制",
+                outcome.answer,
+            )
+            self.assertIn(
+                "不能据此认为没有限制",
                 outcome.answer,
             )
         clarification = outcomes["rex-220"]

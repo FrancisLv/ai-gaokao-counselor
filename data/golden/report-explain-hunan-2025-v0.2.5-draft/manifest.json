@@ -23,7 +23,7 @@
     "plan_schema_version": "v3"
   },
   "created_at": "2026-12-27T08:18:00+08:00",
-  "dataset_sha256": "d11ba7125806af35246db0aa6812caf400ace257407e88e9dc8ef439fbd28424",
+  "dataset_sha256": "5c43f3cd933fa278907966ff67817e37eae1debccde7e3b7765be51746785ec5",
   "dataset_version": "report-explain-hunan-2025-v0.2.5-draft",
   "evaluation_contract_version": "report-explain-eval-v2",
   "fixtures": {
@@ -72,5 +72,5 @@
     "bju_multi_group_policy_clarification"
   ],
   "review_file": "review-questions-zh.md",
-  "review_sha256": "c71fab99e21f6ec8b075a5228e178a5ea77974636b98243cc014c2aac97a7234"
+  "review_sha256": "b3ab3ee01ef6e39f29f11252c34b3e8e1c991d4dcea1b5aaa1c19dd476fa897d"
 }

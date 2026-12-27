@@ -281,7 +281,11 @@ class ReportExplanationContractTests(unittest.TestCase):
                             ),
                         ),
                     ),
-                    limitations=(),
+                    limitations=(
+                        "以上仅说明招生章程要求，不代表判断你是否符合"
+                        "报考条件；最终以学校和招生考试机构的正式审核"
+                        "结果为准，也不构成录取保证。",
+                    ),
                     suggested_followups=(),
                 ),
             ),
@@ -311,9 +315,201 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertFalse(hard_outcome.payload["degraded"])
         self.assertIn("色盲考生不能报考", hard_outcome.payload["answer"])
         self.assertIn(
-            "仅依据当前绑定版本中的已发布招生章程",
+            "不代表判断你是否符合报考条件",
             hard_outcome.payload["answer"],
         )
+        self.assertEqual(
+            hard_outcome.payload["answer"].count(
+                "不代表判断你是否符合报考条件"
+            ),
+            1,
+        )
+        self.assertEqual(
+            hard_outcome.payload["limitations"].count(
+                "以上仅说明招生章程要求，不代表判断你是否符合"
+                "报考条件；最终以学校和招生考试机构的正式审核"
+                "结果为准，也不构成录取保证。"
+            ),
+            1,
+        )
+
+    def test_policy_answer_uses_user_facing_boundary_language(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-user-facing-boundary",
+                            release_id=release_id,
+                            school_id="30",
+                            title="北京工业大学2025年本科招生章程",
+                            section_path="第四章 录取 > 第十五条",
+                            excerpt=(
+                                "北京工业大学北京-都柏林国际学院"
+                                "只录取有该学院专业志愿的考生。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertIn("在招生章程中的相关要求如下：", answer)
+        self.assertIn(
+            "以上仅说明招生章程要求，不代表判断你是否符合报考条件；"
+            "最终以学校和招生考试机构的正式审核结果为准，"
+            "也不构成录取保证。",
+            answer,
+        )
+        for internal_term in (
+            "当前绑定版本",
+            "父报告",
+            "冻结",
+            "政策快照",
+        ):
+            self.assertNotIn(internal_term, answer)
+
+    def test_policy_model_internal_terms_fall_back_to_user_facing_copy(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportExplanationAgent,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-internal-copy",
+                            release_id=release_id,
+                            school_id="30",
+                            title="北京工业大学2025年本科招生章程",
+                            section_path="第四章 录取 > 第十五条",
+                            excerpt=(
+                                "北京工业大学北京-都柏林国际学院"
+                                "只录取有该学院专业志愿的考生。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(action="READY_TO_ANSWER"),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.5001.203.identity]]："
+                                "根据父报告冻结结果，招生章程要求为 "
+                                "[[fact:policy.evidence."
+                                "evidence-internal-copy.source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertTrue(outcome.payload["degraded"])
+        self.assertEqual(
+            outcome.payload["degradation_reason"],
+            "MODEL_OUTPUT_INTERNAL_TERM",
+        )
+        self.assertNotIn("父报告冻结结果", answer)
+        self.assertIn("在招生章程中的相关要求如下：", answer)
 
     def test_policy_tool_rejects_non_charter_evidence(self):
         from app.run_lifecycle.report_explain_agent import (
@@ -394,6 +590,285 @@ class ReportExplanationContractTests(unittest.TestCase):
             "考生须符合相关体检要求",
             outcome.payload["answer"],
         )
+        self.assertIn(
+            "找到的部分章程内容与当前报告不一致，"
+            "已自动排除，不能作为回答依据。",
+            outcome.payload["answer"],
+        )
+        self.assertNotIn("绑定", outcome.payload["answer"])
+
+    def test_no_policy_evidence_uses_user_facing_language(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="NO_EVIDENCE",
+                    release_id=release_id,
+                    diagnostics=PolicyRetrievalDiagnostics(
+                        vector_candidates=1,
+                        keyword_candidates=1,
+                        relevance_filtered_candidates=2,
+                    ),
+                )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组对身高和BMI有什么资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(
+            outcome.payload["status"],
+            "INSUFFICIENT_EVIDENCE",
+        )
+        self.assertIn(
+            "现有招生章程中没有找到与此问题直接相关的规定，"
+            "因此暂时无法确认是否存在该限制，"
+            "也不能据此认为没有限制。",
+            answer,
+        )
+        for internal_term in (
+            "当前绑定版本",
+            "父报告",
+            "冻结",
+            "政策快照",
+        ):
+            self.assertNotIn(internal_term, answer)
+
+    def test_policy_retrieval_unavailable_uses_user_facing_language(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import PolicyRetrievalError
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                raise PolicyRetrievalError(
+                    "RETRIEVAL_UNAVAILABLE"
+                )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(
+            outcome.payload["status"],
+            "INSUFFICIENT_EVIDENCE",
+        )
+        self.assertTrue(outcome.payload["degraded"])
+        self.assertIn(
+            "暂时无法核对当前院校的招生章程，"
+            "因此不能确认相关资格限制，请稍后再试。",
+            answer,
+        )
+        self.assertIn("部分招生章程暂时无法核对。", answer)
+        for internal_term in (
+            "当前绑定版本",
+            "父报告",
+            "冻结",
+            "政策快照",
+            "政策检索",
+        ):
+            self.assertNotIn(internal_term, answer)
+
+    def test_unsupported_policy_scope_uses_user_facing_language(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="UNSUPPORTED_SCOPE",
+                    release_id=release_id,
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(
+            outcome.payload["status"],
+            "INSUFFICIENT_EVIDENCE",
+        )
+        self.assertIn(
+            "当前报告的省份、年份、科类或批次暂不支持招生章程核对，"
+            "因此无法确认相关限制。",
+            answer,
+        )
+        for internal_term in (
+            "当前绑定版本",
+            "父报告",
+            "政策检索",
+        ):
+            self.assertNotIn(internal_term, answer)
+
+    def test_policy_retrieval_degradation_uses_user_facing_language(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-degraded-copy",
+                            release_id=release_id,
+                            school_id="30",
+                            title="北京工业大学2025年本科招生章程",
+                            section_path="第四章 录取 > 第十五条",
+                            excerpt=(
+                                "北京工业大学北京-都柏林国际学院"
+                                "只录取有该学院专业志愿的考生。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(
+                        degraded_reason="VECTOR_UNAVAILABLE",
+                    ),
+                )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertIn(
+            "部分招生章程核对能力暂不可用，"
+            "本次仅展示已找到的章程内容。",
+            answer,
+        )
+        for internal_term in ("向量检索", "关键词检索", "重排"):
+            self.assertNotIn(internal_term, answer)
 
     def test_policy_retrieval_query_is_bound_to_the_user_question(self):
         from app.run_lifecycle.report_explain_agent import (
@@ -1026,6 +1501,11 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(
             outcome.failure_reason,
             "POLICY_SCHOOL_IDENTITY_MISSING",
+        )
+        self.assertEqual(
+            outcome.limitation,
+            "当前报告缺少可用于匹配招生章程的学校信息，"
+            "因此无法确认相关限制。",
         )
         self.assertEqual(retriever.queries, [])
 

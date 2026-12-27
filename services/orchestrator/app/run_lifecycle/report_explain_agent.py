@@ -228,27 +228,34 @@ _POLICY_ELIGIBILITY_STATUS_PATTERN = re.compile(
     r"(?<![A-Z_])(?:PASS_PARTIAL|PASS|FAIL|UNKNOWN)(?![A-Z_])|"
     r"资格(?:通过|合格|不合格)"
 )
+_POLICY_INTERNAL_USER_COPY_PATTERN = re.compile(
+    r"父报告|当前绑定|绑定版本|绑定范围|政策快照|"
+    r"冻结(?:事实|结果|的?正式资格结果)|稳定学校身份|"
+    r"release_id|policy_snapshot"
+)
 _QUESTION_FORM_PATTERN = re.compile(
     r"是否|能否|可否|有没有|什么|哪些|哪个|怎么|如何|为什么|吗|呢|[？?]"
 )
 _POLICY_SCOPE_MISMATCH_LIMITATION = (
-    "检索到的政策证据与当前报告绑定的发布版本、报考范围或候选学校不一致，"
-    "已拒绝作为回答依据。"
+    "找到的部分章程内容与当前报告不一致，"
+    "已自动排除，不能作为回答依据。"
 )
 _POLICY_NO_EVIDENCE_SUMMARY = (
-    "当前绑定版本没有检索到支持这个问题的已发布招生章程或政策条款，"
-    "因此无法确认资格限制，不能据此认为不存在资格限制。"
+    "现有招生章程中没有找到与此问题直接相关的规定，"
+    "因此暂时无法确认是否存在该限制，"
+    "也不能据此认为没有限制。"
 )
 _POLICY_UNAVAILABLE_SUMMARY = (
-    "当前无法完成父报告绑定范围内的政策证据检索，"
-    "因此不能确认相关招生章程或政策限制。"
+    "暂时无法核对当前院校的招生章程，"
+    "因此不能确认相关资格限制，请稍后再试。"
 )
 _POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION = (
-    "部分政策证据检索调用暂不可用。"
+    "部分招生章程暂时无法核对。"
 )
 _POLICY_CHARTER_SCOPE_LIMITATION = (
-    "本次回答仅依据当前绑定版本中的已发布招生章程，"
-    "不构成个人资格结论或录取保证。"
+    "以上仅说明招生章程要求，不代表判断你是否符合报考条件；"
+    "最终以学校和招生考试机构的正式审核结果为准，"
+    "也不构成录取保证。"
 )
 _CONTEXT_REFERENCE_PATTERN = re.compile(
     r"(?<!其)它(?:们)?|这所学校|这所大学|这个学校|"
@@ -857,8 +864,8 @@ class ReportPolicyTool:
             return _empty_policy_outcome(
                 status="SCOPE_MISMATCH",
                 limitation=(
-                    "当前父报告未提供完整且受支持的政策检索报考范围，"
-                    "无法检索章程证据。"
+                    "当前报告的省份、年份、科类或批次信息不完整或暂不支持，"
+                    "因此无法确认招生章程限制。"
                 ),
             )
         if not self._resolution.school_id:
@@ -866,8 +873,8 @@ class ReportPolicyTool:
                 status="SCOPE_MISMATCH",
                 failure_reason="POLICY_SCHOOL_IDENTITY_MISSING",
                 limitation=(
-                    "当前报告未固化稳定的学校身份，无法绑定该学校的"
-                    "招生章程，因此不能确认相关限制。"
+                    "当前报告缺少可用于匹配招生章程的学校信息，"
+                    "因此无法确认相关限制。"
                 ),
             )
         if self._retriever is None:
@@ -914,14 +921,16 @@ class ReportPolicyTool:
             return _empty_policy_outcome(
                 status="UNAVAILABLE",
                 failure_reason="POLICY_RELEASE_UNAVAILABLE",
-                limitation="当前发布版本不可用于政策证据检索。",
+                limitation=(
+                    "当前暂时无法使用招生章程核对功能，请稍后再试。"
+                ),
             )
         if result.status == "UNSUPPORTED_SCOPE":
             return _empty_policy_outcome(
                 status="SCOPE_MISMATCH",
                 limitation=(
-                    "当前报告报考范围不在已支持的政策检索范围内，"
-                    "无法确认章程限制。"
+                    "当前报告的省份、年份、科类或批次暂不支持"
+                    "招生章程核对，因此无法确认相关限制。"
                 ),
             )
         diagnostic_limitation = ""
@@ -947,7 +956,9 @@ class ReportPolicyTool:
             return _empty_policy_outcome(
                 status="UNAVAILABLE",
                 failure_reason="POLICY_RETRIEVAL_UNAVAILABLE",
-                limitation="政策检索返回了无法校验的结果。",
+                limitation=(
+                    "暂时无法验证招生章程核对结果，请稍后再试。"
+                ),
             )
         raw_evidence = tuple(raw_items)[:MAX_POLICY_EVIDENCE]
         valid_evidence: list[EvidenceRef] = []
@@ -1007,7 +1018,7 @@ class ReportPolicyTool:
         limitations: list[str] = []
         if rejected:
             limitations.append(
-                "部分检索证据与当前报告绑定范围不一致，已过滤。"
+                "部分不适用于当前报告的内容已自动排除。"
             )
         if diagnostic_limitation:
             limitations.append(diagnostic_limitation)
@@ -5087,6 +5098,10 @@ def _render_model_answer(
                 "MODEL_OUTPUT_GUARANTEE"
             )
         if require_policy_evidence:
+            if _POLICY_INTERNAL_USER_COPY_PATTERN.search(text):
+                raise ReportExplainRejected(
+                    "MODEL_OUTPUT_INTERNAL_TERM"
+                )
             if (
                 _PERSONAL_ELIGIBILITY_ASSERTION_PATTERN.search(text)
                 or _POLICY_ELIGIBILITY_STATUS_PATTERN.search(text)
@@ -5256,7 +5271,16 @@ def _render_model_answer(
         require_policy_evidence
         and tier_skeleton is None
         and not any(
-            "仅依据" in limitation and "招生章程" in limitation
+            "招生章程" in limitation
+            and (
+                "不代表" in limitation
+                or "不等同" in limitation
+                or "不代替" in limitation
+            )
+            and (
+                "审核" in limitation
+                or "录取保证" in limitation
+            )
             for limitation in limitations
         )
     ):
@@ -5622,12 +5646,21 @@ def _policy_evidence_is_bound(
 
 def _policy_degradation_limitation(reason: str) -> str:
     if reason == "VECTOR_UNAVAILABLE":
-        return "政策向量检索暂不可用，本次仅使用关键词检索结果。"
+        return (
+            "部分招生章程核对能力暂不可用，"
+            "本次仅展示已找到的章程内容。"
+        )
     if reason == "KEYWORD_UNAVAILABLE":
-        return "政策关键词检索暂不可用，本次仅使用向量检索结果。"
+        return (
+            "部分招生章程核对能力暂不可用，"
+            "本次仅展示已找到的章程内容。"
+        )
     if reason.startswith("RERANK_"):
-        return "政策证据重排暂不可用，本次按基础检索顺序展示。"
-    return "政策检索部分能力降级，本次仅使用可用证据。"
+        return "部分招生章程排序能力暂不可用，本次按基础顺序展示。"
+    return (
+        "部分招生章程核对能力暂不可用，"
+        "本次仅展示已找到的章程内容。"
+    )
 
 
 def _policy_clause_classification(text: str) -> tuple[bool, bool]:
@@ -5800,8 +5833,7 @@ def _deterministic_policy_answer_payload(
         else "该院校专业组"
     )
     summary = (
-        f"{candidate_label}的招生章程依据如下"
-        "（仅依据当前绑定版本中的已发布招生章程）："
+        f"{candidate_label}在招生章程中的相关要求如下："
         f"{selected_fact.text}"
     )
     limitations: list[str] = [
@@ -5809,10 +5841,7 @@ def _deterministic_policy_answer_payload(
         for item in extra_limitations
         if isinstance(item, str) and item.strip()
     ]
-    boundary = (
-        "以上仅为招生章程规则说明；个人资格以父报告冻结的正式资格结果为准，"
-        "本次政策解释不重新判定个人资格，也不构成录取保证。"
-    )
+    boundary = _POLICY_CHARTER_SCOPE_LIMITATION
     if boundary not in limitations:
         limitations.append(boundary)
     for fact_id in _MANDATORY_LIMITATION_FACTS:

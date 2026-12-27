@@ -24,7 +24,7 @@
       "policy_evidence_sha256": "788e91ccf2e3f5b938254a599c14894608b8d372a09c3d34e714c8e69ea671a2"
     },
     "owner_status": "PENDING_SIGNOFF",
-    "sha256": "d11ba7125806af35246db0aa6812caf400ace257407e88e9dc8ef439fbd28424",
+    "sha256": "5c43f3cd933fa278907966ff67817e37eae1debccde7e3b7765be51746785ec5",
     "version": "report-explain-hunan-2025-v0.2.5-draft"
   },
   "execution_mode": "REAL_MODEL",

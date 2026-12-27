@@ -2373,7 +2373,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertNotIn("你符合该专业的要求", explanation.answer)
         self.assertNotIn("你可以报考", explanation.answer)
 
-    async def test_policy_answer_can_show_frozen_formal_eligibility(
+    async def test_policy_answer_can_show_report_eligibility_result(
         self,
     ):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
@@ -2422,12 +2422,11 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                             kind="SUMMARY",
                             text=(
                                 "[[fact:candidate.1001.03.identity]]的"
-                                "父报告正式资格结果为"
+                                "报告中已记录的资格核验结果为 "
                                 "[[fact:candidate.1001.03.eligibility]]；"
-                                "章程条款为"
+                                "招生章程要求为 "
                                 "[[fact:policy.evidence."
                                 "evidence-formal-eligibility.source]]。"
-                                "以上仅展示冻结事实，不重新判定个人资格。"
                             ),
                         ),
                     ),
@@ -2479,7 +2478,12 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             "色盲考生不得录取到计算机科学与技术专业",
             explanation.answer,
         )
-        self.assertIn("不重新判定个人资格", explanation.answer)
+        self.assertIn(
+            "不代表判断你是否符合报考条件",
+            explanation.answer,
+        )
+        self.assertNotIn("父报告", explanation.answer)
+        self.assertNotIn("冻结", explanation.answer)
 
     async def test_policy_search_rejects_out_of_scope_and_cross_release_evidence(
         self,
@@ -2586,7 +2590,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             )
             self.assertFalse(explanation.degraded, case_name)
             self.assertEqual(explanation.citations, (), case_name)
-            self.assertIn("已拒绝作为回答依据", explanation.answer)
+            self.assertIn(
+                "已自动排除，不能作为回答依据",
+                explanation.answer,
+            )
             self.assertEqual(len(retriever.queries), 1)
             self.assertEqual(len(model.answer_requests), 0)
 
@@ -2703,11 +2710,23 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             self.assertEqual(explanation.citations, (), case_name)
             self.assertEqual(len(model.answer_requests), 0)
             if degraded:
-                self.assertIn("无法完成", explanation.answer)
+                self.assertIn(
+                    "暂时无法核对当前院校的招生章程",
+                    explanation.answer,
+                )
             else:
-                self.assertIn("没有检索到", explanation.answer)
-                self.assertIn("无法确认资格限制", explanation.answer)
-                self.assertNotIn("没有限制", explanation.answer)
+                self.assertIn(
+                    "没有找到与此问题直接相关的规定",
+                    explanation.answer,
+                )
+                self.assertIn(
+                    "暂时无法确认是否存在该限制",
+                    explanation.answer,
+                )
+                self.assertIn(
+                    "也不能据此认为没有限制",
+                    explanation.answer,
+                )
 
     async def test_policy_question_for_multi_group_school_requires_clarification(
         self,
@@ -2867,7 +2886,8 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertIn("不设专业级差", explanation.answer)
         self.assertTrue(
             any(
-                "向量检索暂不可用" in limitation
+                "部分招生章程核对能力暂不可用"
+                in limitation
                 for limitation in explanation.limitations
             )
         )
