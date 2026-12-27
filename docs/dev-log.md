@@ -17809,3 +17809,58 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
 - 后续需 Francis 确认真实模型预算上限，再创建绑定目标政策快照的新 STAGING
   release，生成 `v0.2.6-rel_vp_<suffix>` 绑定目录并重新执行完整真实评测；不得
   复用 v0.2.5 的旧 outcomes/EvalRun。
+
+## 538. Ticket #145 v0.2.6 绑定与首次真实评测阻断修复
+
+**日期与范围**：2026-12-27。Francis 确认按 `36 attempts / 1,300,000 USD_MICRO /
+5M tokens` 对新签核 `v0.2.6` 执行真实模型评测。本轮完成 STAGING 绑定、真实执行与
+两个阻断修复；没有生成完整 outcomes 或 EvalRun，没有切换 active release。
+
+### 绑定与真实执行
+
+- 内容哈希 prepare 重放既有 STAGING release
+  `rel_vp_844b0bc4a4f485e3f4f9d2b3`（概率算法、解释契约与政策快照均未变化）。
+- 新绑定目录：
+  `data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/`，
+  20 条与 8 条政策样本均通过真实 hybrid 检索及章节/原文校验。
+- 新批次：`spec141-20261227-v026-batch1`；独立 session：
+  `93fc9526-6a76-5eaf-9f38-b16e0eeee2dd`。
+- 实际用量：`36 / 36 attempts`、`79,078 USD_MICRO`、`51,495 tokens`
+  （输入 47,303、输出 4,192）。达到授权 attempts 上限后临时网关立即停止。
+- `rex-201` 至 `rex-211`、`rex-213` 至 `rex-217` 完成且均非降级；
+  `rex-212` 在一次 provider 调用后被网关误拦截，`rex-218` 的第 36 次调用完成后
+  状态机仍需下一次模型调用，触发 `MODEL_BUDGET_EXHAUSTED`。执行器因此没有生成
+  outcomes/EvalRun，旧批次和未完成账本均保留审计。
+
+### 阻断修复
+
+- `rex-212` 根因：DeepSeek 返回的 `provider_request_id`
+  `17bb959f-1a03-4100-89da-15781825420b` 含 `15781825420b`，被手机号正则误判
+  为个人手机号。`provider_request_id` 是供应商调用元数据，不是模型输出内容；
+  LLM Gateway 输出敏感扫描不再扫描该字段，仍继续扫描模型 Content、
+  StructuredOutput、FinishReason，个人手机号/证件/健康内容约束不变。
+- 为避免无证据政策问题消耗模型额度，报告解释 Agent 在模型规划前执行一次绑定
+  release/范围/候选学校的只读政策预检索：
+  - 无证据直接返回确定性 `INSUFFICIENT_EVIDENCE`，不调用模型；
+  - 命中后缓存 `ReportPolicyTool` 检索结果，后续规划/工具步骤复用，不重复检索，
+    不改变模型看到的上下文。
+- 真实评测 runner 不再在单例执行前用累计 attempts 提前终止：硬上限由已授权的
+  LLM Gateway 在 provider 调用前原子执行，零模型调用的无证据边界样本可在
+  attempts 用满后继续完成；任何仍需 provider 的调用会被网关拒绝并触发失败关闭。
+- 上述修复确保下一批次 36 attempts 只需覆盖 16 条可回答样本（预计约 36 次），
+  `rex-218` 至 `rex-220` 不消耗 provider attempts。
+
+### 验证
+
+- `go test ./internal/llmgw -count=1` 通过；新增 provider request ID 不被当作
+  模型内容扫描的单元回归。
+- 隔离测试库 `TestReportExplain*` 集成回归全部通过。
+- `test_report_explanation_contract` 37 项通过；orchestrator 705 项通过
+  （327 项按未配置数据库跳过）、scripts 804 项通过（49 项跳过）。
+- `make py-check` 通过。
+
+### 待授权门禁
+
+- 本轮 v0.2.6 授权已用完 `36 / 36 attempts`，不能在同一授权下继续调用 provider。
+  需 Francis 明确追加新的 attempts 上限后，才能用当前干净提交重新执行完整 v0.2.6
+  真实评测并生成待人工审阅 EvalRun。

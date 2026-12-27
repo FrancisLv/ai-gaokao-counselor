@@ -954,6 +954,7 @@ class ReportPolicyTool:
                 if isinstance(name, str) and name.strip()
             )
         )
+        self._search_cache: dict[str, _PolicySearchOutcome] = {}
 
     async def _academic_unit_names(self) -> tuple[str, ...]:
         names = list(self._candidate_academic_unit_names)
@@ -1057,6 +1058,8 @@ class ReportPolicyTool:
         )
         if self._resolution.status != "RESOLVED":
             raise ReportExplainRejected("CANDIDATE_NOT_RESOLVED")
+        if effective_query_text in self._search_cache:
+            return self._search_cache[effective_query_text]
         scope = _validated_policy_scope(self._scope)
         if scope is None:
             return _empty_policy_outcome(
@@ -1240,7 +1243,7 @@ class ReportPolicyTool:
             for evidence in valid_evidence
         ):
             limitations.append(_POLICY_HEALTH_CATCH_ALL_EXPLANATION)
-        return _PolicySearchOutcome(
+        outcome = _PolicySearchOutcome(
             status="FOUND",
             bundle=ReportFactBundle(
                 facts=tuple(facts),
@@ -1250,6 +1253,8 @@ class ReportPolicyTool:
             ),
             limitation="；".join(_unique(limitations)),
         )
+        self._search_cache[effective_query_text] = outcome
+        return outcome
 
 
 class ReportEvidenceTool:
@@ -1665,6 +1670,63 @@ class ReportExplanationAgent:
             bound_query_text=question,
         )
         evidence_tool = ReportEvidenceTool(registry)
+
+        if (
+            self._model is not None
+            and policy_question_required
+            and candidate_resolution.status == "RESOLVED"
+        ):
+            policy_call = ReportToolCall(
+                name=POLICY_SEARCH_TOOL_NAME,
+                arguments={
+                    "query_text": question.strip()[:500],
+                },
+            )
+            started = perf_counter()
+            policy_outcome = await policy_tool.search(
+                policy_call
+            )
+            if policy_outcome.status != "FOUND":
+                (
+                    trace_status,
+                    trace_error,
+                ) = _policy_trace_status(policy_outcome)
+                trace = ReportToolTrace(
+                    tool_name=POLICY_SEARCH_TOOL_NAME,
+                    candidate_ref=(
+                        candidate_resolution.candidate_ref
+                    ),
+                    status=trace_status,
+                    duration_ms=_elapsed_ms(started),
+                    evidence_ids=(),
+                    error_code=trace_error,
+                )
+                failure_reason = (
+                    policy_outcome.failure_reason
+                    if policy_outcome.status != "NO_EVIDENCE"
+                    else ""
+                )
+                limitations = (
+                    (policy_outcome.limitation,)
+                    if policy_outcome.limitation
+                    else ()
+                )
+                return ReportExplanationOutcome(
+                    payload=_policy_insufficient_evidence_payload(
+                        result_version=result_version,
+                        parent_result_version=(
+                            parent_result_version
+                        ),
+                        candidate_ref=(
+                            candidate_resolution.candidate_ref
+                        ),
+                        failure_reason=failure_reason,
+                        limitations=limitations,
+                    ),
+                    decision_rounds=0,
+                    tool_calls_used=1,
+                    tool_trace=(trace,),
+                )
 
         if self._model is None:
             if tier_skeleton is not None:

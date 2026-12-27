@@ -1411,6 +1411,79 @@ class ReportExplanationContractTests(unittest.TestCase):
             ("电子信息工程", "软件工程"),
         )
 
+    def test_policy_no_evidence_does_not_call_model_planner(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+
+        payload = _load_v025_parent_payload()
+        candidate = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        candidate["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="NO_EVIDENCE",
+                    release_id=release_id,
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        class NoCallModel:
+            def __init__(self):
+                self.called = False
+
+            async def plan(self, request):
+                self.called = True
+                raise AssertionError("无证据问题不应进入模型规划")
+
+            async def answer(self, request):
+                self.called = True
+                raise AssertionError("无证据问题不应调用回答模型")
+
+        model = NoCallModel()
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question=(
+                    "北京工业大学 203专业组对身高和BMI"
+                    "有什么资格限制？"
+                ),
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+
+        self.assertEqual(
+            outcome.payload["status"],
+            "INSUFFICIENT_EVIDENCE",
+        )
+        self.assertFalse(outcome.payload["degraded"])
+        self.assertEqual(outcome.decision_rounds, 0)
+        self.assertEqual(outcome.tool_calls_used, 1)
+        self.assertFalse(model.called)
+
     def test_policy_advisory_includes_matching_major_category(self):
         from dataclasses import replace
 

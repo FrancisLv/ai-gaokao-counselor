@@ -561,12 +561,6 @@ async def _execute_cases(
             "政策问答评测必须注入真实政策检索器，"
             "不能使用契约 fixture"
         )
-    started_attempts, started_cost = _session_usage(conn, binding)
-    if started_attempts >= max_provider_attempts:
-        raise RuntimeError("授权 provider attempts 已用尽")
-    if started_cost >= cost_limit_micro_usd:
-        raise RuntimeError("授权费用上限已用尽")
-
     channel = None
     if model is None:
         channel = grpc.aio.insecure_channel(llm_gateway)
@@ -588,15 +582,6 @@ async def _execute_cases(
     outcomes: list[ReportExplainCaseOutcome] = []
     try:
         for case in dataset.cases:
-            attempts_used, cost_used = _session_usage(conn, binding)
-            if attempts_used >= max_provider_attempts:
-                raise RuntimeError(
-                    "provider attempts 达到授权上限，停止后续样本"
-                )
-            if cost_used >= cost_limit_micro_usd:
-                raise RuntimeError(
-                    "provider 费用达到授权上限，停止后续样本"
-                )
             case_id = case["case_id"]
             case_binding = binding["case_runs"][case_id]
             started_at = time.monotonic()
@@ -668,6 +653,11 @@ async def _execute_cases(
                 raise RuntimeError(
                     f"{case_id}: {outcome.degradation_reason}"
                 )
+        attempts, cost = _session_usage(conn, binding)
+        if attempts > max_provider_attempts:
+            raise RuntimeError("provider attempts 超过授权上限")
+        if cost > cost_limit_micro_usd:
+            raise RuntimeError("provider 费用超过授权上限")
         return outcomes
     finally:
         if channel is not None:

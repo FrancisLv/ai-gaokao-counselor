@@ -45,10 +45,14 @@ class _LedgerResult:
 
 
 class _LedgerConnection:
+    def __init__(self, *, attempts: int = 0, cost: int = 0):
+        self._attempts = attempts
+        self._cost = cost
+
     def execute(self, _sql, _params=()):
         return _LedgerResult({
-            "attempts": 0,
-            "cost_micro_usd": 0,
+            "attempts": self._attempts,
+            "cost_micro_usd": self._cost,
             "calls": 0,
         })
 
@@ -219,6 +223,60 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
         self.assertEqual(query.scope.province, "湖南")
         self.assertEqual(query.scope.category, "物理类")
         self.assertEqual(query.scope.batch, "本科批")
+
+    def test_no_evidence_case_runs_at_exhausted_provider_attempts(self):
+        from eval.report_explain_eval import (
+            ReportExplainEvalDataset,
+        )
+
+        loaded = load_report_explain_eval_dataset(DATASET_V025)
+        case = next(
+            item
+            for item in loaded.cases
+            if item["case_id"] == "rex-219"
+        )
+        dataset = ReportExplainEvalDataset(
+            manifest=loaded.manifest,
+            cases=(case,),
+            parent_report=loaded.parent_report,
+            eligibility_artifact=loaded.eligibility_artifact,
+            policy_evidence=loaded.policy_evidence,
+        )
+        binding = {
+            "release_id": dataset.manifest["release_id"],
+            "principal_id": "eval-policy",
+            "session_id": str(UUID(int=1)),
+            "parent_result_version": str(UUID(int=2)),
+            "case_runs": {
+                case["case_id"]: {
+                    "run_id": str(UUID(int=3)),
+                    "result_version": str(UUID(int=4)),
+                },
+            },
+        }
+        model = _ScriptedPlanModel()
+        outcomes = asyncio.run(
+            RUNNER._execute_cases(
+                dataset=dataset,
+                binding=binding,
+                conn=_LedgerConnection(attempts=36),
+                llm_gateway="unused",
+                max_provider_attempts=36,
+                cost_limit_micro_usd=1_300_000,
+                report_explain_contract_version=(
+                    "report-explain-v3"
+                ),
+                model=model,
+                policy_retriever=_RecordingNoEvidenceRetriever(),
+            )
+        )
+
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(
+            outcomes[0].explanation_status,
+            "INSUFFICIENT_EVIDENCE",
+        )
+        self.assertEqual(model.plans, [])
 
     def test_real_execution_refuses_unsigned_dataset(self):
         with tempfile.TemporaryDirectory() as directory:
