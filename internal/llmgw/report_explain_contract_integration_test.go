@@ -261,6 +261,53 @@ func TestReportExplainRegisteredContractCallsProviderOnce(t *testing.T) {
 	}
 }
 
+func TestReportExplainPolicyTermsReachProvider(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	seedReportExplainGovernance(
+		t, fixture, true, true, true,
+	)
+	provider := &fakeProvider{response: llmgw.ProviderResponse{
+		Content:      `{"action":"READY_TO_ANSWER","tool_calls":[]}`,
+		InputTokens:  10,
+		OutputTokens: 5,
+		FinishReason: "STOP",
+		UsageStatus:  llmgw.ProviderUsageTrusted,
+	}}
+	client := fixture.chatClient(t, provider)
+	req := reportExplainChatRequest(
+		fixture,
+		"logical-report-explain-policy-terms",
+		`{"recent_messages":[]}`,
+	)
+	req.Messages = []*llmgwv1.Msg{{
+		Role: "user",
+		Content: "北京工业大学 203专业组对色盲、色弱或健康状况有哪些限制？",
+	}}
+	req.PromptVariables["facts_json"] =
+		`[{"fact_id":"policy.evidence.charter.source",` +
+			`"text":"色盲、色弱谨慎填报的专业：生物工程。"}]`
+	req.PromptVariables["tool_results_json"] =
+		`[{"fact_id":"policy.evidence.charter.source",` +
+			`"text":"学校原则上不予录取健康状况不符合相关专业录取要求的考生。",` +
+			`"evidence_ids":["evidence-1"]}]`
+	req.PromptVariables["previous_tool_calls_json"] =
+		`[{"name":"search_bound_policy",` +
+			`"arguments":{"query_text":"色盲、色弱或健康状况"}}]`
+
+	if _, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		req,
+	); err != nil {
+		t.Fatalf("公开政策术语未到达 provider: %v", err)
+	}
+	if calls := provider.callsSnapshot(); len(calls) != 1 {
+		t.Fatalf(
+			"report_explain 政策请求 provider calls = %d, want 1",
+			len(calls),
+		)
+	}
+}
+
 func TestReportExplainSensitiveContextNeverCallsProvider(t *testing.T) {
 	fixture := newLLMTestFixture(t)
 	seedReportExplainGovernance(

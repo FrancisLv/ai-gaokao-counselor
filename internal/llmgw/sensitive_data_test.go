@@ -23,6 +23,120 @@ func TestProfileIntakeRejectsSensitiveTextAndPromptVariables(t *testing.T) {
 	}
 }
 
+func TestReportExplainAllowsPolicyTermsButRejectsPersonalFacts(t *testing.T) {
+	allowed := governedRequest{
+		Role:               "report_explain",
+		DataClassification: dataClassPrincipalData,
+		Messages: []ProviderMessage{{
+			Role: "user",
+			Content: "北京工业大学 203专业组对色盲、色弱或健康状况有哪些限制？",
+		}},
+		PromptVariables: map[string]string{
+			"facts_json": `[{"fact_id":"policy.evidence.charter.source",` +
+				`"text":"色盲、色弱谨慎填报的专业：生物工程。"}]`,
+			"tool_results_json": `[{"fact_id":"policy.evidence.charter.source",` +
+				`"text":"学校原则上不予录取健康状况不符合相关专业录取要求的考生。",` +
+				`"evidence_ids":["evidence-1"]}]`,
+			"previous_tool_calls_json": `[{"name":"search_bound_policy",` +
+				`"arguments":{"query_text":"色盲有哪些限制？"}}]`,
+			"conversation_context_json": `{"recent_messages":[` +
+				`{"role":"ASSISTANT","text":"招生章程规定色盲考生限报。"}]}`,
+		},
+	}
+	if err := rejectUnsafeInput(allowed); err != nil {
+		t.Fatalf("公开章程政策问题和证据被误拦截: %v", err)
+	}
+	if err := rejectUnsafeRenderedMessages(
+		"report_explain",
+		dataClassPrincipalData,
+		[]ProviderMessage{
+			{
+				Role:    "system",
+				Content: "只依据公开招生章程回答政策问题。",
+			},
+			{
+				Role:    "user",
+				Content: "北京工业大学 203专业组对色盲、色弱或健康状况有哪些限制？",
+			},
+		},
+	); err != nil {
+		t.Fatalf("公开政策问题在模板渲染后被误拦截: %v", err)
+	}
+
+	rejected := []struct {
+		name   string
+		mutate func(*governedRequest)
+	}{
+		{
+			name: "personal_health_statement",
+			mutate: func(req *governedRequest) {
+				req.Messages = []ProviderMessage{{
+					Role:    "user",
+					Content: "我色盲，能报北京工业大学 203专业组吗？",
+				}}
+			},
+		},
+		{
+			name: "personal_health_in_context",
+			mutate: func(req *governedRequest) {
+				req.PromptVariables["conversation_context_json"] =
+					`{"recent_messages":[{"role":"USER",` +
+						`"text":"我色弱，能报吗？"}]}`
+			},
+		},
+		{
+			name: "non_policy_fact_with_health_term",
+			mutate: func(req *governedRequest) {
+				req.PromptVariables["facts_json"] =
+					`[{"fact_id":"report.eligibility",` +
+						`"text":"色盲考生限报。"}]`
+			},
+		},
+		{
+			name: "policy_fact_with_direct_identifier",
+			mutate: func(req *governedRequest) {
+				req.PromptVariables["facts_json"] =
+					`[{"fact_id":"policy.evidence.charter.source",` +
+						`"text":"身份证 11010519491231002X"}]`
+			},
+		},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			req := allowed
+			req.PromptVariables = make(map[string]string, len(allowed.PromptVariables))
+			for key, value := range allowed.PromptVariables {
+				req.PromptVariables[key] = value
+			}
+			tc.mutate(&req)
+			if err := rejectUnsafeInput(req); err == nil {
+				t.Fatal("个人敏感事实或直接身份标识未被拦截")
+			}
+		})
+	}
+}
+
+func TestReportExplainProviderOutputKeepsPublicPolicyTerms(t *testing.T) {
+	allowed := providerResult{
+		Content: `{"blocks":[{"text":"色盲、色弱考生谨慎填报相关专业。"}]}`,
+	}
+	if containsUnsafeProviderOutput(
+		"report_explain",
+		dataClassPrincipalData,
+		allowed,
+	) {
+		t.Fatal("公开章程政策输出被误拦截")
+	}
+	blocked := providerResult{Content: "我色盲，可以报考吗？"}
+	if !containsUnsafeProviderOutput(
+		"report_explain",
+		dataClassPrincipalData,
+		blocked,
+	) {
+		t.Fatal("个人健康事实输出未被拦截")
+	}
+}
+
 func TestRuleExtractAllowsPublicPolicyFactsButRejectsIdentifiers(t *testing.T) {
 	sourceText := "色觉异常考生不得报考临床医学。招生咨询电话：" +
 		"010-12345678，邮箱：admissions@example.edu.cn。"

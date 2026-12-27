@@ -1,6 +1,7 @@
 package llmgw
 
 import (
+	"encoding/json"
 	"regexp"
 	"sort"
 	"strconv"
@@ -82,7 +83,113 @@ var rawSensitiveFactPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(?:性别|户籍|学籍)\s*(?:为|是|[:：=])\s*[^，,。；;\n]{1,40}`),
 }
 
+var reportExplainPersonalSensitivePattern = regexp.MustCompile(
+	`(?i)(?:我|我的|本人|我孩子|我的孩子|孩子|考生本人|自己|自己的)` +
+		`(?:是|为|有|患有|属于|被诊断|确诊|检查发现|查出|最近|今年|去年|是否){0,3}` +
+		`[\s，,。;；:：]{0,2}` +
+		`(?:色盲|色弱|红绿色盲|红绿色弱|近视|远视|散光|失明|残疾|乙肝|心脏病|哮喘|过敏|怀孕|病史|` +
+		`健康(?:状况|情况|结果)?|体检(?:结果|结论|报告)?|色觉|辨色力|视力)`,
+)
+
+var reportExplainRawSensitivePatterns = []*regexp.Regexp{
+	reportExplainPersonalSensitivePattern,
+	regexp.MustCompile(`(?i)(?:裸眼|矫正)?视力\s*(?:为|是|[:：=])\s*[0-9]+(?:\.[0-9]+)?`),
+	regexp.MustCompile(`(?i)(?:色觉|辨色力)\s*(?:为|是|[:：=])\s*(?:正常|异常)`),
+	regexp.MustCompile(`(?i)(?:健康|体检)(?:状况|情况|结果|报告)?\s*(?:为|是|[:：=])\s*[^，,。；;\n]{1,40}`),
+	regexp.MustCompile(`(?i)(?:性别|户籍|学籍)\s*(?:为|是|[:：=])\s*[^，,。；;\n]{1,40}`),
+}
+
+type reportExplainFactPrompt struct {
+	FactID      string   `json:"fact_id"`
+	Text        string   `json:"text"`
+	EvidenceIDs []string `json:"evidence_ids"`
+}
+
+func reportExplainStringUnsafe(value string) bool {
+	candidates := []string{value}
+	if decoded, ok := decodeJSONEscapedString(value); ok {
+		candidates = append(candidates, decoded)
+	}
+	for _, candidate := range candidates {
+		if containsDirectIdentifier(candidate) {
+			return true
+		}
+		for _, pattern := range reportExplainRawSensitivePatterns {
+			if pattern.MatchString(candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func reportExplainFactPromptUnsafe(value string) bool {
+	var facts []reportExplainFactPrompt
+	if err := json.Unmarshal([]byte(value), &facts); err != nil {
+		return true
+	}
+	for _, fact := range facts {
+		if containsDirectIdentifier(fact.FactID) {
+			return true
+		}
+		for _, evidenceID := range fact.EvidenceIDs {
+			if containsDirectIdentifier(evidenceID) {
+				return true
+			}
+		}
+		if strings.HasPrefix(fact.FactID, "policy.evidence.") {
+			if containsUnsafePublicDocumentStringValues(
+				[]string{fact.Text},
+			) {
+				return true
+			}
+			continue
+		}
+		if containsUnsafeStringValues([]string{fact.Text}) {
+			return true
+		}
+	}
+	return false
+}
+
+func rejectUnsafeReportExplainInput(req governedRequest) error {
+	if reportExplainStringUnsafe(req.TraceID) {
+		return sensitiveInputNotAllowed()
+	}
+	for _, message := range req.Messages {
+		if containsUnsafeStringValues([]string{message.Role}) ||
+			reportExplainStringUnsafe(message.Content) {
+			return sensitiveInputNotAllowed()
+		}
+	}
+	keys := make([]string, 0, len(req.PromptVariables))
+	for key := range req.PromptVariables {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if reportExplainStringUnsafe(key) {
+			return sensitiveInputNotAllowed()
+		}
+		value := req.PromptVariables[key]
+		switch key {
+		case "facts_json", "tool_results_json":
+			if reportExplainFactPromptUnsafe(value) {
+				return sensitiveInputNotAllowed()
+			}
+		default:
+			if reportExplainStringUnsafe(value) {
+				return sensitiveInputNotAllowed()
+			}
+		}
+	}
+	return nil
+}
+
 func rejectUnsafeInput(req governedRequest) error {
+	if req.Role == "report_explain" {
+		return rejectUnsafeReportExplainInput(req)
+	}
 	values := make([]string, 0, len(req.Messages)+len(req.PromptVariables)+2)
 	values = append(values, req.TraceID)
 	for _, message := range req.Messages {
@@ -136,6 +243,15 @@ func rejectUnsafeRenderedMessages(
 			)
 		}
 		values = append(values, message.Role, message.Content)
+	}
+	if role == "report_explain" {
+		for _, message := range messages {
+			if containsUnsafeStringValues([]string{message.Role}) ||
+				reportExplainStringUnsafe(message.Content) {
+				return sensitiveInputNotAllowed()
+			}
+		}
+		return nil
 	}
 	unsafe := containsUnsafeStringValues(values)
 	if isPublicDocumentRole(role) && dataClass == dataClassPublicData {
@@ -232,6 +348,16 @@ func containsUnsafeProviderOutput(
 		result.ProviderRequestID,
 		result.FinishReason,
 	}
+	if role == "report_explain" {
+		for _, value := range values {
+			if reportExplainStringUnsafe(value) {
+				return true
+			}
+		}
+		return containsUnsafeReportExplainStructuredValue(
+			result.StructuredOutput,
+		)
+	}
 	if isPublicDocumentRole(role) && dataClass == dataClassPublicData {
 		return containsUnsafePublicDocumentStringValues(values) ||
 			containsUnsafePublicDocumentStructuredValue(
@@ -242,6 +368,27 @@ func containsUnsafeProviderOutput(
 		return true
 	}
 	return containsUnsafeStructuredValue(result.StructuredOutput)
+}
+
+func containsUnsafeReportExplainStructuredValue(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		return reportExplainStringUnsafe(typed)
+	case []any:
+		for _, item := range typed {
+			if containsUnsafeReportExplainStructuredValue(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		for key, item := range typed {
+			if reportExplainStringUnsafe(key) ||
+				containsUnsafeReportExplainStructuredValue(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isPublicDocumentRole(role string) bool {
