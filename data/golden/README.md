@@ -111,8 +111,9 @@ provider attempts、费用 `41,558 USD_MICRO`；原 `v0.2.4/` 状态文件继续
 `eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`
 20/20 机械硬门禁通过、16/16 可回答样本由 Francis 逐条审阅通过，真实执行 36 次
 provider attempts、费用 `79,395 USD_MICRO`，基线状态为 `COMPLETED`；原 `v0.2.6/`
-状态文件继续保持 `NOT_RUN`，未原地修改。该 release 尚未激活，当前 active 仍为
-`rel_vp_0d2ccb26cfae2855e1c22628`。
+状态文件继续保持 `NOT_RUN`，未原地修改。该 release 已通过五类证据发布签核并经
+operation 9 激活，当前 active release 为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`；
+旧 release 保持历史记录不变。
 
 专用验收库的 STAGING release `rel_vp_d5061c4067507029d069c417` 另派生绑定目录
 `report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：继承已签核

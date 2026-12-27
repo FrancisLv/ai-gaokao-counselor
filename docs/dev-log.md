@@ -17943,3 +17943,31 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
 
 - 目标 release 仍为 `STAGING`，active release 仍为
   `rel_vp_0d2ccb26cfae2855e1c22628`；尚未执行 `versioned-release-activate`。
+
+## 541. Ticket #145 v0.2.6 发布并切换为 active release
+
+**日期与范围**：2026-12-27。Francis 确认启用后，对专用验收库执行五类证据校验与
+`versioned-release-activate`。没有新增模型调用，没有修改历史 release、报告或解释。
+
+### 激活结果
+
+- 操作：`ACTIVATE`，`operation_id=9`，`operator_id=Francis`，记录时间
+  `2026-12-27T21:03:46.252754+08:00`。
+- `previous_release_id`：`rel_vp_0d2ccb26cfae2855e1c22628`。
+- 目标 release：`rel_vp_844b0bc4a4f485e3f4f9d2b3`，状态 `PUBLISHED`；当前
+  `active_release_id` 即该 release。
+- 五类证据包哈希：
+  `c3044fa960a7f7e33d36000ecb7bd180295827c582e2b1164fa089a7e7cd77bd`。
+- 运行时契约：`weighted-hit-v2` / `weighted-hit-v2-defaults` /
+  `report-explain-v3`；政策快照 SHA-256：
+  `b8daa4b567bb51951fff2548bd05eda7fa760a97de4d2647ce40d5de0e73b741`。
+- 最终解释 EvalRun：
+  `eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`；
+  20/20 契约通过、16/16 可回答样本人工通过、36 次 provider attempts、费用
+  `79,395 USD_MICRO`。
+
+### 状态
+
+- 专用验收库当前 active release 为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`；旧
+  `rel_vp_0d2ccb26cfae2855e1c22628` 保持历史记录不变。
+- 未执行回滚；下一步可基于新 active release 新建 run 进行人工验收。

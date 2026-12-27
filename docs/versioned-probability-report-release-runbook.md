@@ -311,6 +311,7 @@ run；同一激活证据在回滚后不能重放覆盖较新切换。原 `v0.2.3
 通过、16/16 可回答样本由 Francis 人工通过、36 次 provider attempts、费用
 `79,395 USD_MICRO`；最终 EvalRun 为
 `eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`，
-`release_gate=PASS`、`authoritative_quality=true`。五类证据与人工发布签核已完成
-只读干跑校验，该 release 尚未执行 `versioned-release-activate`，当前 active 仍为
-`rel_vp_0d2ccb26cfae2855e1c22628`。
+`release_gate=PASS`、`authoritative_quality=true`。五类证据与人工发布签核校验
+通过后，operation 9 `ACTIVATE` 将 active 从
+`rel_vp_0d2ccb26cfae2855e1c22628` 切换为该 release；原 `v0.2.6/` 状态文件保持
+`NOT_RUN`，历史报告及其解释保持不变。

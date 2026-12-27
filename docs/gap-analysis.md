@@ -159,9 +159,9 @@
 > 对健康体检兜底条款补齐同一分块上下文与确定性解释。v0.2.5 已签核并在授权
 > batch2 中完成 36 次真实模型调用，EvalRun 仍待人工审阅；review 中进一步发现
 > 条款相关性、医学类风险提醒遗漏和硬性专业名单过宽问题，已由
-> `v0.2.6` 固化修正后的完整证据与预期回答并完成签核。新 STAGING 快照与业务 release
-> 仍保持未激活；v0.2.6 已完成 STAGING 绑定、真实评测和人工逐条审阅，最终
-> EvalRun 通过 release gate；正式
+> `v0.2.6` 固化修正后的完整证据与预期回答并完成签核。v0.2.6 已完成 STAGING
+> 绑定、真实评测、人工逐条审阅及五类证据发布签核，并经 operation 9 激活为当前
+> active release；正式
 > `charter_revision → policy_chunk → release` 数据链仍待完成。
 
 ### 1.3 算法与方案（FR-12 ~ FR-17）
@@ -369,7 +369,7 @@
 - `data/golden/report-explain-hunan-2025-v0.2.5-draft/` — 政策问答评测草稿：保留 v0.2.4 原 12 条并新增 8 条真实 2025 招生章程样本、中文审阅稿与 `policy-evidence` fixture；契约回放 20/20、16 条可回答答案质量通过，`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`，真实模型基线 `NOT_RUN`
 - `data/golden/report-explain-hunan-2025-v0.2.6-draft/` — 在已签核 v0.2.5 基础上恢复真实完整政策证据片段，固化硬性专业名单与候选专业组相交、宽泛类别风险提醒由教育部专业目录兜底、同编号按句筛选的口径；修正 `rex-214` 医学类提醒和 `rex-215` 112 专业组条款相关性；当前 `PENDING_SIGNOFF`，历史 `v0.2.5` 保持不变
 - `data/golden/report-explain-hunan-2025-v0.2.6/` — 由 Francis 于 2026-12-27 签核的正式政策条款相关性版本：20 条契约回放 20/20、`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`；原 `v0.2.6-draft`、`v0.2.5` 均保持不可变，真实模型基线仍为 `NOT_RUN`
-- `data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/` — 目标 STAGING release 的签核绑定副本：20/20 机械硬门禁通过、16/16 可回答样本经 Francis 真实人工审阅通过，最终持久化 EvalRun `eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`，36 次 provider attempts，总费用 `79,395 USD_MICRO`；`release_gate=PASS`，尚未激活
+- `data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/` — 目标 STAGING release 的签核绑定副本：20/20 机械硬门禁通过、16/16 可回答样本经 Francis 真实人工审阅通过，最终持久化 EvalRun `eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`，36 次 provider attempts，总费用 `79,395 USD_MICRO`；`release_gate=PASS`；经 operation 9 激活，当前 active release 即此版本
 - `data/golden/history-probability-hunan-2025-v0.1.1/` / `internal/algo/goldeneval` / `cmd/history-probability-eval` — 已签核历史估计概率 golden：可信度、策略门禁、计划备注异常、单调性、1%–99% 边界、v1 兼容与 v1→v2 分布/档位变化门禁；`v0.1.0-draft` 与 `v0.1.1-draft` 原样保留
 - `migrations/154_runtime_release_operations.sql` / `services/orchestrator/app/run_lifecycle/release_runtime.py` / `scripts/manage_versioned_release.py` / `scripts/versioned_release_content.py` / `scripts/versioned_release_contracts.py` / `scripts/versioned_release_cli.py` — release-bound 算法/参数/解释契约与实际阈值、五类证据门禁、全零/脏工作树/跨身份失败关闭、内容哈希 STAGING release、追加式 PUBLISH/ACTIVATE/ROLLBACK 与历史只读回退
 - `docs/adr/0119-report-explanation-uses-deterministic-basis.md` / `0120-separate-historical-probability-confidence-and-hit-strength.md` / `0121-explicit-evidence-gated-runtime-release.md` / `docs/versioned-probability-report-release-runbook.md` — 确定性解释、概率/可信度分离与证据门禁发布回滚的决策和运营流程

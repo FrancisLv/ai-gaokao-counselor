@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -89,7 +89,8 @@ data/golden/report-explain-hunan-2025-v0.2.6/
 - 36 次 provider attempts，总费用 `79,395 USD_MICRO`；
 - `hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`；
 - 绑定目录的 `real-model-baseline-status.json` 已更新为 `COMPLETED`；原正式
-  `v0.2.6/` 状态保持 `NOT_RUN`，目标 release 尚未激活。
+  `v0.2.6/` 状态保持 `NOT_RUN`，该目标 release 经 operation 9 激活，当前 active
+  release 即此版本。
 
 `CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
 `reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺历史估计
