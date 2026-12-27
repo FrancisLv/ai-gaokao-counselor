@@ -18080,3 +18080,35 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
 - v0.2.6 绑定数据集离线契约回放：20/20，`hard_gate=PASS`；
 - 使用验收库真实父报告与真实政策检索的离线复现确认输出不再降级、引用条款正确且
   不含“第一章 总则”或整份报告通用免责声明。
+
+## 544. Ticket #145 解除验收会话 MODEL_BUDGET_EXHAUSTED
+
+**日期与范围**：2026-12-27。Francis 在修复后的同一验收会话中再次询问政策问题，
+返回 `MODEL_BUDGET_EXHAUSTED`。本轮定位为会话级预算 scope 的实际用量与保守预留
+之和超过默认上限；没有修改 LLM Gateway 预算契约，没有调用真实模型。
+
+### 根因
+
+- 最新 run：`09406495-7be8-46cb-a860-9b02c9a60b13`；政策检索和候选工具均成功，
+  已得到 4 条政策证据，最终确定性答案内容正确，但第二次模型规划调用被 Gateway 在
+  provider 调用前拒绝，因此结果标记 `degraded=true`、
+  `degradation_reason=MODEL_BUDGET_EXHAUSTED`。
+- 该会话预算 scope：`1c1daa1b-ba4b-43d8-a1da-124c5c72875a`；默认
+  `token_limit=50,000`、`cost_limit_micro_usd=150,000`。调用前实际已结算
+  `13,972` tokens / `20,917 USD_MICRO`，预留为零。
+- Gateway 按契约使用 UTF-8 字节上界和 `max_attempts=2` 做预留；下一轮规划预计
+  预留约 40,440 tokens，`13,972 + 40,440 = 54,412 > 50,000`，因此以
+  `BUDGET_EXCEEDED` 失败关闭。费用上限仍有约 129,083 USD_MICRO 余量，不是费用
+  耗尽。
+- 默认会话预算与保守预留比例为产品治理契约，不修改默认值；本次属于手动验收
+  会话需要多次连续解释，按验收脚本的每轮预算惯例为该会话单独扩充 token 上限。
+
+### 调整与验证
+
+- 仅将当前验收会话 `603a891f-c843-497a-8388-70d7c38f589c` 的
+  `token_limit` 从 `50,000` 调整为 `100,000`；`cost_limit_micro_usd` 保持
+  `150,000` 不变，产品默认仍为 `50,000 / 150,000`。
+- 调整前确认该 scope 为 `ACTIVE`、无预留且没有运行中的 run；调整后回读：
+  `token_limit=100,000`、`cost_limit_micro_usd=150,000`、
+  `provider_tokens_settled=13,972`、实际成本 `20,917 USD_MICRO`。
+- 本轮没有新增 provider 调用；用户重新提问后由正常模型调用流程验证。
