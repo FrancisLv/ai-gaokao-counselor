@@ -173,7 +173,10 @@ def evaluation_binding(
         "https://ai-gaokao-counselor.local/eval/report-explain/"
         f"{release_id}"
     )
-    session_id = uuid5(NAMESPACE_URL, base_uri)
+    session_id = uuid5(
+        NAMESPACE_URL,
+        f"{base_uri}/{batch_id}/session",
+    )
     parent_result_version = uuid5(
         NAMESPACE_URL,
         f"{base_uri}/parent-report",

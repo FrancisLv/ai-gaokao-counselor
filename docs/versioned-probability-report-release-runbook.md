@@ -172,6 +172,9 @@ $PY scripts/run_report_explain_real_eval.py \
 显式传入上一步输出的 release、主体、会话和 attempt 上限；该模式只允许匹配的
 `report_explain` 调用，单次逻辑调用最多 1 次 provider attempt，并在账本事务中
 硬限制总尝试次数。模型 key 仍只由 LLM Gateway 环境读取。
+每个 `batch_id` 使用独立且确定性的评测 `session_id`、预算作用域和 run 身份；
+不得复用已耗尽 attempts 的旧会话。重新获得明确授权后应使用新批次，旧批次的
+账本和结果保持不变。
 
 临时网关只绑定本机回环地址，执行完毕后立即停止：
 

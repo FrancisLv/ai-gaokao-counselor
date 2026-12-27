@@ -251,7 +251,32 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
             dataset,
             batch_id="batch-1",
         )
+        different_batch = RUNNER.evaluation_binding(
+            dataset,
+            batch_id="batch-2",
+        )
         self.assertEqual(first, second)
+        self.assertNotEqual(
+            first["session_id"],
+            different_batch["session_id"],
+        )
+        self.assertEqual(
+            set(first["case_runs"]),
+            set(different_batch["case_runs"]),
+        )
+        self.assertTrue(
+            {
+                item["run_id"]
+                for item in first["case_runs"].values()
+            }.isdisjoint(
+                {
+                    item["run_id"]
+                    for item in different_batch[
+                        "case_runs"
+                    ].values()
+                }
+            )
+        )
         self.assertEqual(
             first["release_id"],
             "rel_vp_d5061c4067507029d069c417",
