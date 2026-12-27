@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 报告内政策问答、真实快照装载与 v0.2.6-draft 专业组相关性优化已实现；v0.2.5 已签核，下一版待人工审阅与重新签核 |
+| 状态 | 报告内政策问答、真实快照装载与 v0.2.6 专业组相关性优化已实现并由 Francis 签核；真实模型评测与新 release 发布仍待单独确认 |
 | 上游 | [PRD v1.3](../prd.md) FR-08/FR-09、[ADR-0034](../adr/0034-charter-import-and-eligibility-review.md)、[ADR-0125](../adr/0125-release-pins-policy-snapshot.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md) |
 | 关联 | [Run Lifecycle](./run-lifecycle.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[LLM Gateway](./llm-gateway-contract.md) |
 
@@ -153,9 +153,9 @@
 
 ## 5. 评测与发布门禁
 
-已签核的 `v0.2.5` 保持不变。下一版从该版本派生
-`report-explain-hunan-2025-v0.2.6-draft`，保留 20 条样本，恢复真实完整政策检索
-片段，并把条款范围、硬性专业名单相交和宽泛类别风险提醒兜底纳入预期答案：
+已签核的 `v0.2.5` 保持不变。`report-explain-hunan-2025-v0.2.6` 已由 Francis 于
+2026-12-27 签核，保留 20 条样本，恢复真实完整政策检索片段，并把条款范围、
+硬性专业名单相交和宽泛类别风险提醒兜底纳入预期答案；原 `v0.2.6-draft` 保留不变：
 
 1. 北京工业大学 203专业组有哪些资格限制？
 2. 安徽医科大学 101专业组有哪些体检/色觉限制？
@@ -192,7 +192,7 @@ hybrid 检索，逐条确认检索证据覆盖已审阅的标题、章节和原�
 `section_path`。绑定时必须继续精确匹配学校、章程标题、发布单位、来源 URI 和
 归一化原文；章节路径则按“章节标题一致、期望条号被真实条号或范围覆盖、期望副标题
 出现在真实原文”做语义校验，并把真实快照的 `section_path` 写入绑定目录。
-v0.2.6-draft 的五条命中样本已恢复为目标真实快照的完整政策片段，并在契约回放中
+v0.2.6 的五条命中样本已恢复为目标真实快照的完整政策片段，并在契约回放中
 验证按候选专业组精确筛选，不伪造单条粒度。
 
 ## 6. 分阶段实施

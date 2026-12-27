@@ -17764,3 +17764,48 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
 
 - 需 Francis 审阅并签核 `report-explain-hunan-2025-v0.2.6-draft`，再创建新
   STAGING release、重新绑定与真实模型评测；不得复用 `v0.2.5` 旧 outcomes/EvalRun。
+
+## 537. Ticket #145 签核报告解释评测集 v0.2.6
+
+**日期与范围**：2026-12-27。Francis 审阅 `v0.2.6-draft` 后确认通过。本次将草稿
+机械复制为正式不可变版本 `report-explain-hunan-2025-v0.2.6`，补签核记录和状态
+元数据；原 `v0.2.6-draft`、已签核 `v0.2.5` 及全部历史目录保持不变。本轮不调用
+真实模型，不创建新 STAGING release 或绑定目录，不切换 active release。
+
+### 签核结果
+
+- 正式版本：`report-explain-hunan-2025-v0.2.6`
+- 签核人：Francis
+- 签核时间：`2026-12-27T20:42:22+08:00`
+- 状态：`SIGNED_OFF`
+- 20 条保存问题与预期回答：16 条正常回答、2 条澄清、2 条证据不足
+- `dataset_sha256`：
+  `768e23f1b8e0f32f69f81f2fcfd20d75bb209ba10ebcb460c213b9c50c4d58a8`
+- `policy_evidence_sha256`：
+  `5cbea515909707d736193f9260930f3222e13362af4cdfff05436bab746367d0`
+- `review_sha256`：
+  `15348653e48cdd141cff6d39180532df8a61bd5973ed50c4b44a3b337082fef4`
+- `signoff_record_sha256`：
+  `7050ae82b235c60858fe476f3128e6e3c25277e2b426979ad27c17df9e9b65c4`
+
+### 签核契约范围
+
+- `rex-213`、`rex-217` 只展示与北京工业大学 203 专业组直接相关的章程子条款；
+- `rex-214` 同时展示色盲色弱硬性限制、101 组医学相关专业的慎报提醒和体检复查
+  背景，不把风险提醒写成所有专业必然禁止；
+- `rex-215` 只展示六大类疾病通用提醒、命中 112 组内专业的显示器颜色识别提醒及
+  健康兜底，排除生物工程、动物科学、工商管理等无关专业名单；
+- `rex-216` 只展示明确包含建筑学的硬性限制，排除其他专业名单；
+- 硬性专业名单必须与当前组内专业相交；宽泛类别提醒继续由教育部专业目录兜底，
+  目录缺失或类别不确定时保留；
+- 数据集版本、fixture 哈希、审阅稿哈希和签核记录哈希全部一致。
+
+### 验证与后续
+
+- 签名版契约门禁通过：20/20、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`、`authoritative_quality=false`。
+- 真实模型基线状态仍为 `NOT_RUN`；本版本的 provider attempts、费用与 token
+  上限尚未单独确认，也未生成目标 release 绑定目录或真实 EvalRun。
+- 后续需 Francis 确认真实模型预算上限，再创建绑定目标政策快照的新 STAGING
+  release，生成 `v0.2.6-rel_vp_<suffix>` 绑定目录并重新执行完整真实评测；不得
+  复用 v0.2.5 的旧 outcomes/EvalRun。

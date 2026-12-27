@@ -128,20 +128,18 @@ BGE embedding，输出按原因统计跳过文档、拆分源块与生成/复用
 针对刚生成的 `RELEASE_ID` 创建签核版解释数据集和真实模型执行结果，并持久化
 EvalRun：
 
-先由 Francis 审阅并签核 `report-explain-hunan-2025-v0.2.5-draft`，形成正式
-`report-explain-hunan-2025-v0.2.5`。再将该已签核目录机械绑定到刚创建的
-`STAGING` release：
+`report-explain-hunan-2025-v0.2.6` 已由 Francis 签核。后续发布使用 v0.2.6，
+将该已签核目录机械绑定到刚创建的 `STAGING` release；v0.2.5 仅作为历史签核版本：
 
-> 注意：若代码已包含 v0.2.6 的条款相关性筛选（硬性专业名单与候选专业相交、
-> 医学类风险提醒由专业目录兜底），v0.2.5 的旧 rex-215 契约不再兼容。此时必须
-> 先审阅签核 `v0.2.6-draft`，再按新版本重新绑定 release、执行真实评测和人工审阅，
-> 不得复用 v0.2.5 的旧 outcomes 或旧 EvalRun。
+> 注意：v0.2.6 的条款相关性筛选（硬性专业名单与候选专业相交、医学类风险提醒由
+> 专业目录兜底）与 v0.2.5 的旧 rex-215 契约不兼容。不得复用 v0.2.5 的旧
+> outcomes 或旧 EvalRun。
 
 ```bash
 PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3
 $PY scripts/bind_report_explain_eval_release.py \
-  --dataset data/golden/report-explain-hunan-2025-v0.2.5 \
-  --output data/golden/report-explain-hunan-2025-v0.2.5-rel_vp_<release-suffix> \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.6 \
+  --output data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix> \
   --release-id '<target-staging-release-id>' \
   --dsn 'postgresql://...' \
   --confirmed-by Francis \
@@ -169,7 +167,7 @@ $PY scripts/bind_report_explain_eval_release.py \
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
-  --dataset data/golden/report-explain-hunan-2025-v0.2.5-rel_vp_<release-suffix> \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix> \
   --print-binding
 ```
 
@@ -200,11 +198,11 @@ CNY` 仍低于 10 元人民币），并拒绝通过参数提高该上限或 36 �
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
-  --dataset data/golden/report-explain-hunan-2025-v0.2.5-rel_vp_<release-suffix> \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix> \
   --dsn 'postgresql://...' \
   --llm-gateway 127.0.0.1:19001 \
   --output /authorized/real-model-outcomes.jsonl \
-  --batch-id spec141-20261227-batch1
+  --batch-id <authorized-batch-id>
 ```
 
 执行器只创建绑定额定 `STAGING` release 的合成 `BLOCKED/REPORT_EXPLAIN_EVAL`
@@ -218,7 +216,7 @@ provider 调用前静默降级，也不会使用契约 fixture 代替真实检�
 
 ```bash
 make report-explain-eval-real \
-  DATASET='data/golden/report-explain-hunan-2025-v0.2.5-rel_vp_<release-suffix>' \
+  DATASET='data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix>' \
   OUTCOMES='/authorized/real-model-outcomes.jsonl' \
   OUTPUT='/authorized/report-explain-real-baseline.json' \
   DSN='postgresql://...'
