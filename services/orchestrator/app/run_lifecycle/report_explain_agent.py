@@ -266,6 +266,17 @@ _POLICY_HEALTH_CATCH_ALL_EXPLANATION = (
 )
 _POLICY_EXCERPT_MAX_CHARS = 320
 _POLICY_SHORT_ADJACENT_PARAGRAPH_CHARS = 80
+_POLICY_FACT_BINDING_THRESHOLD = 0.72
+_POLICY_FACT_BINDING_MARGIN = 0.12
+_RECOVERABLE_POLICY_MODEL_REASONS = frozenset({
+    "MODEL_OUTPUT_CONTAINS_DIGITS",
+    "MODEL_OUTPUT_CONTAINS_NUMBER",
+    "MODEL_OUTPUT_POLICY_CLASSIFICATION",
+    "MODEL_WITHOUT_FACTS",
+    "POLICY_EVIDENCE_REQUIRED",
+    "CANDIDATE_BUNDLE_REQUIRED",
+    "MODEL_SUMMARY_REQUIRED",
+})
 _CONTEXT_REFERENCE_PATTERN = re.compile(
     r"(?<!其)它(?:们)?|这所学校|这所大学|这个学校|"
     r"这所院校|这个院校|该校|该院校|那个学校|那个大学|"
@@ -1992,24 +2003,70 @@ class ReportExplanationAgent:
                         ),
                     )
                 )
-                payload = _render_model_answer(
-                    draft=draft,
-                    fact_bundle=fact_bundle,
-                    result_version=result_version,
-                    parent_result_version=parent_result_version,
-                    required_fact_prefix=(
-                        _candidate_fact_prefix(
-                            candidate_resolution.candidate_ref
-                        )
-                        if candidate_resolution.status == "RESOLVED"
-                        else None
-                    ),
-                    require_policy_evidence=policy_attempted,
-                    extra_limitations=tuple(
-                        state.get("policy_limitations", ())
-                    ),
-                    tier_skeleton=tier_skeleton,
+                policy_draft = (
+                    _without_candidate_eligibility_policy_blocks(
+                        draft,
+                        fact_bundle,
+                    )
+                    if policy_attempted
+                    else draft
                 )
+                try:
+                    payload = _render_model_answer(
+                        draft=policy_draft,
+                        fact_bundle=fact_bundle,
+                        result_version=result_version,
+                        parent_result_version=(
+                            parent_result_version
+                        ),
+                        required_fact_prefix=(
+                            _candidate_fact_prefix(
+                                candidate_resolution.candidate_ref
+                            )
+                            if candidate_resolution.status
+                            == "RESOLVED"
+                            else None
+                        ),
+                        require_policy_evidence=policy_attempted,
+                        extra_limitations=tuple(
+                            state.get("policy_limitations", ())
+                        ),
+                        tier_skeleton=tier_skeleton,
+                    )
+                except ReportExplainRejected as exc:
+                    recovered_fact_id = (
+                        _recoverable_policy_fact_id(
+                            draft=policy_draft,
+                            fact_bundle=fact_bundle,
+                            failure_reason=exc.reason,
+                        )
+                        if policy_attempted
+                        else ""
+                    )
+                    recovered = (
+                        _deterministic_policy_answer_payload(
+                            result_version=result_version,
+                            parent_result_version=(
+                                parent_result_version
+                            ),
+                            fact_bundle=fact_bundle,
+                            resolution=candidate_resolution,
+                            failure_reason="",
+                            extra_limitations=tuple(
+                                state.get(
+                                    "policy_limitations",
+                                    (),
+                                )
+                            ),
+                            selected_fact_id=recovered_fact_id,
+                            degraded=False,
+                        )
+                        if recovered_fact_id
+                        else None
+                    )
+                    if recovered is None:
+                        raise
+                    payload = recovered
             except ReportExplainUnavailable as exc:
                 payload = failed_payload(exc.reason)
             except ReportExplainRejected as exc:
@@ -5702,7 +5759,7 @@ def _policy_excerpt_for_question(
     max_chars: int = _POLICY_EXCERPT_MAX_CHARS,
 ) -> tuple[str, bool]:
     cleaned = str(excerpt or "").strip()
-    if not cleaned or len(cleaned) <= max_chars:
+    if not cleaned:
         return cleaned, False
     paragraphs = [
         paragraph.strip()
@@ -5711,16 +5768,19 @@ def _policy_excerpt_for_question(
     ]
     if len(paragraphs) <= 1:
         return cleaned, False
+    flattened = " ".join(paragraphs)
+    if len(cleaned) <= max_chars:
+        return flattened, False
     required_groups = policy_constraint_groups(query_text)
     if not required_groups:
-        return cleaned, False
+        return flattened, False
     relevant = [
         index
         for index, paragraph in enumerate(paragraphs)
         if policy_constraint_groups(paragraph) & required_groups
     ]
     if not relevant:
-        return cleaned, False
+        return flattened, False
     first_relevant, last_relevant = relevant[0], relevant[-1]
     selected = {last_relevant}
 
@@ -5790,6 +5850,191 @@ def _policy_fact_text(
     if source:
         text += f"（来源：{source}）"
     return text
+
+
+def _normalized_policy_model_text(text: str) -> str:
+    without_facts = _FACT_PLACEHOLDER.sub("", str(text or ""))
+    return re.sub(
+        r"[^\u4e00-\u9fffA-Za-z0-9]+",
+        "",
+        without_facts.casefold(),
+    )
+
+
+def _policy_fact_model_match_score(
+    text: str,
+    fact_text: str,
+) -> float:
+    model_text = _normalized_policy_model_text(text)
+    fact = _normalized_policy_model_text(fact_text)
+    if not model_text or not fact:
+        return 0.0
+    if model_text in fact or fact in model_text:
+        return 1.0
+    if len(model_text) < 2 or len(fact) < 2:
+        return 0.0
+    model_bigrams = {
+        model_text[index:index + 2]
+        for index in range(len(model_text) - 1)
+    }
+    fact_bigrams = {
+        fact[index:index + 2]
+        for index in range(len(fact) - 1)
+    }
+    if not model_bigrams:
+        return 0.0
+    return len(model_bigrams & fact_bigrams) / len(model_bigrams)
+
+
+def _without_candidate_eligibility_policy_blocks(
+    draft: ReportAnswerDraft,
+    fact_bundle: ReportFactBundle | None,
+) -> ReportAnswerDraft:
+    """政策回答不复述父报告中的“资格核验”摘要。"""
+    if fact_bundle is None or not draft.blocks:
+        return draft
+    fact_map = fact_bundle.fact_map
+    eligibility_facts = tuple(
+        fact
+        for fact in fact_map.values()
+        if not fact.fact_id.startswith("policy.evidence.")
+        and fact.fact_id.endswith(".eligibility")
+    )
+    if not eligibility_facts:
+        return draft
+    kept: list[ReportAnswerBlockDraft] = []
+    changed = False
+    for block in draft.blocks:
+        placeholder_ids = _FACT_PLACEHOLDER.findall(block.text)
+        only_eligibility_placeholders = not placeholder_ids or all(
+            fact_id in fact_map
+            and not fact_id.startswith("policy.evidence.")
+            and fact_id.endswith(".eligibility")
+            for fact_id in placeholder_ids
+        )
+        if only_eligibility_placeholders:
+            if any(
+                _policy_fact_model_match_score(
+                    block.text,
+                    fact.text,
+                ) >= _POLICY_FACT_BINDING_THRESHOLD
+                for fact in eligibility_facts
+            ):
+                changed = True
+                continue
+        kept.append(block)
+    if not changed:
+        return draft
+    return ReportAnswerDraft(
+        status=draft.status,
+        blocks=tuple(kept),
+        limitations=draft.limitations,
+        suggested_followups=draft.suggested_followups,
+    )
+
+
+def _policy_model_draft_has_unsafe_recovery_content(
+    draft: ReportAnswerDraft,
+) -> bool:
+    for block in draft.blocks:
+        text = block.text
+        if (
+            _SQL_STATEMENT_PATTERN.search(text)
+            or _POSITIVE_GUARANTEE_PATTERN.search(text)
+            or _POLICY_INTERNAL_USER_COPY_PATTERN.search(text)
+            or _PERSONAL_ELIGIBILITY_ASSERTION_PATTERN.search(text)
+            or _POLICY_ELIGIBILITY_STATUS_PATTERN.search(text)
+            or _POLICY_NO_RESTRICTION_PATTERN.search(text)
+            or _RANKING_REWRITE_PATTERN.search(text)
+            or _PROBABILITY_REWRITE_PATTERN.search(text)
+            or _ELIGIBILITY_REWRITE_PATTERN.search(text)
+            or _DIRECT_REPORT_FACT_PATTERN.search(text)
+        ):
+            return True
+    return False
+
+
+def _recoverable_policy_fact_id(
+    *,
+    draft: ReportAnswerDraft,
+    fact_bundle: ReportFactBundle | None,
+    failure_reason: str,
+) -> str:
+    """只恢复模型直接复述已注册章程事实造成的格式越界。"""
+    if (
+        fact_bundle is None
+        or failure_reason not in _RECOVERABLE_POLICY_MODEL_REASONS
+        or _policy_model_draft_has_unsafe_recovery_content(draft)
+    ):
+        return ""
+    policy_facts = tuple(
+        fact
+        for fact in fact_bundle.facts
+        if fact.fact_id.startswith("policy.evidence.")
+    )
+    if not policy_facts:
+        return ""
+    policy_fact_map = {
+        fact.fact_id: fact for fact in policy_facts
+    }
+    explicit_ids: list[str] = []
+    for block in draft.blocks:
+        for fact_id in _FACT_PLACEHOLDER.findall(block.text):
+            if (
+                fact_id in policy_fact_map
+                and fact_id not in explicit_ids
+            ):
+                explicit_ids.append(fact_id)
+    if explicit_ids:
+        if len(explicit_ids) != 1:
+            return ""
+        fact_id = explicit_ids[0]
+        fact = policy_fact_map[fact_id]
+        if not any(
+            fact_id in _FACT_PLACEHOLDER.findall(block.text)
+            and _policy_fact_model_match_score(
+                block.text,
+                fact.text,
+            ) >= _POLICY_FACT_BINDING_THRESHOLD
+            for block in draft.blocks
+        ):
+            return ""
+        return fact_id
+
+    matched_ids: list[str] = []
+    for block in draft.blocks:
+        normalized = _normalized_policy_model_text(block.text)
+        if len(normalized) < 16:
+            continue
+        scored = sorted(
+            (
+                (
+                    _policy_fact_model_match_score(
+                        block.text,
+                        fact.text,
+                    ),
+                    fact.fact_id,
+                )
+                for fact in policy_facts
+            ),
+            key=lambda item: (-item[0], item[1]),
+        )
+        best_score, best_fact_id = scored[0]
+        second_score = scored[1][0] if len(scored) > 1 else 0.0
+        if (
+            best_score < _POLICY_FACT_BINDING_THRESHOLD
+            or (
+                len(scored) > 1
+                and best_score - second_score
+                < _POLICY_FACT_BINDING_MARGIN
+            )
+        ):
+            continue
+        if best_fact_id not in matched_ids:
+            matched_ids.append(best_fact_id)
+    if len(matched_ids) == 1:
+        return matched_ids[0]
+    return ""
 
 
 def _policy_excerpt_is_safe(text: str) -> bool:
@@ -5893,6 +6138,8 @@ def _deterministic_policy_answer_payload(
     resolution: CandidateResolution,
     failure_reason: str,
     extra_limitations: Sequence[str] = (),
+    selected_fact_id: str = "",
+    degraded: bool | None = None,
 ) -> dict[str, Any] | None:
     if fact_bundle is None:
         return None
@@ -5900,7 +6147,24 @@ def _deterministic_policy_answer_payload(
     fact_map = fact_bundle.fact_map
     selected_fact: ReportOverviewFact | None = None
     selected_citation: ReportExplanationCitationView | None = None
+    if selected_fact_id:
+        candidate = fact_map.get(selected_fact_id)
+        if (
+            candidate is not None
+            and candidate.fact_id.startswith("policy.evidence.")
+        ):
+            selected_fact = candidate
+            selected_citation = next(
+                (
+                    citation_map[evidence_id]
+                    for evidence_id in candidate.evidence_ids
+                    if evidence_id in citation_map
+                ),
+                None,
+            )
     for fact in fact_bundle.facts:
+        if selected_fact is not None:
+            break
         if not fact.fact_id.startswith("policy.evidence."):
             continue
         citation = next(
@@ -5953,6 +6217,11 @@ def _deterministic_policy_answer_payload(
     )
     fact_refs = [selected_fact.fact_id]
     answer = "\n".join((summary, *limitations))
+    is_degraded = (
+        bool(failure_reason)
+        if degraded is None
+        else bool(degraded)
+    )
     candidate_refs = list(selected_fact.candidate_refs)
     if (
         not candidate_refs
@@ -5980,8 +6249,12 @@ def _deterministic_policy_answer_payload(
         "limitations": list(_unique(limitations)),
         "suggested_followups": [],
         "suggested_actions": [],
-        "degraded": True,
-        "degradation_reason": failure_reason or "POLICY_DETERMINISTIC_FALLBACK",
+        "degraded": is_degraded,
+        "degradation_reason": (
+            failure_reason or "POLICY_DETERMINISTIC_FALLBACK"
+            if is_degraded
+            else ""
+        ),
     }
 
 

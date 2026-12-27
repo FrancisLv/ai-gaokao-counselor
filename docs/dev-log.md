@@ -17472,3 +17472,64 @@ judgement calls。本轮仍不调用真实生成模型、不改专用验收库�
 - `make report-explain-v025-eval` 通过：20/20、`hard_gate=PASS`、
   `release_gate=BLOCKED_CONTRACT_ONLY`。
 - `git diff --check` 通过。
+
+## 531. Ticket #145 真实模型政策回答的失败关闭与大额预算边界
+
+**日期与范围**：2026-12-27。按 Francis 授权使用
+`1,300,000 USD_MICRO / 36 attempts / 5M tokens` 执行正式
+`report-explain-hunan-2025-v0.2.5` 真实模型评测。本轮只操作 STAGING release，
+未切换 active release；正式签核目录与绑定目录保持不变。
+
+### 真实执行与定位
+
+- 第一次真实执行使用批次 `spec141-20261227-batch1`，完成后规则/分档样本
+  `rex-201` 至 `rex-212`；`rex-213` 在回答调用前被 LLM Gateway 通用隐私扫描
+  判为 `SENSITIVE_DATA_NOT_ALLOWED`。原因是公开招生章程中的“色盲、色弱、体检、
+  健康”等政策术语被误认为个人敏感健康事实。累计 22 attempts、
+  `43,326 USD_MICRO`，未发生未经授权的额外调用。
+- 修复 `report_explain` 的输入/渲染/输出隐私扫描：仅允许 `policy.evidence.*`
+  公开章程文本和公开展示句式出现健康术语；仍拒绝“我色盲”“本人色弱”
+  “我的体检结果”等个人敏感事实，以及身份证、手机号、邮箱、密钥和直接身份标识。
+  非政策证据中的个人健康信息继续在送入模型前拒绝，个人当前体检结果不会进入云端。
+- 使用同一固定 batch/session 重放已完成样本并继续执行政策样本；内部重试后总计
+  `36 / 36 attempts`、`82,948 USD_MICRO`，达到用户授权 attempt 硬上限后停止，
+  未执行 `rex-218` 至 `rex-220`，未伪造 `real-model-outcomes` 或 EvalRun。
+- 用已保存的 provider `response_payload` 和真实 PostgreSQL 政策检索器做无网络本地
+  重放，确认 5 条政策回答的精确降级原因：`rex-213` 为
+  `MODEL_OUTPUT_ELIGIBILITY_CLAIM`；`rex-214` 至 `rex-217` 均为
+  `MODEL_OUTPUT_CONTAINS_DIGITS`。根因是真实模型把章程事实原文和
+  `资格核验：PASS` 直接写进正文，而不是只输出 `[[fact:...]]` 占位符，触发已有的
+  数字/资格安全门禁。
+
+### 修复
+
+- 政策回答进入模型渲染前，移除“只复述父报告资格核验摘要”的候选块，避免把
+  `资格核验：PASS` 当作用户可见的政策答案。
+- 当模型直接复述已注册章程事实并触发数字、中文数字或政策分类门禁时，先用字符
+  二元组包含率唯一绑定到单条 `policy.evidence.*` 事实：阈值 0.72，且与次优事实
+  相差至少 0.12；显式占位符同样要求与对应事实正文高度一致。
+- 唯一绑定成功后丢弃模型自由文本，用该事实原文按确定性模板重新渲染
+  `院校专业组在招生章程中的相关要求如下`、来源、资格边界和免责声明；生成结果标记
+  为非降级，因为最终文本完全来自已注册证据。
+- 无法唯一绑定、模型自行生成数字、保证录取、扩大专业范围、内部术语、
+  无证据“没有限制”、改写排序/概率等场景仍沿用原失败关闭与降级原因，不因本次修复
+  放宽给用户看的规则或数值边界。
+
+### 验证
+
+- `test_report_explanation_contract` 32 项通过；新增“带数字和重复资格摘要的恢复”、
+  “无占位符直接复述章程的恢复”和“无法证据绑定的数字仍降级”回归。
+- 使用已保存真实模型输出、真实 PostgreSQL 政策检索器和正式 20 条数据做离线重放：
+  20/20 契约检查通过，`rex-213` 至 `rex-217` 均恢复为非降级，答案长度 298–583 字、
+  最多 6 行；该重放不调用 provider，不替代真实模型 EvalRun。
+- `make py-check py-test` 通过：orchestrator 698 项（327 项按未配置数据库跳过）、
+  scripts 803 项（49 项按未配置数据库跳过）。
+- `go test ./internal/llmgw -count=1` 通过；隔离测试库中
+  `go test -tags integration ./internal/llmgw -run '^TestReportExplain' -count=1`
+  的 4 项回归全部通过；`git diff --check` 通过。
+
+### 待授权门禁
+
+- 当前授权批次已耗尽 `36 / 36 attempts`，不能在同一授权下创建新 batch/session
+  继续真实调用。需 Francis 授权新的真实评测 provider attempts 上限后，才能重新跑完
+  20 条、生成待人工审阅的真实模型 EvalRun；本次修复不自行激活或发布 release。
