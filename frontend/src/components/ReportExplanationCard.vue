@@ -126,24 +126,7 @@ function blockLabel(kind: ReportExplanationBlock["kind"]): string {
         <span class="eyebrow">报告解释</span>
         <h3>{{ statusLabel }}</h3>
       </div>
-      <span
-        v-if="explanation.degraded"
-        class="degraded-badge"
-      >
-        已降级
-      </span>
     </header>
-
-    <p
-      v-if="explanation.degraded"
-      class="degradation-note"
-      role="status"
-    >
-      本次回答使用安全降级内容。
-      <span v-if="explanation.degradationReason">
-        原因：{{ explanation.degradationReason }}
-      </span>
-    </p>
 
     <div class="explanation-blocks">
       <template
@@ -233,24 +216,6 @@ function blockLabel(kind: ReportExplanationBlock["kind"]): string {
 .explanation-head h3 {
   margin: 4px 0 10px;
   font-size: 17px;
-}
-
-.degraded-badge {
-  border-radius: 999px;
-  background: #fff2cc;
-  color: #805b00;
-  padding: 3px 10px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.degradation-note {
-  margin: 0 0 12px;
-  border-radius: 8px;
-  background: #fff8e1;
-  padding: 8px 10px;
-  color: #805b00;
-  font-size: 13px;
 }
 
 .explanation-summary {

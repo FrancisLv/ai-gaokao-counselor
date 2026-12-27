@@ -113,7 +113,7 @@ describe("ReportExplanationCard", () => {
     expect(wrapper.text()).toContain(label);
   });
 
-  it("显示降级标识和原因", () => {
+  it("不向用户展示内部降级标识和原因，只保留内容边界", () => {
     const wrapper = mount(ReportExplanationCard, {
       props: {
         explanation: explanation({
@@ -123,9 +123,12 @@ describe("ReportExplanationCard", () => {
       },
     });
 
-    expect(wrapper.text()).toContain("已降级");
-    expect(wrapper.text()).toContain("PROVIDER_TIMEOUT");
-    expect(wrapper.text()).toContain("本次回答使用安全降级内容");
+    expect(wrapper.text()).not.toContain("已降级");
+    expect(wrapper.text()).not.toContain("PROVIDER_TIMEOUT");
+    expect(wrapper.text()).not.toContain(
+      "本次回答使用安全降级内容",
+    );
+    expect(wrapper.text()).not.toContain("原因：");
     expect(wrapper.text()).toContain("限制与风险");
     expect(wrapper.text()).toContain("概率为历史估计");
     expect(wrapper.text()).not.toContain("tool_name");

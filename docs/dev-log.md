@@ -18112,3 +18112,28 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
   `token_limit=100,000`、`cost_limit_micro_usd=150,000`、
   `provider_tokens_settled=13,972`、实际成本 `20,917 USD_MICRO`。
 - 本轮没有新增 provider 调用；用户重新提问后由正常模型调用流程验证。
+
+## 545. 报告解释卡不向用户展示内部降级状态
+
+**日期与范围**：2026-12-27。Francis 讨论“用户是否需要知道回答是降级的”后确认采用
+“内部保留治理状态、用户只看内容边界”的方案。本轮只调整前端展示与相关契约文档，
+不改变服务端降级字段和评测门禁。
+
+### 调整
+
+- `frontend/src/components/ReportExplanationCard.vue` 移除“已降级”徽标和
+  “本次回答使用安全降级内容。原因：……”提示；保留解释状态、正文、条款来源线索和
+  自然语言“限制与风险”。
+- 服务端 `degraded` / `degradation_reason`、`run_result`、EvalRun 和日志全部保留；
+  未改变任何治理和失败关闭语义。
+- 新增 ADR-0127，明确内部降级状态不进入面向用户的解释卡；没有证据、部分覆盖、章程
+  适用范围和个人资格边界继续用用户能理解的语言展示。
+- 更新 `docs/specs/run-lifecycle.md` 的报告解释展示规则，并保留前端回归测试：当结果
+  为 `degraded=true` 时，用户界面不出现“已降级”、内部原因码或“安全降级内容”，但
+  仍展示内容限制。
+
+### 验证
+
+- `npm test -- src/components/ReportExplanationCard.test.ts`：7/7 通过；
+- `npm test`：33 个测试文件、286 项通过；
+- `npm run build`：`vue-tsc -b && vite build` 通过。
