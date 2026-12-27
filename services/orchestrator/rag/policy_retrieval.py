@@ -27,10 +27,11 @@ _DOCUMENT_TYPES = frozenset(
 )
 _ISSUER_TYPES = frozenset({"national", "provincial", "university"})
 _PRODUCER_VERSION = "policy-retrieval-v1"
+POLICY_RELEVANCE_ANCHOR_GATE_VERSION = "m4a-relevance-v2-anchors"
 
-# 只在用户明确提出具体限制维度时启用锚点过滤。泛泛的“资格限制/资格要求”
-# 不激活，以免把广域政策询问误判为无证据。同一语义组共享别名，允许多个
-# 候选分别覆盖不同维度，但候选并集必须覆盖用户显式提出的全部维度。
+# 仅在绑定快照声明 m4a-relevance-v2-anchors 时启用。泛泛的“资格限制/资格要求”
+# 不激活，以免把广域政策询问误判为无证据。同一语义组共享别名，允许多个候选分别
+# 覆盖不同维度，但候选并集必须覆盖用户显式提出的全部维度。
 _POLICY_CONSTRAINT_GROUPS = (
     ("color_vision", ("色盲", "色弱", "色觉", "辨色", "颜色")),
     (
@@ -320,6 +321,7 @@ class RetrievePolicy:
         )
         self._fail_on_vector_unavailable = bool(
             fail_on_vector_unavailable
+            or self._evaluation_release_id is not None
         )
 
     def retrieve(self, query: PolicyRetrievalQuery) -> PolicyRetrievalResult:
@@ -435,6 +437,10 @@ class RetrievePolicy:
         policy_as_of = date.fromisoformat(snapshot["policy_as_of"])
         relevance = snapshot["relevance"] or {}
         relevance_policy_version = relevance.get("policy_version")
+        anchor_gate_enabled = (
+            relevance_policy_version
+            == POLICY_RELEVANCE_ANCHOR_GATE_VERSION
+        )
         min_vector_similarity = relevance.get(
             "min_vector_similarity"
         )
@@ -483,11 +489,6 @@ class RetrievePolicy:
                     min_keyword_similarity,
                 )
             )
-            rows, anchor_filtered = self._filter_constraint_anchors(
-                rows,
-                query.query_text,
-            )
-            relevance_filtered_count += anchor_filtered
         elif effective_query.mode == "vector":
             try:
                 rows, candidate_count = self._vector_candidates(
@@ -506,11 +507,6 @@ class RetrievePolicy:
                     min_vector_similarity,
                 )
             )
-            rows, anchor_filtered = self._filter_constraint_anchors(
-                rows,
-                query.query_text,
-            )
-            relevance_filtered_count += anchor_filtered
         elif effective_query.mode == "hybrid":
             vector_available = True
             try:
@@ -569,24 +565,25 @@ class RetrievePolicy:
                 )
 
             rows = self._rrf_fuse(vector_rows, keyword_rows, rrf_k=rrf_k)
+        else:
+            raise PolicyRetrievalError(
+                "MODE_UNSUPPORTED",
+                f"unsupported retrieval mode: {query.mode}",
+            )
+        if anchor_gate_enabled:
             rows, anchor_filtered = self._filter_constraint_anchors(
                 rows,
                 query.query_text,
             )
             relevance_filtered_count += anchor_filtered
-            if rows and rerank_enabled:
-                rows, degraded_reason = self._rerank_pool(
-                    query=effective_query,
-                    rows=rows,
-                    model_name=rerank_model,
-                    config_version=rerank_config_version,
-                    timeout_ms=rerank_timeout_ms,
-                    retrieval_degraded_reason=degraded_reason,
-                )
-        else:
-            raise PolicyRetrievalError(
-                "MODE_UNSUPPORTED",
-                f"unsupported retrieval mode: {query.mode}",
+        if rows and rerank_enabled:
+            rows, degraded_reason = self._rerank_pool(
+                query=effective_query,
+                rows=rows,
+                model_name=rerank_model,
+                config_version=rerank_config_version,
+                timeout_ms=rerank_timeout_ms,
+                retrieval_degraded_reason=degraded_reason,
             )
 
         diagnostics = PolicyRetrievalDiagnostics(

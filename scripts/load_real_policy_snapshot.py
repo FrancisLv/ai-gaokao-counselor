@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import hashlib
 import json
@@ -36,11 +37,14 @@ from eval.policy_snapshot import (  # noqa: E402
     normalize_policy_snapshot,
     policy_snapshot_sha256,
 )
+from rag.embedder import Embedder  # noqa: E402
+from rag.etl import _split_long_text  # noqa: E402
+from rag.policy_retrieval import (  # noqa: E402
+    POLICY_RELEVANCE_ANCHOR_GATE_VERSION,
+)
 from rag.policy_snapshot_binding import (  # noqa: E402
     load_live_policy_snapshot,
 )
-from rag.embedder import Embedder  # noqa: E402
-from rag.etl import _split_long_text  # noqa: E402
 
 
 EMBEDDING_MODEL = "BAAI/bge-large-zh-v1.5"
@@ -50,7 +54,7 @@ POLICY_YEAR = 2025
 POLICY_AS_OF = "2025-11-19"
 MAX_CHUNK_CHARS = 600
 CHUNKER_VERSION = "policy-snapshot-chunk-v2-600"
-RELEVANCE_POLICY_VERSION = "m4a-relevance-v1"
+RELEVANCE_POLICY_VERSION = POLICY_RELEVANCE_ANCHOR_GATE_VERSION
 MIN_VECTOR_SIMILARITY = 0.5
 MIN_KEYWORD_SIMILARITY = 0.1
 TOP_K = POLICY_SNAPSHOT_DEFAULT_TOP_K
@@ -95,6 +99,32 @@ _REQUIRED_TARGET_TABLES = (
     "release_policy_rerank",
     "release_component",
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceMaterial:
+    content_sha256: str
+    school_id: str
+    raw_storage_uri: str
+    fetched_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceMaterialResolution:
+    material: _SourceMaterial | None = None
+    skip_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedDocument:
+    snapshot_document: dict[str, Any]
+    database_document: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _DocumentPreparation:
+    prepared: _PreparedDocument | None = None
+    skip_reason: str | None = None
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -247,15 +277,14 @@ def _resolve_school_id(
         return matches[0], None
     if len(matches) > 1:
         return "", "AMBIGUOUS_SCHOOL_ID"
-    if stripped_core != issuer:
-        related_ids = {
-            school_id
-            for name, school_ids in school_identities.items()
-            if name.startswith(stripped_core)
-            for school_id in school_ids
-        }
-        if len(related_ids) > 1:
-            return "", "AMBIGUOUS_SCHOOL_ID"
+    related_ids = {
+        school_id
+        for name, school_ids in school_identities.items()
+        if name.startswith(stripped_core)
+        for school_id in school_ids
+    }
+    if len(related_ids) > 1:
+        return "", "AMBIGUOUS_SCHOOL_ID"
     return "", "MISSING_SCHOOL_ID"
 
 
@@ -339,10 +368,7 @@ def _source_material(
     row: dict[str, Any],
     *,
     school_identities: dict[str, tuple[str, ...]],
-) -> tuple[
-    tuple[str, str, str, datetime] | None,
-    str | None,
-]:
+) -> _SourceMaterialResolution:
     raw_path_value = str(row.get("raw_path") or "").strip()
     raw_path = Path(raw_path_value)
     raw_bytes = None
@@ -357,20 +383,24 @@ def _source_material(
         else _valid_sha256(row.get("content_sha256"))
     )
     if not content_sha256:
-        return None, "MISSING_CONTENT_SHA256"
+        return _SourceMaterialResolution(
+            skip_reason="MISSING_CONTENT_SHA256",
+        )
     sidecar = _read_sidecar(raw_path)
     source_uri = str(
         row.get("source_uri") or sidecar.get("url") or ""
     ).strip()
     if not source_uri:
-        return None, "MISSING_SOURCE_URI"
+        return _SourceMaterialResolution(
+            skip_reason="MISSING_SOURCE_URI",
+        )
     school_id, skip_reason = _resolve_school_id(
         row=row,
         sidecar=sidecar,
         school_identities=school_identities,
     )
     if skip_reason is not None:
-        return None, skip_reason
+        return _SourceMaterialResolution(skip_reason=skip_reason)
     fetched_at = row.get("fetched_at")
     if not isinstance(fetched_at, datetime):
         if raw_path.is_file():
@@ -388,14 +418,13 @@ def _source_material(
     raw_storage_uri = str(
         row.get("raw_storage_uri") or ""
     ).strip() or raw_path.resolve().as_uri()
-    return (
-        (
-            content_sha256,
-            school_id,
-            raw_storage_uri,
-            fetched_at,
+    return _SourceMaterialResolution(
+        material=_SourceMaterial(
+            content_sha256=content_sha256,
+            school_id=school_id,
+            raw_storage_uri=raw_storage_uri,
+            fetched_at=fetched_at,
         ),
-        None,
     )
 
 
@@ -404,27 +433,27 @@ def _prepare_document(
     source_chunks: list[dict],
     *,
     school_identities: dict[str, tuple[str, ...]],
-) -> tuple[
-    tuple[dict[str, Any], dict[str, Any]] | None,
-    str | None,
-]:
+) -> _DocumentPreparation:
     source_doc_id = str(row.get("id") or "").strip()
     title = str(row.get("title") or "").strip()
     issuer = str(row.get("issuer") or "").strip()
     if not source_doc_id or not title or not issuer:
-        return None, "INVALID_DOCUMENT_METADATA"
-    material, skip_reason = _source_material(
+        return _DocumentPreparation(
+            skip_reason="INVALID_DOCUMENT_METADATA",
+        )
+    material_resolution = _source_material(
         row,
         school_identities=school_identities,
     )
+    material = material_resolution.material
     if material is None:
-        return None, skip_reason
-    (
-        content_sha256,
-        school_id,
-        raw_storage_uri,
-        fetched_at,
-    ) = material
+        return _DocumentPreparation(
+            skip_reason=material_resolution.skip_reason,
+        )
+    content_sha256 = material.content_sha256
+    school_id = material.school_id
+    raw_storage_uri = material.raw_storage_uri
+    fetched_at = material.fetched_at
 
     snapshot_doc_id = "real2025_" + _sha256_text(
         "|".join((
@@ -550,7 +579,7 @@ def _prepare_document(
                 "split_source_chunk": len(parts) > 1,
             })
     if not chunks:
-        return None, "NO_USABLE_CHUNKS"
+        return _DocumentPreparation(skip_reason="NO_USABLE_CHUNKS")
     database_document = {
         "doc_id": snapshot_doc_id,
         "title": title,
@@ -570,7 +599,12 @@ def _prepare_document(
         "chunks": chunks,
         "applicability": applicability,
     }
-    return (snapshot_document, database_document), None
+    return _DocumentPreparation(
+        prepared=_PreparedDocument(
+            snapshot_document=snapshot_document,
+            database_document=database_document,
+        ),
+    )
 
 
 def _chunk_set_stats(
@@ -862,9 +896,7 @@ def load_real_policy_snapshot(
             str(row.get("id") or "").strip(): row
             for row in source_docs
         }
-        prepared_documents: list[
-            tuple[dict[str, Any], dict[str, Any]]
-        ] = []
+        prepared_documents: list[_PreparedDocument] = []
         skip_reasons = {reason: 0 for reason in SKIP_REASONS}
         snapshot_documents: list[dict[str, Any]] = []
         database_documents: list[dict[str, Any]] = []
@@ -880,18 +912,21 @@ def load_real_policy_snapshot(
             row = docs_by_id.get(current_doc_id)
             if row is None:
                 return
-            prepared, skip_reason = _prepare_document(
+            preparation = _prepare_document(
                 row,
                 current_chunks,
                 school_identities=school_identities,
             )
-            if prepared is None:
-                reason = skip_reason or "INVALID_DOCUMENT_METADATA"
+            if preparation.prepared is None:
+                reason = (
+                    preparation.skip_reason
+                    or "INVALID_DOCUMENT_METADATA"
+                )
                 skip_reasons[reason] = (
                     skip_reasons.get(reason, 0) + 1
                 )
                 return
-            prepared_documents.append(prepared)
+            prepared_documents.append(preparation.prepared)
 
         for chunk in _iter_source_chunks(source):
             doc_id = str(chunk.get("doc_id") or "").strip()
@@ -908,9 +943,8 @@ def load_real_policy_snapshot(
 
         pending_chunks = [
             chunk
-            for _snapshot_document, database_document
-            in prepared_documents
-            for chunk in database_document["chunks"]
+            for prepared in prepared_documents
+            for chunk in prepared.database_document["chunks"]
             if chunk["embedding_text"] is None
         ]
         if pending_chunks:
@@ -920,13 +954,9 @@ def load_real_policy_snapshot(
             model_name = getattr(
                 active_embedder,
                 "model_name",
-                EMBEDDING_MODEL,
+                None,
             )
-            dim = getattr(
-                active_embedder,
-                "dim",
-                EMBEDDING_DIM,
-            )
+            dim = getattr(active_embedder, "dim", None)
             if model_name != EMBEDDING_MODEL or dim != EMBEDDING_DIM:
                 raise RuntimeError(
                     "拆分分块 embedding 模型身份不匹配："
@@ -947,7 +977,9 @@ def load_real_policy_snapshot(
                 chunk["embedding_text"] = _format_embedding(embedding)
 
         split_source_chunk_count = 0
-        for snapshot_document, database_document in prepared_documents:
+        for prepared in prepared_documents:
+            snapshot_document = prepared.snapshot_document
+            database_document = prepared.database_document
             split_source_chunk_count += len({
                 chunk["source_chunk_id"]
                 for chunk in database_document["chunks"]

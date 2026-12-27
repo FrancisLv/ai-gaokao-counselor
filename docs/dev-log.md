@@ -17347,3 +17347,50 @@ attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后
 - 重新运行四校矩阵与绑定预检后，仍需 Francis 签核修订后的 v0.2.5-draft 并明确
   真实模型费用上限，才能执行真实模型评测、人工逐条审阅、发布签核、激活和 5173
   验收。
+
+## 528. Ticket #145 代码审查修复：相关性策略版本化与失败关闭加固
+
+**日期与范围**：2026-12-27。修复 #145 两轴代码审查发现的 2 个硬问题和
+judgement calls。本轮仍不调用真实生成模型、不改专用验收库或 active release。
+
+### 实现
+
+- 将具体限制词锚点门禁纳入相关性策略版本：新政策快照使用
+  `m4a-relevance-v2-anchors`，只有该版本才启用门禁；旧
+  `m4a-relevance-v1` / 缺省版本保持原始检索行为，避免在同一 `release_id`
+  下静默改变历史检索结果，满足 ADR-0125。
+- 锚点过滤从 keyword/vector/hybrid 三个分支收拢到公共出口，并在 hybrid rerank
+  前执行；各模式仍把被过滤数量计入 `relevance_filtered_candidates`。
+- 修复无后缀多校区校名审计：`issuer` 精确名称没有唯一命中时，只要多个稳定
+  `school_id` 共享该规范化前缀，就返回 `AMBIGUOUS_SCHOOL_ID`，不再误记为
+  `MISSING_SCHOOL_ID`。
+- 政策快照装载器注入的 embedder 必须显式声明 BGE 模型名和 1024 维，缺属性
+  立即失败关闭；源材料与准备结果改用小型 frozen dataclass，消除嵌套位置 tuple。
+- 在评测 release 与严格向量模式之间建立构造期不变量：配置
+  `evaluation_release_id` 时，`PostgresPolicyRetriever` 与 `RetrievePolicy`
+  自动要求向量严格可用，普通运行仍保持原有宽松降级语义。
+- 将政策证据 fixture 的 schema 版本与 `EvidenceRef -> dict` 序列化收口到
+  `eval/report_explain_policy_fixture.py`，绑定脚本只调用这一契约入口。
+- 绑定脚本用 `_BindingHashes` + `_ReleaseBindingContext` 收拢签核入参，并将
+  `_write_binding` 拆为纯 payload 构建 `_build_binding_payloads` 与文件 staging
+  `_stage_binding_payloads`；输出契约保持不变。
+- 政策检索与快照装载测试复用文本哈希/来源文档 helper，减少新增与既有用例间的
+  重复构造。
+
+### 验证
+
+- `make py-check py-test`：通过；orchestrator 686 项（327 项按未配置数据库跳过），
+  scripts 802 项（48 项跳过）。
+- 本地隔离测试库 PostgreSQL 回归：`test_policy_retrieval` 81 项、
+  `test_load_real_policy_snapshot` 7 项、`test_historical_demo` 21 项全部通过。
+- 绑定与真实评测脚本回归：`test_bind_report_explain_eval_release` 7 项、
+  `test_run_report_explain_real_eval` 8 项全部通过。
+- `report-explain-v025-eval`：20/20，`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`。
+
+### 后续门禁
+
+- 用修复后的装载器重新生成带 `m4a-relevance-v2-anchors` 的不可变 2025 政策
+  快照与业务 STAGING release；旧快照和旧 STAGING 不覆盖、不激活。
+- 重建后复跑真实检索矩阵和绑定预检，再进入 Francis 的 v0.2.5 签核与真实模型
+  费用上限确认。

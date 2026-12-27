@@ -46,6 +46,17 @@ class FakeBatchEmbedder:
         ]
 
 
+class IdentitylessBatchEmbedder:
+    def encode(self, texts):
+        return [
+            [
+                1.0 if index == 0 else 0.0
+                for index in range(EMBEDDING_DIM)
+            ]
+            for _ in list(texts)
+        ]
+
+
 class LoadRealPolicySnapshotIntegrationTests(
     RunLifecyclePostgresTest
 ):
@@ -131,49 +142,15 @@ class LoadRealPolicySnapshotIntegrationTests(
             raw_path = root / "charter.txt"
             text = "第一条 学生可以申请转专业。"
             raw_path.write_text(text, encoding="utf-8")
-            raw_path.with_suffix(".json").write_text(
-                json.dumps(
-                    {
-                        "school_id": "30",
-                        "url": "https://example.invalid/bju",
-                    },
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
+            await self._seed_source_document(
+                doc_id="source-real-2025",
+                title="北京工业大学2025年招生章程",
+                issuer="北京工业大学",
+                raw_path=raw_path,
+                text=text,
+                school_id="30",
+                source_uri="https://example.invalid/bju",
             )
-            vector = "[" + ",".join(
-                ["0"] * (EMBEDDING_DIM - 1) + ["1"]
-            ) + "]"
-            conn = await self._connect()
-            try:
-                await conn.execute(
-                    """
-                    INSERT INTO policy_doc (
-                        id, title, issuer, effective_year, region,
-                        source_uri, raw_path
-                    ) VALUES (
-                        'source-real-2025',
-                        '北京工业大学2025年招生章程',
-                        '北京工业大学', 2025, '湖南',
-                        'https://example.invalid/bju',
-                        %s
-                    )
-                    """,
-                    (str(raw_path),),
-                )
-                await conn.execute(
-                    """
-                    INSERT INTO policy_chunk (
-                        id, doc_id, section_path, text, embedding
-                    ) VALUES (
-                        'source-real-chunk', 'source-real-2025',
-                        '第二章 > 转专业', %s, %s::vector
-                    )
-                    """,
-                    (text, vector),
-                )
-            finally:
-                await conn.close()
 
             first = await asyncio.to_thread(
                 load_real_policy_snapshot,
@@ -218,6 +195,16 @@ class LoadRealPolicySnapshotIntegrationTests(
                         """
                     )
                 ).fetchone()
+                snapshot_release = await (
+                    await conn.execute(
+                        """
+                        SELECT manifest
+                        FROM release
+                        WHERE release_id = %s
+                        """,
+                        (first["release_id"],),
+                    )
+                ).fetchone()
             finally:
                 await conn.close()
             self.assertEqual(existing["status"], "PUBLISHED")
@@ -232,6 +219,12 @@ class LoadRealPolicySnapshotIntegrationTests(
             self.assertEqual(first["generated_embedding_count"], 0)
             self.assertEqual(first["reused_embedding_count"], 1)
             self.assertEqual(first["skip_reasons"]["NO_USABLE_CHUNKS"], 0)
+            self.assertEqual(
+                snapshot_release["manifest"]["policy_snapshot"][
+                    "relevance"
+                ]["policy_version"],
+                "m4a-relevance-v2-anchors",
+            )
             self.assertRegex(
                 first["policy_snapshot_sha256"],
                 r"^[0-9a-f]{64}$",
@@ -435,6 +428,34 @@ class LoadRealPolicySnapshotIntegrationTests(
                 first_ids,
             )
 
+    async def test_injected_embedder_must_declare_its_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw_path = root / "long.txt"
+            text = "甲" * 601
+            raw_path.write_text(text, encoding="utf-8")
+            await self._seed_source_document(
+                doc_id="source-identityless-embedder",
+                title="身份缺失测试大学2025年招生章程",
+                issuer="身份缺失测试大学",
+                raw_path=raw_path,
+                text=text,
+                school_id="9880",
+                source_uri="https://example.invalid/identityless",
+            )
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "embedding 模型身份",
+            ):
+                await asyncio.to_thread(
+                    load_real_policy_snapshot,
+                    source_dsn=self.dsn,
+                    target_dsn=self.dsn,
+                    policy_as_of=date(2025, 11, 19),
+                    embedder=IdentitylessBatchEmbedder(),
+                )
+
     async def test_school_identity_mapping_requires_exact_unique_university_name(
         self,
     ):
@@ -551,6 +572,67 @@ class LoadRealPolicySnapshotIntegrationTests(
             self.assertEqual(
                 result["skip_reasons"]["MISSING_SCHOOL_ID"],
                 1,
+            )
+
+    async def test_suffixless_multi_campus_name_is_audited_as_ambiguous(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            conn = await self._connect()
+            try:
+                await conn.execute(
+                    """
+                    INSERT INTO university (school_id, name, province)
+                    VALUES
+                        ('9870', '华北电力大学（北京）', '北京'),
+                        ('9871', '华北电力大学（保定）', '河北')
+                    """
+                )
+            finally:
+                await conn.close()
+
+            raw_path = root / "huadian.txt"
+            raw_path.write_text(
+                "第一条 多校区歧义条款。",
+                encoding="utf-8",
+            )
+            await self._seed_source_document(
+                doc_id="source-suffixless-ambiguous",
+                title="华北电力大学2025年招生章程",
+                issuer="华北电力大学",
+                raw_path=raw_path,
+                text="第一条 多校区歧义条款。",
+                source_uri="https://example.invalid/huadian",
+            )
+            valid_path = root / "valid.txt"
+            valid_text = "第一条 有效章程条款。"
+            valid_path.write_text(valid_text, encoding="utf-8")
+            await self._seed_source_document(
+                doc_id="source-valid-for-ambiguity",
+                title="有效测试大学2025年招生章程",
+                issuer="有效测试大学",
+                raw_path=valid_path,
+                text=valid_text,
+                school_id="9872",
+                source_uri="https://example.invalid/valid",
+            )
+
+            result = await asyncio.to_thread(
+                load_real_policy_snapshot,
+                source_dsn=self.dsn,
+                target_dsn=self.dsn,
+                policy_as_of=date(2025, 11, 19),
+            )
+
+            self.assertEqual(result["document_count"], 1)
+            self.assertEqual(
+                result["skip_reasons"]["AMBIGUOUS_SCHOOL_ID"],
+                1,
+            )
+            self.assertEqual(
+                result["skip_reasons"]["MISSING_SCHOOL_ID"],
+                0,
             )
 
     async def test_school_identity_mapping_strips_only_known_title_suffixes(
