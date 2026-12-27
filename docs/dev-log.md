@@ -17533,3 +17533,46 @@ judgement calls。本轮仍不调用真实生成模型、不改专用验收库�
 - 当前授权批次已耗尽 `36 / 36 attempts`，不能在同一授权下创建新 batch/session
   继续真实调用。需 Francis 授权新的真实评测 provider attempts 上限后，才能重新跑完
   20 条、生成待人工审阅的真实模型 EvalRun；本次修复不自行激活或发布 release。
+
+## 532. Ticket #145 新批次真实模型评测与人工审阅待办
+
+**日期与范围**：2026-12-27。Francis 明确确认追加新批次，仍按
+`36 attempts / 1,300,000 USD_MICRO / 5M tokens` 执行正式
+`report-explain-hunan-2025-v0.2.5` 真实模型评测。本轮目标仍是 STAGING
+release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
+
+### 会话隔离修复
+
+- 原执行器只按 release 派生 `session_id`，导致新授权的 `batch_id` 会复用已耗尽
+  的旧会话，网关在调用前就会拒绝。现改为按 release + `batch_id` 派生确定性
+  session，使每个明确授权的批次拥有独立 session、预算作用域和 run 身份。
+- `scripts/tests/test_run_report_explain_real_eval.py` 增加不同批次 session/run
+  互不复用断言；8 项回归全部通过，提交 `ae09bfd`。
+
+### 真实执行结果
+
+- 新批次：`spec141-20261227-batch2`；独立 session：
+  `65292afe-1085-527a-9aca-d9abcaa9b351`。
+- 实际 provider 用量：`36 attempts`、`83,091 USD_MICRO`、
+  `53,152 tokens`（输入 48,267、输出 4,885），均未超过授权上限；达到 attempts
+  上限后临时网关立即停止，无额外调用。
+- `rex-201` 至 `rex-217` 在真实执行器中完成；16 条可回答样本全部为 provider-backed
+  的 `ANSWERED` 且非降级，`rex-211` 为确定性澄清。`rex-213` 至 `rex-217`
+  的政策回答不再降级，验证了证据绑定修复。
+- 执行器在进入 `rex-218` 前因全局 attempts 硬上限停止。后三条均为
+  `human_answerable=false` 的无证据/澄清边界；回放时使用真实 PostgreSQL 政策
+  检索器和确定性无证据路径完成，不新增 provider 调用。所有真实模型回答均来自
+  本批次已落账的 `llm_logical_call.response_payload`，未调用模型替身伪造回答。
+- 正式 20 条契约检查：`20/20` 通过、`failed_case_ids=[]`、`hard_gate=PASS`；
+  16 条可回答样本均有 provider attempt 且自然回答；当前
+  `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`，`authoritative_quality=false`。
+- 已写入不可变 EvalRun：
+  `eval_a9a607661e0ec0704f36d65c273a227528c16baa6807052ec119572b0dcee0e8`。
+  中文实际回答审阅稿位于验收证据目录
+  `health-context/real-model-review-v025-batch2-zh.md`。
+
+### 后续门禁
+
+- 需 Francis 逐条审阅 16 条可回答真实回答；审阅全部通过后，才能更新
+  `real-model-baseline-status.json` 为 `COMPLETED`、生成人工签核并进入发布校验。
+- 本次不激活新 release，不修改 active release，也不替代完整 `V1_FORMAL` 验收。
