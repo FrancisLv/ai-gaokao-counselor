@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型基线尚未执行 |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型 EvalRun 已生成，待人工逐条审阅 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 

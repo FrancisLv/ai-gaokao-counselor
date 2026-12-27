@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 报告内政策问答、真实快照装载与 v0.2.6 专业组相关性优化已实现并由 Francis 签核；真实模型评测与新 release 发布仍待单独确认 |
+| 状态 | 报告内政策问答、真实快照装载与 v0.2.6 专业组相关性优化已实现并由 Francis 签核；v0.2.6 真实模型评测已完成，待人工逐条质量审阅和发布签核 |
 | 上游 | [PRD v1.3](../prd.md) FR-08/FR-09、[ADR-0034](../adr/0034-charter-import-and-eligibility-review.md)、[ADR-0125](../adr/0125-release-pins-policy-snapshot.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md) |
 | 关联 | [Run Lifecycle](./run-lifecycle.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[LLM Gateway](./llm-gateway-contract.md) |
 

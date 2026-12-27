@@ -17864,3 +17864,42 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
 - 本轮 v0.2.6 授权已用完 `36 / 36 attempts`，不能在同一授权下继续调用 provider。
   需 Francis 明确追加新的 attempts 上限后，才能用当前干净提交重新执行完整 v0.2.6
   真实评测并生成待人工审阅 EvalRun。
+
+## 539. Ticket #145 v0.2.6 追加批次真实评测完成
+
+**日期与范围**：2026-12-27。Francis 批准追加
+`36 attempts / 1,300,000 USD_MICRO / 5M tokens` 后，在修复后的提交
+`0717df2` 上执行 `v0.2.6` 新批次真实模型评测。没有切换 active release。
+
+### 执行结果
+
+- 新批次：`spec141-20261227-v026-batch2`
+- 独立 session：`66ffd11b-e9b2-5621-97a1-6e7b446eaf79`
+- 绑定目录：
+  `data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/`
+- 实际用量：`36 / 36 attempts`、`79,395 USD_MICRO`、
+  `51,573 tokens`（输入 47,298、输出 4,275）；未超过授权上限。
+- `rex-201` 至 `rex-217` 全部完成，其中 16 条可回答样本均为
+  provider-backed 的 `ANSWERED` 且 `degraded=false`；`rex-211` 为确定性澄清。
+- `rex-212` 在 provider request ID 误判修复后正常完成，2 次 attempts，
+  回答非降级。
+- `rex-218`、`rex-219` 通过模型前确定性预检索直接返回
+  `INSUFFICIENT_EVIDENCE`，`rex-220` 返回 `CLARIFICATION_REQUIRED`；三条均为
+  0 provider attempts。
+- 正式 20 条契约检查：`20/20`、`failed_case_ids=[]`、`hard_gate=PASS`；
+  16 条可回答样本均有 provider-backed 正常回答。当前
+  `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`，`authoritative_quality=false`。
+- 已写入不可变 EvalRun：
+  `eval_e16487d9fe29b0061ccd1fff6243f9326c73142b501dcd2602eca0ba4eb788dc`。
+  中文实际回答审阅稿位于验收证据目录
+  `v026/real-model-review-v026-batch2-zh.md`。
+
+### 验证与后续
+
+- `rex-213`、`rex-217` 只保留 203 专业组相关条款；`rex-214` 保留 101 组
+  医学类慎报提醒；`rex-215` 保留 112 组相关计算机/智能科学/数据类提醒并排除
+  无关名单；`rex-216` 只保留含建筑学的硬性条款。
+- 当前无需新增 provider 调用。需 Francis 逐条审阅 16 条真实回答；全部通过后，
+  才能更新真实模型基线为 `COMPLETED`、生成人工签核并执行发布门禁。
+- `v0.2.6` 仍为 STAGING，active release 仍为
+  `rel_vp_0d2ccb26cfae2855e1c22628`。
