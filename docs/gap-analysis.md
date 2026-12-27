@@ -153,6 +153,13 @@
 | FR-10 离线数据采集与索引管线（P0） | 🟡 首个章程导入闭环 | 迁移 60 新增导入批次、章程身份、不可变修订版、处理事件、解析产物和 release 映射；`internal/gateway/charter_*` 实现 manifest 校验、单文件元数据识别、文件哈希、本地对象存储、PDF/HTML/TXT/JSON 解析、重复/更正/作废、材料 API 和 `OCR_PENDING`；`/admin/materials.html`、`cmd/charter-import`、旧数据 manifest 转换工具和抽取 worker 已建立；抽取 worker 复用条款切分器，保存 `section_path` 并把上一篇条款作为仅用于指代解析的上下文；`docs/charters/2025/` 仍有 5700+ 原料 | 生产 S3/MinIO 适配器、真实 llm-gateway 下完整抽取验收、全量数据迁移、影子质量评估和在线端到端验收仍待完成；旧 `ingest_charters.py` 不得继续作为正式增量写库入口 | P2-03, ADR-0034 | M4 进行中 |
 | FR-11 ETL 四层质检防线（P0） | 🟡 | `scripts/qa_check.py` 存在 | 按 FR-11 四层（结构/语义/交叉/抽样）逐层核实；`etl_run_id` 回溯链 | P1-01 | M4 |
 
+> **#145 检索与政策问答更新（2026-12-27）**：真实 2025 政策快照已增加
+> `>600` 字无损语义分块、编号条款上下文保持、缺失学校身份唯一映射和
+> `m4a-relevance-v2-anchors` 版本化门禁；报告内政策回答已移除内部实现术语，
+> 对健康体检兜底条款补齐同一分块上下文与确定性解释。v0.2.5 契约门禁保持
+> 20/20，新 STAGING 快照与业务 release 已准备但未激活；真实模型执行、人工
+> 签核和正式 `charter_revision → policy_chunk → release` 数据链仍待完成。
+
 ### 1.3 算法与方案（FR-12 ~ FR-17）
 
 | FR | 现状 | 证据（文件:行） | 剩余工作 | 关联 | 里程碑 |

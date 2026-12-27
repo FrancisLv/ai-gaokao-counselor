@@ -48,6 +48,15 @@ _POLICY_CONSTRAINT_GROUPS = (
 )
 
 
+def policy_constraint_groups(text: str) -> frozenset[str]:
+    folded = str(text or "").casefold()
+    return frozenset(
+        group
+        for group, aliases in _POLICY_CONSTRAINT_GROUPS
+        if any(alias.casefold() in folded for alias in aliases)
+    )
+
+
 @contextmanager
 def open_read_only_snapshot(conn):
     """在单个 REPEATABLE READ 只读事务中执行 manifest 与证据读取。"""
@@ -745,28 +754,20 @@ class RetrievePolicy:
             qualified.append(row)
         return qualified, filtered
 
-    @staticmethod
-    def _constraint_groups(text: str) -> frozenset[str]:
-        folded = text.casefold()
-        return frozenset(
-            group
-            for group, aliases in _POLICY_CONSTRAINT_GROUPS
-            if any(alias.casefold() in folded for alias in aliases)
-        )
-
-    @classmethod
     def _filter_constraint_anchors(
-        cls,
+        self,
         rows: list[dict],
         query_text: str,
     ) -> tuple[list[dict], int]:
-        required = cls._constraint_groups(query_text)
+        required = policy_constraint_groups(query_text)
         if not required:
             return rows, 0
         covered: set[str] = set()
         qualified = []
         for row in rows:
-            matched = cls._constraint_groups(str(row.get("text") or ""))
+            matched = policy_constraint_groups(
+                str(row.get("text") or "")
+            )
             if not matched:
                 continue
             qualified.append(row)

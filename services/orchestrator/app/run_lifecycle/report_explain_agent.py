@@ -49,6 +49,7 @@ from rag.policy_retrieval import (
     PolicyRetrievalError,
     PolicyRetrievalQuery,
     PolicyRetrievalResult,
+    policy_constraint_groups,
 )
 
 
@@ -257,6 +258,14 @@ _POLICY_CHARTER_SCOPE_LIMITATION = (
     "最终以学校和招生考试机构的正式审核结果为准，"
     "也不构成录取保证。"
 )
+_POLICY_HEALTH_CATCH_ALL_EXPLANATION = (
+    "“健康状况不符合相关专业录取要求”是兜底条款，"
+    "本身没有列出具体疾病名称；具体标准需结合"
+    "《普通高等学校招生体检工作指导意见》和各专业要求核对，"
+    "不能据此判断你的个人体检结果。"
+)
+_POLICY_EXCERPT_MAX_CHARS = 320
+_POLICY_SHORT_ADJACENT_PARAGRAPH_CHARS = 80
 _CONTEXT_REFERENCE_PATTERN = re.compile(
     r"(?<!其)它(?:们)?|这所学校|这所大学|这个学校|"
     r"这所院校|这个院校|该校|该院校|那个学校|那个大学|"
@@ -734,11 +743,16 @@ class ReportEvidenceRegistry:
     def register_policy(
         self,
         citation: ReportExplanationCitationView,
+        *,
+        query_text: str = "",
     ) -> _RegisteredEvidence:
         safe_id = _safe_fact_component(citation.evidence_id)
         fact = ReportOverviewFact(
             fact_id=f"policy.evidence.{safe_id}.source",
-            text=_policy_fact_text(citation),
+            text=_policy_fact_text(
+                citation,
+                query_text=query_text,
+            ),
             evidence_ids=(citation.evidence_id,),
             candidate_refs=citation.applicable_candidate_refs,
         )
@@ -1012,7 +1026,10 @@ class ReportPolicyTool:
                     self._resolution.candidate_labels[:1]
                 ),
             )
-            registered = self._registry.register_policy(citation)
+            registered = self._registry.register_policy(
+                citation,
+                query_text=effective_query_text,
+            )
             citations.append(registered.citation)
             facts.append(registered.fact)
         limitations: list[str] = []
@@ -1022,6 +1039,14 @@ class ReportPolicyTool:
             )
         if diagnostic_limitation:
             limitations.append(diagnostic_limitation)
+        if any(
+            "普通高等学校招生体检工作指导意见"
+            in str(evidence.document.excerpt)
+            and "健康状况不符合相关专业录取要求"
+            in str(evidence.document.excerpt)
+            for evidence in valid_evidence
+        ):
+            limitations.append(_POLICY_HEALTH_CATCH_ALL_EXPLANATION)
         return _PolicySearchOutcome(
             status="FOUND",
             bundle=ReportFactBundle(
@@ -5670,10 +5695,81 @@ def _policy_clause_classification(text: str) -> tuple[bool, bool]:
     )
 
 
+def _policy_excerpt_for_question(
+    excerpt: str,
+    *,
+    query_text: str,
+    max_chars: int = _POLICY_EXCERPT_MAX_CHARS,
+) -> tuple[str, bool]:
+    cleaned = str(excerpt or "").strip()
+    if not cleaned or len(cleaned) <= max_chars:
+        return cleaned, False
+    paragraphs = [
+        paragraph.strip()
+        for paragraph in cleaned.splitlines()
+        if paragraph.strip()
+    ]
+    if len(paragraphs) <= 1:
+        return cleaned, False
+    required_groups = policy_constraint_groups(query_text)
+    if not required_groups:
+        return cleaned, False
+    relevant = [
+        index
+        for index, paragraph in enumerate(paragraphs)
+        if policy_constraint_groups(paragraph) & required_groups
+    ]
+    if not relevant:
+        return cleaned, False
+    first_relevant, last_relevant = relevant[0], relevant[-1]
+    selected = {last_relevant}
+
+    def rendered_length(indexes: set[int]) -> int:
+        ordered = sorted(indexes)
+        total = sum(len(paragraphs[index]) for index in ordered)
+        for left, right in zip(ordered, ordered[1:]):
+            total += 1 if right == left + 1 else 3
+        return total
+
+    if rendered_length(selected) > max_chars:
+        return cleaned, False
+    for index in range(last_relevant):
+        is_relevant = index in relevant
+        is_short_bridge = (
+            first_relevant < index < last_relevant
+            and len(paragraphs[index])
+            <= _POLICY_SHORT_ADJACENT_PARAGRAPH_CHARS
+        )
+        if not (is_relevant or is_short_bridge):
+            continue
+        candidate = selected | {index}
+        if rendered_length(candidate) <= max_chars:
+            selected.add(index)
+
+    rendered_parts: list[str] = []
+    previous: int | None = None
+    for index in sorted(selected):
+        if previous is not None:
+            rendered_parts.append(
+                " " if index == previous + 1 else " … "
+            )
+        rendered_parts.append(paragraphs[index])
+        previous = index
+    selected_text = "".join(rendered_parts)
+    omitted = bool(set(relevant) - selected)
+    return selected_text, omitted
+
+
 def _policy_fact_text(
     citation: ReportExplanationCitationView,
+    *,
+    query_text: str = "",
 ) -> str:
     excerpt = str(citation.excerpt or citation.label or "").strip()
+    excerpt, excerpt_omitted = _policy_excerpt_for_question(
+        excerpt,
+        query_text=query_text,
+    )
     hard, advisory = _policy_clause_classification(excerpt)
     if hard and advisory:
         prefix = "同时包含硬性资格要求和资格风险提醒："
@@ -5689,6 +5785,8 @@ def _policy_fact_text(
         part for part in (title, section_path) if part
     )
     text = f"{prefix}{excerpt}"
+    if excerpt_omitted:
+        text += " 其余相关要求见所附来源。"
     if source:
         text += f"（来源：{source}）"
     return text

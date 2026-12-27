@@ -23,7 +23,7 @@
     "plan_schema_version": "v3"
   },
   "created_at": "2026-12-27T08:18:00+08:00",
-  "dataset_sha256": "5c43f3cd933fa278907966ff67817e37eae1debccde7e3b7765be51746785ec5",
+  "dataset_sha256": "c8e244b51f3a228c2c201463db7c679ab12860dcd7f293d37bd3fffeece85016",
   "dataset_version": "report-explain-hunan-2025-v0.2.5-draft",
   "evaluation_contract_version": "report-explain-eval-v2",
   "fixtures": {
@@ -32,7 +32,7 @@
     "parent_report_file": "fixtures/parent-report.json",
     "parent_report_sha256": "9df6b282b02574aa8551024fdbbe4e91395f0f8f8e9ad9c9a94c6ff24324507b",
     "policy_evidence_file": "fixtures/policy-evidence.json",
-    "policy_evidence_sha256": "788e91ccf2e3f5b938254a599c14894608b8d372a09c3d34e714c8e69ea671a2"
+    "policy_evidence_sha256": "458506e2b8329efe1233c65a369e15f0c53305b24a1038cedbd65a0d29668068"
   },
   "immutable": true,
   "notes": "未签核草稿：从已签核 v0.2.4 派生，保留原 12 条并新增 8 条报告内招生章程政策问答样本，覆盖真实章程限制、硬性要求与风险提醒、个人资格边界、无证据、年份越界和多专业组澄清。本版本只验证确定性 fixture 与契约回放，不代表真实模型质量；v0.2.4 及所有历史目录保持不变。",
@@ -72,5 +72,5 @@
     "bju_multi_group_policy_clarification"
   ],
   "review_file": "review-questions-zh.md",
-  "review_sha256": "b3ab3ee01ef6e39f29f11252c34b3e8e1c991d4dcea1b5aaa1c19dd476fa897d"
+  "review_sha256": "008f48bb4b7f0f1ec3a9f134735fdb246a9bffabf3279303a5f69c3d723eee63"
 }

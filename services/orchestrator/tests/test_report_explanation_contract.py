@@ -53,6 +53,22 @@ def _load_v024_payload_with_bju_102_and_203() -> dict:
     return payload
 
 
+def _load_v025_parent_payload() -> dict:
+    root = Path(__file__).resolve().parents[3]
+    return copy.deepcopy(
+        json.loads(
+            (
+                root
+                / "data"
+                / "golden"
+                / "report-explain-hunan-2025-v0.2.5-draft"
+                / "fixtures"
+                / "parent-report.json"
+            ).read_text(encoding="utf-8")
+        )
+    )
+
+
 def _explain_payload(
     payload: dict,
     question: str,
@@ -985,6 +1001,116 @@ class ReportExplanationContractTests(unittest.TestCase):
             retriever.queries[0].document_types,
             ("charter",),
         )
+
+    def test_health_policy_answer_keeps_context_and_explains_catch_all(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        release_id = payload["release_id"]
+        health_excerpt = (
+            "考生的身体健康状况以高考招生体检表记载的信息为准，按教育部、"
+            "原卫生部、中国残疾人联合会颁布的《普通高等学校招生体检工作指导"
+            "意见》（教学〔2003〕3号）及有关补充规定执行。学校从对考生负责、"
+            "维护考生利益的原则出发，做如下补充说明：\n"
+            "1、考生患有《指导意见》第一条中列出的六大类疾病，所有专业请"
+            "谨慎填报。\n"
+            "2、色盲、色弱谨慎填报的专业：生物工程、动物科学、动物医学、"
+            "应用心理学、生态学、食品科学与工程（含中外合作办学）、农学、"
+            "园艺、植物保护、茶学、农业资源与环境、水产养殖学、材料化学、"
+            "环境工程、体育教育、视觉传达设计、环境设计、产品设计。\n"
+            "3、不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的导线、"
+            "按键、信号灯、几何图形者谨慎填报的专业：除色盲、色弱列出专业外，"
+            "还包括工商管理、会计学、市场营销、行政管理、劳动与社会保障、"
+            "经济学、农林经济管理（含中外合作办学）、农村区域发展。不能准确"
+            "在显示器上识别红、黄、绿、蓝、紫各颜色中任何一种颜色的数码、"
+            "字母者谨慎填报的专业：计算机科学与技术、智能科学与技术、"
+            "数据与大数据技术。\n"
+            "学校原则上不予录取健康状况不符合相关专业录取要求的考生。"
+        )
+
+        base = policy_evidence(
+            evidence_id="evidence-health-context",
+            release_id=release_id,
+            school_id="392",
+            title="湖南农业大学2025年普通高校招生章程",
+            section_path=(
+                "第四章 招生专业（类）及录取要求 > 第十二条~第十六条"
+            ),
+            excerpt=health_excerpt,
+        )
+        evidence = replace(
+            base,
+            document=replace(
+                base.document,
+                issuer="湖南农业大学",
+                issuer_id="school-392",
+            ),
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question=(
+                    "湖南农业大学 112专业组对色盲、色弱或健康状况"
+                    "有哪些限制？"
+                ),
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertLessEqual(len(answer), 600)
+        self.assertLessEqual(
+            sum(1 for line in answer.splitlines() if line.strip()),
+            6,
+        )
+        for expected in (
+            "普通高等学校招生体检工作指导意见",
+            "六大类疾病",
+            "色盲、色弱谨慎填报的专业",
+            "生物工程、动物科学",
+            "学校原则上不予录取健康状况不符合相关专业录取要求的考生",
+            "“健康状况不符合相关专业录取要求”是兜底条款",
+            "本身没有列出具体疾病名称",
+            "不能据此判断你的个人体检结果",
+            "其余相关要求见所附来源",
+        ):
+            self.assertIn(expected, answer)
+        self.assertNotIn("你可以报考", answer)
+        self.assertNotIn("你符合报考条件", answer)
 
     def test_invalid_planner_plan_still_forces_policy_retrieval(self):
         from app.run_lifecycle.report_explain_agent import (

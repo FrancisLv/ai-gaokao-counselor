@@ -428,6 +428,104 @@ class LoadRealPolicySnapshotIntegrationTests(
                 first_ids,
             )
 
+    async def test_long_chunk_keeps_numbered_policy_clauses_together(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw_path = root / "湖南农业大学.txt"
+            text = (
+                "【第四章 招生专业（类）及录取要求】\n"
+                "学校2025年招生专业详细信息见附表。\n"
+                "报考英语专业的考生，必须为英语语种；报考风景园林专业的考生，"
+                "需要有绘画基础；学校非语言类专业不限制外语语种，但学校仅以"
+                "英语作为基础外语安排教学，非英语语种的考生应慎重填报。"
+                "中外合作办学项目按国家及生源地省级招办关于中外合作办学项目的"
+                "政策录取，只录取填报有学校中外合作办学专业志愿的考生。\n"
+                "学校各类别、各专业不限男女比例。\n"
+                "往届生的录取按照各省（自治区、直辖市）的普通高考招生主管部门"
+                "的有关规定办理。\n"
+                "考生的身体健康状况以高考招生体检表记载的信息为准，按教育部、"
+                "原卫生部、中国残疾人联合会颁布的《普通高等学校招生体检工作指导"
+                "意见》（教学〔2003〕3号）及有关补充规定执行。学校从对考生负责、"
+                "维护考生利益的原则出发，做如下补充说明：\n"
+                "1、考生患有《指导意见》第一条中列出的六大类疾病，所有专业请"
+                "谨慎填报。\n"
+                "2、色盲、色弱谨慎填报的专业：生物工程、动物科学、动物医学、"
+                "应用心理学、生态学、食品科学与工程（含中外合作办学）、农学、"
+                "园艺、植物保护、茶学、农业资源与环境、水产养殖学、材料化学、"
+                "环境工程、体育教育、视觉传达设计、环境设计、产品设计。\n"
+                "3、不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的导线、"
+                "按键、信号灯、几何图形者谨慎填报的专业：除色盲、色弱列出专业外，"
+                "还包括工商管理、会计学、市场营销、行政管理、劳动与社会保障、"
+                "经济学、农林经济管理（含中外合作办学）、农村区域发展。不能准确"
+                "在显示器上识别红、黄、绿、蓝、紫各颜色中任何一种颜色的数码、"
+                "字母者谨慎填报的专业：计算机科学与技术、智能科学与技术、"
+                "数据与大数据技术。\n"
+                "学校原则上不予录取健康状况不符合相关专业录取要求的考生。"
+            )
+            self.assertGreater(len(text), 600)
+            raw_path.write_text(text, encoding="utf-8")
+            await self._seed_source_document(
+                doc_id="source-health-context",
+                title="湖南农业大学2025年普通高校招生章程",
+                issuer="湖南农业大学",
+                raw_path=raw_path,
+                text=text,
+                school_id="392",
+                source_uri="https://example.invalid/hunau",
+            )
+
+            result = await asyncio.to_thread(
+                load_real_policy_snapshot,
+                source_dsn=self.dsn,
+                target_dsn=self.dsn,
+                policy_as_of=date(2025, 11, 19),
+                embedder=FakeBatchEmbedder(),
+            )
+            conn = await self._connect()
+            try:
+                snapshot_doc = await (
+                    await conn.execute(
+                        """
+                        SELECT id
+                        FROM policy_doc
+                        WHERE id LIKE 'real2025_%'
+                        """
+                    )
+                ).fetchone()
+                chunks = await (
+                    await conn.execute(
+                        """
+                        SELECT text
+                        FROM policy_chunk
+                        WHERE doc_id = %s
+                        ORDER BY char_start
+                        """,
+                        (snapshot_doc["id"],),
+                    )
+                ).fetchall()
+            finally:
+                await conn.close()
+
+            self.assertEqual(result["chunk_count"], 2)
+            self.assertEqual("".join(row["text"] for row in chunks), text)
+            health_chunks = [
+                row["text"]
+                for row in chunks
+                if "健康状况不符合相关专业录取要求" in row["text"]
+            ]
+            self.assertEqual(len(health_chunks), 1)
+            health_chunk = health_chunks[0]
+            for phrase in (
+                "普通高等学校招生体检工作指导意见",
+                "六大类疾病",
+                "色盲、色弱谨慎填报的专业",
+                "计算机科学与技术",
+                "学校原则上不予录取",
+            ):
+                self.assertIn(phrase, health_chunk)
+            self.assertNotIn("报考英语专业", health_chunk)
+            self.assertLessEqual(len(health_chunk), 600)
+
     async def test_injected_embedder_must_declare_its_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

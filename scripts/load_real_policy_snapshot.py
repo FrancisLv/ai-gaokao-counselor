@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import sys
 from typing import Any, Iterable
 import unicodedata
@@ -53,7 +54,7 @@ INDEX_VERSION = "idx_bge_large_zh_v1_5_2025_v1"
 POLICY_YEAR = 2025
 POLICY_AS_OF = "2025-11-19"
 MAX_CHUNK_CHARS = 600
-CHUNKER_VERSION = "policy-snapshot-chunk-v2-600"
+CHUNKER_VERSION = "policy-snapshot-chunk-v3-semantic-600"
 RELEVANCE_POLICY_VERSION = POLICY_RELEVANCE_ANCHOR_GATE_VERSION
 MIN_VECTOR_SIMILARITY = 0.5
 MIN_KEYWORD_SIMILARITY = 0.1
@@ -99,6 +100,11 @@ _REQUIRED_TARGET_TABLES = (
     "release_policy_rerank",
     "release_component",
 )
+_NUMBERED_POLICY_LINE_RE = re.compile(
+    r"^\s*(?:\d+[、.．]|[一二三四五六七八九十]+[、.．])"
+)
+_PARAGRAPH_RE = re.compile(r"[^\n]*(?:\n|$)")
+_SHORT_CLOSING_CLAUSE_CHARS = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,6 +308,81 @@ def _format_embedding(values) -> str:
     ) + "]"
 
 
+def _split_snapshot_text(
+    text: str,
+    max_chars: int = MAX_CHUNK_CHARS,
+) -> tuple[str, ...]:
+    """按段落和编号子项边界拆分超长快照分块，保持条款上下文完整。"""
+    if len(text) <= max_chars:
+        return (text,)
+    paragraphs = [
+        match
+        for match in _PARAGRAPH_RE.finditer(text)
+        if match.end() > match.start()
+    ]
+    if len(paragraphs) <= 1:
+        return tuple(_split_long_text(text, max_chars))
+
+    groups: list[tuple[int, int]] = []
+    current_start: int | None = None
+    current_end = 0
+    current_has_numbered = False
+    for paragraph in paragraphs:
+        stripped = paragraph.group().strip()
+        is_numbered = bool(
+            _NUMBERED_POLICY_LINE_RE.match(stripped)
+        )
+        if current_start is None:
+            current_start = paragraph.start()
+            current_end = paragraph.end()
+            current_has_numbered = is_numbered
+            continue
+        if is_numbered:
+            current_end = paragraph.end()
+            current_has_numbered = True
+            continue
+        if (
+            current_has_numbered
+            and len(stripped) <= _SHORT_CLOSING_CLAUSE_CHARS
+        ):
+            current_end = paragraph.end()
+            current_has_numbered = False
+            continue
+        groups.append((current_start, current_end))
+        current_start = paragraph.start()
+        current_end = paragraph.end()
+        current_has_numbered = False
+    if current_start is not None:
+        groups.append((current_start, current_end))
+
+    atomic_parts: list[str] = []
+    for start, end in groups:
+        part = text[start:end]
+        if len(part) <= max_chars:
+            atomic_parts.append(part)
+        else:
+            atomic_parts.extend(_split_long_text(part, max_chars))
+
+    chunks: list[str] = []
+    buffer = ""
+    for part in atomic_parts:
+        if not buffer:
+            buffer = part
+        elif len(buffer) + len(part) <= max_chars:
+            buffer += part
+        else:
+            chunks.append(buffer)
+            buffer = part
+    if buffer:
+        chunks.append(buffer)
+    if (
+        "".join(chunks) != text
+        or any(not part or len(part) > max_chars for part in chunks)
+    ):
+        return tuple(_split_long_text(text, max_chars))
+    return tuple(chunks)
+
+
 def _iter_source_chunks(source):
     chunk_columns = _table_columns(source, "policy_chunk")
     required_chunk = {
@@ -499,10 +580,10 @@ def _prepare_document(
         if not source_chunk_id or not text:
             continue
         if len(text) > MAX_CHUNK_CHARS:
-            parts = tuple(_split_long_text(
+            parts = _split_snapshot_text(
                 text,
                 MAX_CHUNK_CHARS,
-            ))
+            )
             if (
                 not parts
                 or "".join(parts) != text

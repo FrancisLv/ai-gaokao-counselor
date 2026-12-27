@@ -17427,3 +17427,48 @@ judgement calls。本轮仍不调用真实生成模型、不改专用验收库�
 - `make report-explain-v025-eval` 通过：20/20、`hard_gate=PASS`、
   `release_gate=BLOCKED_CONTRACT_ONLY`、`authoritative_quality=false`。
 - `git diff --check` 通过。
+
+## 530. Ticket #145 健康体检兜底条款的上下文与解释
+
+**日期与范围**：2026-12-27。根据 Francis 对 `rex-215` 的验收反馈，补齐湖南农业
+大学第十六条健康条款的完整检索上下文，并解释“健康状况不符合相关专业录取要求”
+这一兜底句，避免回答只展示最后一句而不说明具体健康限制。不修改 active release，
+不调用真实生成模型。
+
+### 实现
+
+- 政策快照分块升级为 `policy-snapshot-chunk-v3-semantic-600`：超长源分块按段落和
+  编号子项边界拆分；编号政策子项必须与其前导说明和短尾部结论保持在同一块，
+  再按 600 字上限组合，避免“体检依据、六大类疾病、色盲色弱专业”与兜底句被
+  机械拆散。仍保证无损拼接、子块 embedding 与确定性 ID。
+- 回答生成对长多段证据按用户显式提出的政策维度选择相关段落和编号子项，保持原文
+  措辞和顺序；省略相关条款时明确提示“其余相关要求见所附来源”，不把节选伪装成
+  完整清单。
+- 当证据同时包含《普通高等学校招生体检工作指导意见》依据和“健康状况不符合相关
+  专业录取要求”兜底句时，确定性补充说明：该句本身没有列出具体疾病名称，不能用
+  模型常识补全，也不能据此判断个人体检结果。国家指导意见正文仍不在首版学校章程
+  快照范围内，后续需单独接入共享政策。
+- `v0.2.5-draft` 的 `rex-215` fixture 改为完整健康段落，预期回答更新为 583 字、
+  6 行，覆盖体检依据、六大类疾病、色盲色弱专业、兜底句和审核边界；同步 manifest、
+  baseline 和审阅稿哈希。
+
+### 验收环境
+
+- 新不可变政策快照：`rel_policy_snapshot_08ffb59da5f4ce08eddd9ea5`
+  - `policy_snapshot_sha256`：
+    `b8daa4b567bb51951fff2548bd05eda7fa760a97de4d2647ce40d5de0e73b741`
+  - 2,858 份文档、28,103 个分块；湖南农业大学健康条款合并为 491 字的单块
+- 新业务 STAGING：`rel_vp_844b0bc4a4f485e3f4f9d2b3`
+- active release 仍为 `rel_vp_0d2ccb26cfae2855e1c22628`，`run_result=38` 未变，
+  旧快照与旧 STAGING 均保留未激活。
+- 新 STAGING 只读检索矩阵全部通过：`rex-215` 命中完整 491 字健康块并匹配 fixture，
+  其余 4 条正例、2 条无证据和澄清边界保持不变。
+
+### 验证
+
+- `make py-check py-test` 通过；isolated PostgreSQL 下
+  `test_load_real_policy_snapshot` 8 项、`test_policy_retrieval` 81 项通过。
+- `test_run_lifecycle_conversation -k policy` 22 项通过。
+- `make report-explain-v025-eval` 通过：20/20、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`。
+- `git diff --check` 通过。
