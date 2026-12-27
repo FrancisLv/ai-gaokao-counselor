@@ -18024,3 +18024,59 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
   均正常监听。
 - 使用与运行中 orchestrator 相同的环境配置，对同一问题只读复测：返回
   `status=FOUND`、`degraded_reason=null`、`evidence_count=4`，无需调用模型。
+
+## 543. Ticket #145 修复政策问答误降级与兜底内容错位
+
+**日期与范围**：2026-12-27。Francis 验收时再次询问“北京工业大学 203专业组有哪些
+资格限制？”，出现 `POLICY_ANSWER_STATUS_INVALID` 安全降级，且降级内容引用了
+“第一章 总则”和整份报告的风险声明。本轮修复政策回答编排与确定性恢复逻辑；未
+调用真实模型，未改变 active release、政策快照或黄金评测集。
+
+### 根因
+
+- 20 条评测集已验证真实检索能命中北京工业大学政策条款；UI 运行中事件链也显示
+  `search_bound_policy` 返回 4 条证据。问题发生在模型回答与确定性兜底层：
+  - 模型看得到上一轮同一问题的“没有找到招生章程规定”失败回答，原样返回
+    `INSUFFICIENT_EVIDENCE`，触发 `POLICY_ANSWER_STATUS_INVALID`；
+  - 政策回答的事实集合还包含“当前正式结果未提供资格摘要，不能确认资格限制”的
+    个性化资格事实，以及整份报告的通用风险/免责声明，干扰模型对章程条款的判断；
+  - 确定性兜底无 `selected_fact_id` 时直接取第一条政策事实，选中“第一章 总则”，
+    并继续附加 `report.risk_notice`、`report.no_admission_guarantee` 和
+    `report.disclaimer`，导致内容与 203 专业组限制无关；
+  - 旧实现把 `POLICY_ANSWER_STATUS_INVALID` 当作不可恢复错误，向用户展示“安全
+    降级内容”。
+- 同一份真实父报告与检索的离线复现显示：修复前输出 `degraded=true`、
+  `degradation_reason=POLICY_ANSWER_STATUS_INVALID`，引用“第一章 总则 > 第一条~
+  第四条”；修复后输出 `status=ANSWERED`、`degraded=false`，仅引用“第四章 录取 >
+  第十五条”，并保留“只录取有该学院专业志愿的考生”和“外语单科高考成绩不得低于
+  110分（满分150分）”。
+
+### 修复
+
+- `services/orchestrator/app/run_lifecycle/report_explain_agent.py`：
+  - 扩展硬性资格识别，覆盖“只录取”“不得低于”等明确措辞；
+  - 政策回答事实集合排除未生成的个性化资格摘要与整份报告通用声明；
+  - 确定性政策兜底按问题限制维度、硬性/风险信号、候选专业匹配和问题重合度选择
+    最相关条款，不再默认取第一条；
+  - 政策回答只保留章程适用范围和不构成录取保证提示，不附加整份报告级声明；
+  - 政策证据已找到而模型错误返回 `INSUFFICIENT_EVIDENCE` 时，恢复为基于最相关
+    条款的正常 `ANSWERED` 结果，不再向用户展示内部降级原因。
+- `services/orchestrator/app/run_lifecycle/service.py`：构造最近解释上下文时排除
+  上一轮 `INSUFFICIENT_EVIDENCE` 或 `degraded=true` 的助手回答，保留用户问题和正常
+  已答记录用于上下文指代。
+- 补充回归测试：
+  - 模型误报证据不足时，拒绝“第一章总则”而选择“第四章录取 > 第十五条”，输出
+    非降级答案；
+  - 上一轮政策证据不足回答不再进入下一轮模型上下文；
+  - 原有“政策回答可展示正式资格核验 PASS”能力保持不变。
+
+### 验证
+
+- 新增回归测试先失败、修复后通过；
+- `test_report_explanation_contract`：38/38 通过；
+- `test_run_lifecycle_conversation`（隔离测试库）70/70 通过；
+- `make py-check py-test` 通过：orchestrator 705 项、scripts 804 项通过（数据库相关
+  按未配置跳过）；
+- v0.2.6 绑定数据集离线契约回放：20/20，`hard_gate=PASS`；
+- 使用验收库真实父报告与真实政策检索的离线复现确认输出不再降级、引用条款正确且
+  不含“第一章 总则”或整份报告通用免责声明。

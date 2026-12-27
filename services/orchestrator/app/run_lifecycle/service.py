@@ -9176,6 +9176,10 @@ class RunLifecycle:
                 FROM chat_message message
                 JOIN run message_run
                   ON message_run.run_id = message.run_id
+                JOIN run_result message_result
+                  ON message_result.run_id = message_run.run_id
+                 AND message_result.result_version
+                     = message_run.result_version
                 WHERE message.session_id = %s
                   AND message_run.principal_id = %s
                   AND message_run.parent_result_version = %s
@@ -9190,6 +9194,16 @@ class RunLifecycle:
                           message.role = 'ASSISTANT'
                           AND message.metadata
                               ? 'explanation_result_version'
+                          AND COALESCE(
+                                  message_result.payload->>'status',
+                                  ''
+                              ) <> 'INSUFFICIENT_EVIDENCE'
+                          AND COALESCE(
+                                  (
+                                      message_result.payload->>'degraded'
+                                  )::boolean,
+                                  FALSE
+                              ) = FALSE
                       )
                   )
                 ORDER BY message.message_seq DESC

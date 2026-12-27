@@ -142,7 +142,8 @@ _POLICY_QUESTION_PATTERN = re.compile(
 _POLICY_HARD_REQUIREMENT_PATTERN = re.compile(
     r"(?:不得|不能|不予|不可)(?:录取|报考|报读|招收|录取到)|"
     r"(?:不接收|不接受).{0,12}(?:考生|学生|就读)|"
-    r"限报|限招|只招|不招|仅招|"
+    r"限报|限招|不招|只(?:招|录取)|仅(?:招|录取)|"
+    r"(?:不得|不能|不可)低于|"
     r"(?:不符合|未达到).{0,20}(?:不予录取|退档|不得录取)|"
     r"(?:须|必须).{0,20}(?:符合|达到|具备|提供|参加|满足)"
 )
@@ -347,6 +348,9 @@ _RECOVERABLE_POLICY_MODEL_REASONS = frozenset({
     "POLICY_EVIDENCE_REQUIRED",
     "CANDIDATE_BUNDLE_REQUIRED",
     "MODEL_SUMMARY_REQUIRED",
+})
+_POLICY_STATUS_RECOVERY_REASONS = frozenset({
+    "POLICY_ANSWER_STATUS_INVALID",
 })
 _CONTEXT_REFERENCE_PATTERN = re.compile(
     r"(?<!其)它(?:们)?|这所学校|这所大学|这个学校|"
@@ -1797,6 +1801,7 @@ class ReportExplanationAgent:
                             failure_reason=(
                                 "REPORT_EXPLAIN_MODEL_DISABLED"
                             ),
+                            query_text=question,
                             extra_limitations=(
                                 (policy_outcome.limitation,)
                                 if policy_outcome.limitation
@@ -2152,6 +2157,7 @@ class ReportExplanationAgent:
                         fact_bundle=state.get("fact_bundle"),
                         resolution=candidate_resolution,
                         failure_reason=reason,
+                        query_text=question,
                         extra_limitations=tuple(
                             state.get("policy_limitations", ())
                         ),
@@ -2241,12 +2247,18 @@ class ReportExplanationAgent:
             ):
                 return {"result_payload": tier_skeleton.payload}
             try:
+                answer_fact_bundle = (
+                    _policy_answer_fact_bundle(fact_bundle)
+                    if policy_attempted
+                    and fact_bundle is not None
+                    else fact_bundle
+                )
                 draft = await model.answer(
                     ReportAnswerRequest(
                         **base_identity,
                         facts_json=(
-                            fact_bundle.facts_json()
-                            if fact_bundle is not None
+                            answer_fact_bundle.facts_json()
+                            if answer_fact_bundle is not None
                             else "[]"
                         ),
                         answer_skeleton_json=(
@@ -2267,7 +2279,7 @@ class ReportExplanationAgent:
                 try:
                     payload = _render_model_answer(
                         draft=policy_draft,
-                        fact_bundle=fact_bundle,
+                        fact_bundle=answer_fact_bundle,
                         result_version=result_version,
                         parent_result_version=(
                             parent_result_version
@@ -2290,11 +2302,23 @@ class ReportExplanationAgent:
                     recovered_fact_id = (
                         _recoverable_policy_fact_id(
                             draft=policy_draft,
-                            fact_bundle=fact_bundle,
+                            fact_bundle=answer_fact_bundle,
                             failure_reason=exc.reason,
                         )
                         if policy_attempted
                         else ""
+                    )
+                    policy_evidence_found = bool(
+                        state.get("policy_evidence_found")
+                    )
+                    can_recover_policy_answer = (
+                        policy_attempted
+                        and policy_evidence_found
+                        and (
+                            bool(recovered_fact_id)
+                            or exc.reason
+                            in _POLICY_STATUS_RECOVERY_REASONS
+                        )
                     )
                     recovered = (
                         _deterministic_policy_answer_payload(
@@ -2302,9 +2326,10 @@ class ReportExplanationAgent:
                             parent_result_version=(
                                 parent_result_version
                             ),
-                            fact_bundle=fact_bundle,
+                            fact_bundle=answer_fact_bundle,
                             resolution=candidate_resolution,
                             failure_reason="",
+                            query_text=question,
                             extra_limitations=tuple(
                                 state.get(
                                     "policy_limitations",
@@ -2314,7 +2339,7 @@ class ReportExplanationAgent:
                             selected_fact_id=recovered_fact_id,
                             degraded=False,
                         )
-                        if recovered_fact_id
+                        if can_recover_policy_answer
                         else None
                     )
                     if recovered is None:
@@ -4510,8 +4535,8 @@ def _candidate_eligibility_text(
     )
     if group is None:
         return (
-            "当前正式结果未提供该院校专业组的权威资格摘要，"
-            "不能确认资格限制。"
+            "当前正式结果未提供该院校专业组的个性化资格核验结论；"
+            "这不代表招生章程没有资格限制。"
         )
     status = str(group.get("status") or "").strip() or "UNKNOWN"
     restrictions = list(_string_tuple(group.get("restrictions")))
@@ -5682,7 +5707,11 @@ def _render_model_answer(
                 "POLICY_EVIDENCE_REQUIRED"
             )
 
-    if fact_bundle is not None and tier_skeleton is None:
+    if (
+        fact_bundle is not None
+        and tier_skeleton is None
+        and not require_policy_evidence
+    ):
         for fact_id in _MANDATORY_LIMITATION_FACTS:
             fact = fact_map.get(fact_id)
             if fact is None:
@@ -6540,6 +6569,29 @@ def _without_candidate_eligibility_policy_blocks(
     )
 
 
+def _policy_answer_fact_bundle(
+    fact_bundle: ReportFactBundle,
+) -> ReportFactBundle:
+    """政策回答只保留候选与章程事实，不带个性化资格摘要和整份报告声明。"""
+    excluded_ids = set(_MANDATORY_LIMITATION_FACTS)
+    facts = tuple(
+        fact
+        for fact in fact_bundle.facts
+        if fact.fact_id not in excluded_ids
+        and not (
+            fact.fact_id.endswith(".eligibility")
+            and not fact.fact_id.startswith("policy.evidence.")
+            and fact.text.startswith("当前正式结果未提供")
+        )
+    )
+    return ReportFactBundle(
+        facts=facts,
+        citations=fact_bundle.citations,
+        forbidden_names=fact_bundle.forbidden_names,
+        candidate_major_names=fact_bundle.candidate_major_names,
+    )
+
+
 def _policy_model_draft_has_unsafe_recovery_content(
     draft: ReportAnswerDraft,
 ) -> bool:
@@ -6744,6 +6796,7 @@ def _deterministic_policy_answer_payload(
     fact_bundle: ReportFactBundle | None,
     resolution: CandidateResolution,
     failure_reason: str,
+    query_text: str = "",
     extra_limitations: Sequence[str] = (),
     selected_fact_id: str = "",
     degraded: bool | None = None,
@@ -6769,29 +6822,45 @@ def _deterministic_policy_answer_payload(
                 ),
                 None,
             )
-    for fact in fact_bundle.facts:
-        if selected_fact is not None:
-            break
-        if not fact.fact_id.startswith("policy.evidence."):
-            continue
-        citation = next(
-            (
-                citation_map[evidence_id]
-                for evidence_id in fact.evidence_ids
-                if evidence_id in citation_map
+    if selected_fact is None:
+        policy_facts = tuple(
+            fact
+            for fact in fact_bundle.facts
+            if fact.fact_id.startswith("policy.evidence.")
+        )
+        ranked = sorted(
+            enumerate(policy_facts),
+            key=lambda item: (
+                _policy_fallback_fact_score(
+                    item[1],
+                    query_text=query_text,
+                    candidate_major_names=(
+                        fact_bundle.candidate_major_names
+                    ),
+                ),
+                -item[0],
             ),
-            None,
+            reverse=True,
         )
-        excerpt = (
-            str(citation.excerpt or "").strip()
-            if citation is not None
-            else fact.text
-        )
-        if not _policy_excerpt_is_safe(excerpt):
-            continue
-        selected_fact = fact
-        selected_citation = citation
-        break
+        for _, fact in ranked:
+            citation = next(
+                (
+                    citation_map[evidence_id]
+                    for evidence_id in fact.evidence_ids
+                    if evidence_id in citation_map
+                ),
+                None,
+            )
+            excerpt = (
+                str(citation.excerpt or "").strip()
+                if citation is not None
+                else fact.text
+            )
+            if not _policy_excerpt_is_safe(excerpt):
+                continue
+            selected_fact = fact
+            selected_citation = citation
+            break
     if selected_fact is None:
         return None
 
@@ -6813,10 +6882,6 @@ def _deterministic_policy_answer_payload(
     boundary = _POLICY_CHARTER_SCOPE_LIMITATION
     if boundary not in limitations:
         limitations.append(boundary)
-    for fact_id in _MANDATORY_LIMITATION_FACTS:
-        fact = fact_map.get(fact_id)
-        if fact is not None and fact.text not in limitations:
-            limitations.append(fact.text)
     citations = (
         [_citation_dict(selected_citation)]
         if selected_citation is not None
@@ -6863,6 +6928,34 @@ def _deterministic_policy_answer_payload(
             else ""
         ),
     }
+
+
+def _policy_fallback_fact_score(
+    fact: ReportOverviewFact,
+    *,
+    query_text: str,
+    candidate_major_names: Sequence[str],
+) -> tuple[int, int, int, float]:
+    text = fact.text
+    hard, advisory = _policy_clause_classification(text)
+    query_groups = policy_constraint_groups(query_text)
+    group_matches = len(
+        query_groups & policy_constraint_groups(text)
+    )
+    restriction_score = (2 if hard else 0) + (
+        1 if advisory else 0
+    )
+    major_matches = sum(
+        1
+        for name in candidate_major_names
+        if name and name in text
+    )
+    return (
+        group_matches,
+        restriction_score,
+        major_matches,
+        _policy_fact_model_match_score(query_text, text),
+    )
 
 
 def _policy_clarification_payload(

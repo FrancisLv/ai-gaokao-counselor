@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 报告内政策问答、真实快照装载与 v0.2.6 专业组相关性优化已实现并由 Francis 签核；v0.2.6 真实模型评测已完成，待人工逐条质量审阅和发布签核 |
+| 状态 | 报告内政策问答、真实快照装载与 v0.2.6 专业组相关性优化已实现并由 Francis 签核；v0.2.6 真实模型评测已通过人工逐条审阅，目标 release 已完成发布签核并激活 |
 | 上游 | [PRD v1.3](../prd.md) FR-08/FR-09、[ADR-0034](../adr/0034-charter-import-and-eligibility-review.md)、[ADR-0125](../adr/0125-release-pins-policy-snapshot.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md) |
 | 关联 | [Run Lifecycle](./run-lifecycle.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[LLM Gateway](./llm-gateway-contract.md) |
 
@@ -125,7 +125,13 @@
 - 确定性代码负责证据对应、硬性资格与提醒的区分、禁止个人资格推断、禁止录取
   保证和失败关闭；
 - 模型输出无法通过事实/证据校验时，返回最相关条款的确定性摘录，而不是通用
-  降级文案；
+  降级文案；若政策证据已找到但模型错误返回 `INSUFFICIENT_EVIDENCE`，确定性代码按
+  问题维度、硬性或风险信号、候选专业选择最相关条款并返回正常 `ANSWERED` 结果，
+  不向用户暴露 `POLICY_ANSWER_STATUS_INVALID` 等内部原因；
+- 政策回答只向模型提供候选事实与章程证据，不提供尚未生成的个性化资格摘要和整份
+  报告的通用风险/免责声明；最终仅保留章程适用范围和不构成录取保证提示；
+- 最近对话上下文不包含上一轮 `INSUFFICIENT_EVIDENCE` 或降级回答，避免已失败的
+  旧答案污染后续追问；
 - 对多段政策证据先按范围筛选相关编号子项，不因总字数未超限就整段展示。明确的
   数字锚点（排除年份、专业组/院校代码）优先于宽泛限制词；色觉、体检、外语、
   单科等显式维度只保留对应段落及其短上下文；泛化“有哪些资格限制”问题优先读取

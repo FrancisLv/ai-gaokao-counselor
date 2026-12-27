@@ -69,6 +69,25 @@ def _load_v025_parent_payload() -> dict:
     )
 
 
+def _load_v026_bound_parent_payload() -> dict:
+    root = Path(__file__).resolve().parents[3]
+    return copy.deepcopy(
+        json.loads(
+            (
+                root
+                / "data"
+                / "golden"
+                / (
+                    "report-explain-hunan-2025-v0.2.6-"
+                    "rel_vp_844b0bc4a4f485e3f4f9d2b3"
+                )
+                / "fixtures"
+                / "parent-report.json"
+            ).read_text(encoding="utf-8")
+        )
+    )
+
+
 def _load_v025_eligibility_artifact() -> dict:
     root = Path(__file__).resolve().parents[3]
     return copy.deepcopy(
@@ -143,11 +162,15 @@ class _ScriptedModel:
     def __init__(self, *, plans=(), answers=()):
         self._plans = list(plans)
         self._answers = list(answers)
+        self.plan_requests = []
+        self.answer_requests = []
 
     async def plan(self, request):
+        self.plan_requests.append(request)
         return self._plans.pop(0)
 
     async def answer(self, request):
+        self.answer_requests.append(request)
         return self._answers.pop(0)
 
 
@@ -1410,6 +1433,171 @@ class ReportExplanationContractTests(unittest.TestCase):
             retriever.hint_queries[0]["major_names"],
             ("电子信息工程", "软件工程"),
         )
+
+    def test_policy_answer_recovers_relevant_fact_when_model_claims_insufficient(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportExplanationAgent,
+            ReportToolCall,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v026_bound_parent_payload()
+        release_id = payload["release_id"]
+        base = policy_evidence(
+            evidence_id="evidence-article-15",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十五条",
+            excerpt=_BJU_ARTICLE_15_EXCERPT,
+        )
+        relevant = replace(
+            base,
+            document=replace(
+                base.document,
+                issuer="北京工业大学",
+                issuer_id="school-30",
+            ),
+        )
+        general = policy_evidence(
+            evidence_id="evidence-general-provisions",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第一章 总则 > 第一条~第四条",
+            excerpt=(
+                "【第一章 总则】\n"
+                "根据《中华人民共和国教育法》及有关规定，制定本章程。\n"
+                "学校地址：平乐园校区位于北京市朝阳区平乐园100号。"
+            ),
+        )
+        general = replace(
+            general,
+            document=replace(
+                general.document,
+                issuer="北京工业大学",
+                issuer_id="school-30",
+            ),
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(general, relevant),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name=(
+                                "get_candidate_explanation_bundle"
+                            ),
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:5001|（203）"
+                                ),
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="INSUFFICIENT_EVIDENCE",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "现有招生章程中没有找到与此问题"
+                                "直接相关的规定，因此暂时无法确认"
+                                "是否存在该限制，也不能据此认为"
+                                "没有限制。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        output = outcome.payload
+
+        self.assertEqual(output["status"], "ANSWERED")
+        self.assertFalse(output["degraded"])
+        self.assertEqual(output["degradation_reason"], "")
+        self.assertIn(
+            "北京-都柏林国际学院只录取有该学院专业志愿的考生",
+            output["answer"],
+        )
+        self.assertIn(
+            "外语单科高考成绩不得低于110分（满分150分）",
+            output["answer"],
+        )
+        self.assertNotIn("学校地址", output["answer"])
+        self.assertNotIn("概率为历史估计。", output["answer"])
+        self.assertNotIn("本报告仅供决策参考。", output["answer"])
+        self.assertEqual(
+            [
+                citation["section_path"]
+                for citation in output["citations"]
+            ],
+            ["第四章 录取 > 第十五条"],
+        )
+        facts = json.loads(
+            model.answer_requests[0].facts_json
+        )
+        fact_ids = {item["fact_id"] for item in facts}
+        self.assertFalse(
+            any(
+                fact_id.endswith(".eligibility")
+                for fact_id in fact_ids
+            )
+        )
+        self.assertNotIn("report.risk_notice", fact_ids)
+        self.assertNotIn(
+            "report.no_admission_guarantee",
+            fact_ids,
+        )
+        self.assertNotIn("report.disclaimer", fact_ids)
 
     def test_policy_no_evidence_does_not_call_model_planner(self):
         from app.run_lifecycle.report_explain_agent import (

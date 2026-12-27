@@ -3338,6 +3338,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                     suggested_followups=(),
                 ),
                 "POLICY_EVIDENCE_REQUIRED",
+                True,
             ),
             (
                 "insufficient-with-claim",
@@ -3353,12 +3354,14 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                     suggested_followups=(),
                 ),
                 "POLICY_ANSWER_STATUS_INVALID",
+                False,
             ),
         )
         for index, (
             case_name,
             answer,
             expected_reason,
+            expected_degraded,
         ) in enumerate(cases):
             retriever = ScriptedPolicyRetriever(
                 result=PolicyRetrievalResult(
@@ -3415,10 +3418,18 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 "ANSWERED",
                 case_name,
             )
-            self.assertTrue(explanation.degraded, case_name)
+            self.assertEqual(
+                explanation.degraded,
+                expected_degraded,
+                case_name,
+            )
             self.assertEqual(
                 explanation.degradation_reason,
-                expected_reason,
+                (
+                    expected_reason
+                    if expected_degraded
+                    else ""
+                ),
                 case_name,
             )
             self.assertEqual(len(explanation.citations), 1, case_name)
@@ -3589,6 +3600,164 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertEqual(
             model.answer_requests[1].conversation_context_json,
             second_plan.conversation_context_json,
+        )
+
+    async def test_follow_up_context_omits_previous_policy_insufficient_answer(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+
+        release_id = await self.seed_release()
+        evidence = policy_evidence(
+            evidence_id="evidence-follow-up-policy",
+            release_id=release_id,
+            school_id="1001",
+            title="中南大学2025年招生章程",
+            section_path="第二章 > 录取规则",
+            excerpt="该专业组按投档成绩择优录取，不设专业级差。",
+        )
+
+        class SequencedRetriever:
+            def __init__(self):
+                self.calls = 0
+
+            async def retrieve(self, query):
+                self.calls += 1
+                if self.calls == 1:
+                    return PolicyRetrievalResult(
+                        status="NO_EVIDENCE",
+                        release_id=release_id,
+                        evidence=(),
+                        diagnostics=PolicyRetrievalDiagnostics(
+                            degraded_reason="VECTOR_UNAVAILABLE",
+                        ),
+                    )
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name=(
+                                "get_candidate_explanation_bundle"
+                            ),
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:1001|03"
+                                ),
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.1001.03.identity]]"
+                                "的章程规定为："
+                                "[[fact:policy.evidence."
+                                "evidence-follow-up-policy.source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="follow-up-insufficient-context-worker",
+            report_explanation_model=model,
+            policy_retriever=SequencedRetriever(),
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-insufficient-context",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-insufficient-context",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-insufficient-context",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="中南大学03专业组有哪些资格限制？",
+            idempotency_key="insufficient-context-first",
+        )
+        await lifecycle.run_due_work_once()
+        first_view = await lifecycle.GetRun(
+            principal_id="principal-insufficient-context",
+            run_id=first.run_id,
+        )
+        self.assertEqual(
+            first_view.report_explanation.status,
+            "INSUFFICIENT_EVIDENCE",
+        )
+        self.assertIn(
+            "没有找到",
+            first_view.report_explanation.answer,
+        )
+
+        second = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-insufficient-context",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="中南大学03专业组有哪些资格限制？",
+            idempotency_key="insufficient-context-second",
+        )
+        await lifecycle.run_due_work_once()
+        second_view = await lifecycle.GetRun(
+            principal_id="principal-insufficient-context",
+            run_id=second.run_id,
+        )
+        self.assertEqual(
+            second_view.report_explanation.status,
+            "ANSWERED",
+        )
+        self.assertGreaterEqual(len(model.plan_requests), 1)
+        context = json.loads(
+            model.plan_requests[0].conversation_context_json
+        )
+        recent = context["recent_messages"]
+        self.assertTrue(
+            all(
+                "没有找到" not in item["text"]
+                for item in recent
+                if item["role"] == "ASSISTANT"
+            )
+        )
+        self.assertTrue(
+            any(
+                item["role"] == "USER"
+                and "资格限制" in item["text"]
+                for item in recent
+            )
         )
 
     async def test_follow_up_pronoun_does_not_guess_without_previous_candidate(
