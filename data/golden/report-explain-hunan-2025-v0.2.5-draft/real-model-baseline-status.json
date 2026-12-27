@@ -21,10 +21,10 @@
     "fixtures": {
       "eligibility_artifact_sha256": "36610234f9ce4e88a3c91209690346a1a75dc2783c4e7353393e2eb427c998a6",
       "parent_report_sha256": "9df6b282b02574aa8551024fdbbe4e91395f0f8f8e9ad9c9a94c6ff24324507b",
-      "policy_evidence_sha256": "6207cb7c0a24f2d02758211c751f76f586d4a5c88e2203b33bf8bcb678cf07b7"
+      "policy_evidence_sha256": "788e91ccf2e3f5b938254a599c14894608b8d372a09c3d34e714c8e69ea671a2"
     },
     "owner_status": "PENDING_SIGNOFF",
-    "sha256": "fe720f166954bd487559fe2f63db0765af1cd456132eefcf6f4b4d04dc86ed05",
+    "sha256": "d11ba7125806af35246db0aa6812caf400ace257407e88e9dc8ef439fbd28424",
     "version": "report-explain-hunan-2025-v0.2.5-draft"
   },
   "execution_mode": "REAL_MODEL",

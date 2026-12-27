@@ -654,6 +654,216 @@ class PolicyRetrievalTests(unittest.TestCase):
             "relevance-v1",
         )
 
+    def test_explicit_height_bmi_query_without_supporting_clause_is_no_evidence(
+        self,
+    ):
+        general = self.evidence_row("chunk-general")
+        general["text"] = "专业录取的特殊要求和限制条件。"
+        general["text_sha256"] = hashlib.sha256(
+            general["text"].encode("utf-8")
+        ).hexdigest()
+        general["char_end"] = len(general["text"])
+        general["vector_distance"] = 0.35
+        result = RetrievePolicy(
+            self.hybrid_connection(
+                relevance_policy_version="relevance-v1",
+                min_vector_similarity=0.5,
+                min_keyword_similarity=0.1,
+                vector_rows=[general],
+            ),
+            embedder=DeterministicEmbedder(),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            self.query(
+                query_text=(
+                    "北京工业大学 203专业组对身高和BMI有什么资格限制？"
+                ),
+                mode="hybrid",
+                top_k=5,
+            )
+        )
+
+        self.assertEqual(result.status, "NO_EVIDENCE")
+        self.assertEqual(result.evidence, ())
+        self.assertEqual(
+            result.diagnostics.relevance_filtered_candidates,
+            1,
+        )
+
+    def test_explicit_policy_constraint_groups_allow_split_evidence_but_require_all(
+        self,
+    ):
+        vision = self.evidence_row("chunk-vision")
+        vision["text"] = "不接收色盲色弱考生就读。"
+        vision["text_sha256"] = hashlib.sha256(
+            vision["text"].encode("utf-8")
+        ).hexdigest()
+        vision["char_end"] = len(vision["text"])
+        vision["vector_distance"] = 0.1
+        health = self.evidence_row("chunk-health")
+        health["text"] = "录取考生须参加统一体检。"
+        health["text_sha256"] = hashlib.sha256(
+            health["text"].encode("utf-8")
+        ).hexdigest()
+        health["char_end"] = len(health["text"])
+        health["vector_distance"] = 0.2
+
+        found = RetrievePolicy(
+            self.hybrid_connection(
+                relevance_policy_version="relevance-v1",
+                min_vector_similarity=0.5,
+                min_keyword_similarity=0.1,
+                vector_rows=[vision, health],
+            ),
+            embedder=DeterministicEmbedder(),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            self.query(
+                query_text="该专业组对体检和色觉有什么限制？",
+                mode="hybrid",
+                top_k=5,
+            )
+        )
+        missing_group = RetrievePolicy(
+            self.hybrid_connection(
+                relevance_policy_version="relevance-v1",
+                min_vector_similarity=0.5,
+                min_keyword_similarity=0.1,
+                vector_rows=[vision],
+            ),
+            embedder=DeterministicEmbedder(),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            self.query(
+                query_text="该专业组对体检和色觉有什么限制？",
+                mode="hybrid",
+                top_k=5,
+            )
+        )
+
+        self.assertEqual(found.status, "FOUND")
+        self.assertEqual(
+            {item.document.chunk_id for item in found.evidence},
+            {"chunk-vision", "chunk-health"},
+        )
+        self.assertEqual(missing_group.status, "NO_EVIDENCE")
+        self.assertEqual(
+            missing_group.diagnostics.relevance_filtered_candidates,
+            1,
+        )
+
+    def test_policy_constraint_anchors_match_documented_language_synonyms(
+        self,
+    ):
+        language_score = self.evidence_row("chunk-language-score")
+        language_score["text"] = (
+            "该学院录取考生的外语单科高考成绩不得低于110分。"
+        )
+        language_score["text_sha256"] = hashlib.sha256(
+            language_score["text"].encode("utf-8")
+        ).hexdigest()
+        language_score["char_end"] = len(language_score["text"])
+        language_score["keyword_similarity"] = 0.6
+        result = RetrievePolicy(
+            FakeConnection(
+                {
+                    "status": "PUBLISHED",
+                    "revoked_at": None,
+                    "relevance_policy_version": "relevance-v1",
+                    "min_vector_similarity": 0.5,
+                    "min_keyword_similarity": 0.1,
+                },
+                [language_score],
+            ),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            self.query(
+                query_text="英语单科成绩 110 分是什么要求？",
+                mode="keyword",
+                top_k=5,
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(
+            [item.document.chunk_id for item in result.evidence],
+            ["chunk-language-score"],
+        )
+
+    def test_color_vision_anchor_accepts_colour_identification_clause(self):
+        colour_identification = self.evidence_row("chunk-colour")
+        colour_identification["text"] = (
+            "不能准确在显示器上识别红、黄、绿、蓝、紫各颜色中任何一种"
+            "颜色的数码、字母者谨慎填报；健康状况不符合者原则上不予录取。"
+        )
+        colour_identification["text_sha256"] = hashlib.sha256(
+            colour_identification["text"].encode("utf-8")
+        ).hexdigest()
+        colour_identification["char_end"] = len(
+            colour_identification["text"]
+        )
+        colour_identification["vector_distance"] = 0.1
+        result = RetrievePolicy(
+            self.hybrid_connection(
+                relevance_policy_version="relevance-v1",
+                min_vector_similarity=0.5,
+                min_keyword_similarity=0.1,
+                vector_rows=[colour_identification],
+            ),
+            embedder=DeterministicEmbedder(),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            self.query(
+                query_text=(
+                    "湖南农业大学 112专业组对色盲、色弱或健康状况"
+                    "有哪些限制？"
+                ),
+                mode="hybrid",
+                top_k=5,
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(
+            [item.document.chunk_id for item in result.evidence],
+            ["chunk-colour"],
+        )
+
+    def test_generic_qualification_question_does_not_enable_anchor_filter(self):
+        general = self.evidence_row("chunk-general-qualification")
+        general["text"] = "专业录取的特殊要求和限制条件。"
+        general["text_sha256"] = hashlib.sha256(
+            general["text"].encode("utf-8")
+        ).hexdigest()
+        general["char_end"] = len(general["text"])
+        general["vector_distance"] = 0.1
+        result = RetrievePolicy(
+            self.hybrid_connection(
+                relevance_policy_version="relevance-v1",
+                min_vector_similarity=0.5,
+                min_keyword_similarity=0.1,
+                vector_rows=[general],
+            ),
+            embedder=DeterministicEmbedder(),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            self.query(
+                query_text="北京工业大学 203专业组有哪些资格限制？",
+                mode="hybrid",
+                top_k=5,
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(
+            [item.document.chunk_id for item in result.evidence],
+            ["chunk-general-qualification"],
+        )
+        self.assertEqual(
+            result.diagnostics.relevance_filtered_candidates,
+            0,
+        )
+
     def test_vector_mode_rejects_a_chunk_set_outside_the_release_index_identity(self):
         embedder = DeterministicEmbedder()
         with self.assertRaises(PolicyRetrievalError) as raised:
@@ -2464,6 +2674,83 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             1,
         )
         self.assertEqual(result.diagnostics.vector_candidates, 2)
+
+    def test_policy_constraint_anchor_gate_runs_in_postgresql_retrieval(self):
+        release_id = self._seed_release("rel-constraint-anchor-test")
+        self._seed_release_relevance(release_id)
+        for doc_id, text in (
+            (
+                "doc-general-restriction",
+                "专业录取的特殊要求和限制条件。",
+            ),
+            (
+                "doc-height-only",
+                "报考该专业组须符合章程规定的身高要求。",
+            ),
+            (
+                "doc-height-bmi",
+                "报考该专业组须符合章程规定的身高及BMI要求。",
+            ),
+        ):
+            self._seed_policy_document(
+                release_id,
+                doc_id,
+                text=text,
+                embedding_axis=0,
+            )
+
+        result = RetrievePolicy(
+            self.conn,
+            embedder=DeterministicEmbedder(
+                vector=[1.0] + [0.0] * 1023
+            ),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            PolicyRetrievalQuery(
+                principal_id="principal-test",
+                query_text=(
+                    "北京工业大学 203专业组对身高和BMI有什么资格限制？"
+                ),
+                scope=ApplicabilityScope(
+                    "湖南", 2025, "物理类", "本科批"
+                ),
+                release_id=release_id,
+                mode="vector",
+                top_k=5,
+            )
+        )
+        cross_year = RetrievePolicy(
+            self.conn,
+            embedder=DeterministicEmbedder(
+                vector=[1.0] + [0.0] * 1023
+            ),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            PolicyRetrievalQuery(
+                principal_id="principal-test",
+                query_text=(
+                    "2026年北京工业大学 203专业组对身高和BMI"
+                    "有什么资格限制？"
+                ),
+                scope=ApplicabilityScope(
+                    "湖南", 2026, "物理类", "本科批"
+                ),
+                release_id=release_id,
+                mode="vector",
+                top_k=5,
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(
+            {item.document.doc_id for item in result.evidence},
+            {"doc-height-bmi", "doc-height-only"},
+        )
+        self.assertEqual(
+            result.diagnostics.relevance_filtered_candidates,
+            1,
+        )
+        self.assertEqual(cross_year.status, "NO_EVIDENCE")
 
     def test_hybrid_uses_the_same_hard_filter_base_for_both_routes(self):
         release_id = self._seed_release("rel-hybrid-scope-test")

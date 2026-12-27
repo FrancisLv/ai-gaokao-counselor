@@ -36,6 +36,17 @@ SOURCE = (
 )
 RELEASE_ID = "rel_vp_policy_binding_test"
 CONFIRMED_AT = "2026-12-27T12:00:00+08:00"
+_REAL_SECTION_PATHS = {
+    "rex-213": "第四章 录取 > 第十五条",
+    "rex-214": "第四章 录取规则 > 第十五条~第十八条",
+    "rex-215": "第四章 招生专业（类）及录取要求 > 第十二条~第十六条",
+    "rex-216": "第六章 录取体检标准 > 第三十条~第三十一条",
+    "rex-217": "第四章 录取 > 第十五条",
+}
+_REAL_EXCERPT_PREFIXES = {
+    "rex-213": "专业录取的特殊要求和限制条件\n",
+    "rex-217": "专业录取的特殊要求和限制条件\n",
+}
 
 
 def _signed_dataset(root: Path) -> Path:
@@ -61,6 +72,42 @@ def _signed_dataset(root: Path) -> Path:
     return target
 
 
+def _set_fixture_section_path(
+    dataset_dir: Path,
+    *,
+    case_id: str,
+    section_path: str,
+) -> None:
+    fixture_path = dataset_dir / "fixtures" / "policy-evidence.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    fixture["cases"][case_id]["evidence"][0]["section_path"] = section_path
+    fixture_bytes = (
+        json.dumps(
+            fixture,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode("utf-8")
+    fixture_path.write_bytes(fixture_bytes)
+    manifest_path = dataset_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["fixtures"]["policy_evidence_sha256"] = (
+        hashlib.sha256(fixture_bytes).hexdigest()
+    )
+    manifest_path.write_text(
+        json.dumps(
+            manifest,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
 def _actual_results(
     dataset,
     *,
@@ -84,6 +131,16 @@ def _actual_results(
         actual_evidence = []
         for index, item in enumerate(expected.evidence):
             base = item.to_evidence_ref(release_id=release_id)
+            excerpt = (
+                _REAL_EXCERPT_PREFIXES.get(case_id, "")
+                + base.document.excerpt
+            )
+            char_start = base.document.char_start
+            char_end = (
+                char_start + len(excerpt)
+                if char_start is not None
+                else None
+            )
             evidence_id = "evidence_" + hashlib.sha256(
                 f"{case_id}:{index}".encode("utf-8")
             ).hexdigest()
@@ -95,6 +152,12 @@ def _actual_results(
                 raw_storage_uri=(
                     f"/real/charters/{case_id}-{index}.txt"
                 ),
+                section_path=_REAL_SECTION_PATHS.get(
+                    case_id,
+                    base.document.section_path,
+                ),
+                excerpt=excerpt,
+                char_end=char_end,
             )
             actual_evidence.append(
                 replace(
@@ -199,6 +262,169 @@ class BindReportExplainEvalReleaseTests(unittest.TestCase):
                 )["status"],
                 "NOT_RUN",
             )
+
+    def test_binding_accepts_semantically_matching_real_section_ranges(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            signed = _signed_dataset(root)
+            _set_fixture_section_path(
+                signed,
+                case_id="rex-213",
+                section_path=(
+                    "第四章 录取 > 第十五条 "
+                    "专业录取的特殊要求和限制条件"
+                ),
+            )
+            _set_fixture_section_path(
+                signed,
+                case_id="rex-214",
+                section_path="第四章 录取规则 > 第十六条",
+            )
+            _set_fixture_section_path(
+                signed,
+                case_id="rex-215",
+                section_path=(
+                    "第四章 招生专业（类）及录取要求 > 第十六条"
+                ),
+            )
+            _set_fixture_section_path(
+                signed,
+                case_id="rex-216",
+                section_path="第六章 录取体检标准 > 第三十条",
+            )
+            _set_fixture_section_path(
+                signed,
+                case_id="rex-217",
+                section_path=(
+                    "第四章 录取 > 第十五条 "
+                    "专业录取的特殊要求和限制条件"
+                ),
+            )
+            dataset = load_report_explain_eval_dataset(signed)
+            results = _actual_results(dataset)
+            output = root / "bound-semantic-paths"
+
+            BINDER.bind_report_explain_eval_release(
+                signed,
+                output,
+                release_id=RELEASE_ID,
+                policy_as_of=date(2025, 11, 19),
+                results_by_case=results,
+                confirmed_by="Francis",
+                confirmed_at=CONFIRMED_AT,
+            )
+
+            bound = load_report_explain_eval_dataset(output)
+            self.assertEqual(
+                bound.policy_evidence.case(
+                    "rex-214"
+                ).evidence[0].section_path,
+                "第四章 录取规则 > 第十五条~第十八条",
+            )
+            self.assertEqual(
+                bound.policy_evidence.case(
+                    "rex-216"
+                ).evidence[0].section_path,
+                "第六章 录取体检标准 > 第三十条~第三十一条",
+            )
+
+    def test_binding_rejects_wrong_chapter_article_range_or_subtitle(
+        self,
+    ):
+        def mutate_document(
+            dataset_dir: Path,
+            *,
+            case_id: str,
+            section_path: str,
+        ):
+            dataset = load_report_explain_eval_dataset(dataset_dir)
+            results = _actual_results(dataset)
+            current = results[case_id]
+            first = current.evidence[0]
+            results[case_id] = replace(
+                current,
+                evidence=(
+                    replace(
+                        first,
+                        document=replace(
+                            first.document,
+                            section_path=section_path,
+                        ),
+                    ),
+                ),
+            )
+            return results
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            signed = _signed_dataset(root / "chapter")
+            results = mutate_document(
+                signed,
+                case_id="rex-213",
+                section_path="第五章 其他 > 第十五条",
+            )
+            with self.assertRaisesRegex(
+                ValueError,
+                "未检索到已审阅章程条款",
+            ):
+                BINDER.bind_report_explain_eval_release(
+                    signed,
+                    root / "chapter-bound",
+                    release_id=RELEASE_ID,
+                    policy_as_of=date(2025, 11, 19),
+                    results_by_case=results,
+                    confirmed_by="Francis",
+                    confirmed_at=CONFIRMED_AT,
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            signed = _signed_dataset(root / "article")
+            results = mutate_document(
+                signed,
+                case_id="rex-214",
+                section_path="第四章 录取规则 > 第十九条~第二十条",
+            )
+            with self.assertRaisesRegex(
+                ValueError,
+                "未检索到已审阅章程条款",
+            ):
+                BINDER.bind_report_explain_eval_release(
+                    signed,
+                    root / "article-bound",
+                    release_id=RELEASE_ID,
+                    policy_as_of=date(2025, 11, 19),
+                    results_by_case=results,
+                    confirmed_by="Francis",
+                    confirmed_at=CONFIRMED_AT,
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            signed = _signed_dataset(root / "subtitle")
+            _set_fixture_section_path(
+                signed,
+                case_id="rex-213",
+                section_path=(
+                    "第四章 录取 > 第十五条 不存在的副标题"
+                ),
+            )
+            dataset = load_report_explain_eval_dataset(signed)
+            with self.assertRaisesRegex(
+                ValueError,
+                "未检索到已审阅章程条款",
+            ):
+                BINDER.bind_report_explain_eval_release(
+                    signed,
+                    root / "subtitle-bound",
+                    release_id=RELEASE_ID,
+                    policy_as_of=date(2025, 11, 19),
+                    results_by_case=_actual_results(dataset),
+                    confirmed_by="Francis",
+                    confirmed_at=CONFIRMED_AT,
+                )
 
     def test_binding_fails_when_retrieved_clause_does_not_cover_reviewed_text(self):
         with tempfile.TemporaryDirectory() as directory:

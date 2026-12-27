@@ -17292,3 +17292,58 @@ attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后
 - 真实 2025 章程尚未写入专用验收库；目标 STAGING release、release 绑定目录、
   真实模型执行与费用确认、人工逐条审阅、发布签核、激活、5173 验收和回滚演练
   均仍待执行。
+
+## 527. Ticket #145 修复：真实政策检索、长分块装载与 v0.2.5 来源对齐
+
+**日期与范围**：2026-12-27。修正 #145 最终绑定预检发现的三个真实阻塞，使政策
+快照能够无损覆盖 2025 章程并让 v0.2.5 政策样本在真实检索下可机械绑定。本轮不
+调用真实生成模型、不修改专用验收库或 active release。
+
+### 实现
+
+- 修复政策快照装载静默丢弃 >600 字源分块的问题：
+  `scripts/load_real_policy_snapshot.py` 现在复用段落/句末边界无损拆分，短块
+  复用源库 embedding，仅对拆分后的子块批量生成 BGE embedding；子块重算哈希与
+  字符偏移，`chunk_set_version` 纳入分块版本，保证新快照与旧快照共存且重放幂等。
+- 装载结果返回 `skip_reasons`、拆分源块数、生成/复用 embedding 数。缺失
+  `school_id` 时只允许剥离关闭清单中的章程页面类型后缀（“普通”“夏季普通高考”
+  等），再用源库 `university.name` 的规范化全称唯一匹配稳定 ID；歧义项（如华北
+  电力大学多校区）继续跳过，不使用招生计划代码、短名或模糊匹配。
+- `RetrievePolicy` 在相关性阈值后增加具体限制词锚点门禁：显式提出色觉、体检/
+  健康、身高、BMI、语种、单科、选科、视力/听力等维度时，候选须由原文别名支持，
+  且并集覆盖全部维度，否则返回 `NO_EVIDENCE`；泛泛“资格限制/资格要求”不激活。
+- 政策绑定不再要求 `section_path` 逐字相等：新增
+  `scripts/report_explain_section_paths.py`，校验章节标题一致、期望条号被真实
+  条号或范围覆盖、期望副标题出现在真实原文，同时继续硬校验学校、章程、发布单位、
+  来源 URI 与归一化原文；绑定目录写入真实快照 `section_path`。
+- 对齐签核前 `report-explain-hunan-2025-v0.2.5-draft`：`rex-215` 问题明确为
+  “色盲、色弱或健康状况有哪些限制”，五条命中样本的来源路径改为目标快照真实范围
+  （如 `第十五条~第十八条`、`第十二条~第十六条`），同步审阅稿与全部数据哈希。
+- 抽取 `open_read_only_snapshot` 共享只读事务 helper，将 `_write_binding` 的
+  路径/释放身份参数收拢为 `_ReleaseBindingContext`；保留显式 evidence 序列化和
+  CLI 脚本边界，避免把 wire contract 与领域 dataclass 隐式耦合。
+
+### 验证
+
+- `make py-check py-test` 通过：orchestrator 683 项（327 项按未配置数据库跳过）、
+  scripts 800 项（46 项跳过）。
+- 本地隔离测试库 PostgreSQL 回归通过：`test_policy_retrieval` 79 项（含新增
+  PostgreSQL 锚点门禁与跨年无证据测试）、`test_load_real_policy_snapshot` 5 项
+  （含 >600 字无损拆分、子块 embedding、幂等、唯一/歧义学校身份映射）。
+- `test_bind_report_explain_eval_release` 7 项通过，覆盖真实范围/副标题路径、
+  章节错误、条号越界、副标题缺失、无证据误召回与原文不覆盖。
+- `make report-explain-v025-eval` 通过：20/20、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`。
+- 对开发库真实 2025 语料做只读内存模拟：2,859 份源文档中 2,858 份可形成有效
+  快照（仅华北电力大学多校区 1 份因身份歧义跳过），产出 28,074 个快照分块；
+  2,092 个源分块被无损拆分，生成 4,628 个子块 embedding、复用 23,446 条源
+  embedding；湖南农业大学第十六条目标原文确认保留。
+- `git diff --check` 通过。
+
+### 后续门禁
+
+- 用修复后的装载器重新生成不可变 2025 政策快照和新的业务 STAGING release；
+  旧的缺块 STAGING 快照与 release 不激活、不覆盖，只保留为历史记录。
+- 重新运行四校矩阵与绑定预检后，仍需 Francis 签核修订后的 v0.2.5-draft 并明确
+  真实模型费用上限，才能执行真实模型评测、人工逐条审阅、发布签核、激活和 5173
+  验收。

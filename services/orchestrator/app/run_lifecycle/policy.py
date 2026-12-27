@@ -16,6 +16,7 @@ from rag.policy_retrieval import (
     PolicyRetrievalQuery,
     PolicyRetrievalResult,
     RetrievePolicy,
+    open_read_only_snapshot,
 )
 from rag.policy_snapshot_binding import (
     verify_release_policy_snapshot,
@@ -62,11 +63,7 @@ class PostgresPolicyRetriever:
         conn = psycopg.connect(self._dsn, row_factory=dict_row)
         try:
             # manifest 与实际检索共用同一只读快照，不能只保护 manifest 查询。
-            with conn.transaction():
-                conn.execute(
-                    "SET TRANSACTION ISOLATION LEVEL "
-                    "REPEATABLE READ, READ ONLY"
-                )
+            with open_read_only_snapshot(conn):
                 return self._retrieve_in_read_only_transaction(conn, query)
         finally:
             conn.close()
@@ -115,11 +112,7 @@ class PostgresPolicyRetriever:
             )
         conn = psycopg.connect(self._dsn, row_factory=dict_row)
         try:
-            with conn.transaction():
-                conn.execute(
-                    "SET TRANSACTION ISOLATION LEVEL "
-                    "REPEATABLE READ, READ ONLY"
-                )
+            with open_read_only_snapshot(conn):
                 release = conn.execute(
                     """
                     SELECT status, revoked_at, manifest

@@ -10,9 +10,11 @@ import argparse
 from datetime import date, datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any, Iterable
+import unicodedata
 
 import psycopg
 from psycopg import conninfo
@@ -37,6 +39,8 @@ from eval.policy_snapshot import (  # noqa: E402
 from rag.policy_snapshot_binding import (  # noqa: E402
     load_live_policy_snapshot,
 )
+from rag.embedder import Embedder  # noqa: E402
+from rag.etl import _split_long_text  # noqa: E402
 
 
 EMBEDDING_MODEL = "BAAI/bge-large-zh-v1.5"
@@ -45,11 +49,39 @@ INDEX_VERSION = "idx_bge_large_zh_v1_5_2025_v1"
 POLICY_YEAR = 2025
 POLICY_AS_OF = "2025-11-19"
 MAX_CHUNK_CHARS = 600
+CHUNKER_VERSION = "policy-snapshot-chunk-v2-600"
 RELEVANCE_POLICY_VERSION = "m4a-relevance-v1"
 MIN_VECTOR_SIMILARITY = 0.5
 MIN_KEYWORD_SIMILARITY = 0.1
 TOP_K = POLICY_SNAPSHOT_DEFAULT_TOP_K
 POOL_K = POLICY_SNAPSHOT_DEFAULT_POOL_K
+
+SKIP_REASONS = (
+    "INVALID_DOCUMENT_METADATA",
+    "MISSING_CONTENT_SHA256",
+    "MISSING_SOURCE_URI",
+    "MISSING_SCHOOL_ID",
+    "AMBIGUOUS_SCHOOL_ID",
+    "NO_USABLE_CHUNKS",
+)
+
+# 源库少数章程把页面标题类型拼进 issuer（如“北京大学普通”“深圳大学夏季普通高考”）。
+# 只剥离这份关闭清单中的尾部类型词，再对院校规范全称做精确匹配；不做短名、相似度
+# 或任意前缀猜测。
+_ISSUER_TITLE_SUFFIXES = tuple(sorted({
+    "普通",
+    "普通本专科",
+    "普通高考",
+    "夏季高考",
+    "夏季普通高考",
+    "普通全日制",
+    "全日制普通",
+    "全日制普通本专科",
+    "普招",
+    "本科生",
+    "本科、高职(专科)",
+    "本、预科",
+}, key=len, reverse=True))
 
 _REQUIRED_TARGET_TABLES = (
     "release",
@@ -150,6 +182,97 @@ def _load_source_documents(source) -> list[dict]:
     ]
 
 
+def _normalized_school_name(value: Any) -> str:
+    normalized = unicodedata.normalize("NFKC", str(value or ""))
+    return "".join(normalized.split()).strip()
+
+
+def _load_school_identities(source) -> dict[str, tuple[str, ...]]:
+    table_exists = source.execute(
+        """
+        SELECT 1
+        FROM information_schema.tables
+        WHERE table_schema = current_schema()
+          AND table_name = 'university'
+        """
+    ).fetchone()
+    if table_exists is None:
+        return {}
+    rows = source.execute(
+        """
+        SELECT school_id, name
+        FROM university
+        WHERE school_id IS NOT NULL
+          AND btrim(school_id) <> ''
+          AND name IS NOT NULL
+          AND btrim(name) <> ''
+        ORDER BY school_id, name
+        """
+    ).fetchall()
+    identities: dict[str, set[str]] = {}
+    for row in rows:
+        normalized = _normalized_school_name(row["name"])
+        school_id = str(row["school_id"]).strip()
+        if normalized and school_id:
+            identities.setdefault(normalized, set()).add(school_id)
+    return {
+        name: tuple(sorted(school_ids))
+        for name, school_ids in identities.items()
+    }
+
+
+def _resolve_school_id(
+    *,
+    row: dict[str, Any],
+    sidecar: dict[str, Any],
+    school_identities: dict[str, tuple[str, ...]],
+) -> tuple[str, str | None]:
+    explicit = str(
+        row.get("school_id")
+        or sidecar.get("school_id")
+        or ""
+    ).strip()
+    if explicit:
+        return explicit, None
+    issuer = _normalized_school_name(row.get("issuer"))
+    matches = school_identities.get(issuer, ())
+    stripped_core = issuer
+    if not matches:
+        for suffix in _ISSUER_TITLE_SUFFIXES:
+            if issuer.endswith(suffix) and len(issuer) > len(suffix):
+                stripped_core = issuer[:-len(suffix)]
+                matches = school_identities.get(stripped_core, ())
+                break
+    if len(matches) == 1:
+        return matches[0], None
+    if len(matches) > 1:
+        return "", "AMBIGUOUS_SCHOOL_ID"
+    if stripped_core != issuer:
+        related_ids = {
+            school_id
+            for name, school_ids in school_identities.items()
+            if name.startswith(stripped_core)
+            for school_id in school_ids
+        }
+        if len(related_ids) > 1:
+            return "", "AMBIGUOUS_SCHOOL_ID"
+    return "", "MISSING_SCHOOL_ID"
+
+
+def _format_embedding(values) -> str:
+    embedding = [float(value) for value in values]
+    if (
+        len(embedding) != EMBEDDING_DIM
+        or not all(math.isfinite(value) for value in embedding)
+    ):
+        raise RuntimeError(
+            "生成的 BGE embedding 维度或数值无效"
+        )
+    return "[" + ",".join(
+        f"{value:.6f}" for value in embedding
+    ) + "]"
+
+
 def _iter_source_chunks(source):
     chunk_columns = _table_columns(source, "policy_chunk")
     required_chunk = {
@@ -214,7 +337,12 @@ def _valid_sha256(value: Any) -> str:
 
 def _source_material(
     row: dict[str, Any],
-) -> tuple[str, str, str, datetime] | None:
+    *,
+    school_identities: dict[str, tuple[str, ...]],
+) -> tuple[
+    tuple[str, str, str, datetime] | None,
+    str | None,
+]:
     raw_path_value = str(row.get("raw_path") or "").strip()
     raw_path = Path(raw_path_value)
     raw_bytes = None
@@ -229,18 +357,20 @@ def _source_material(
         else _valid_sha256(row.get("content_sha256"))
     )
     if not content_sha256:
-        return None
+        return None, "MISSING_CONTENT_SHA256"
     sidecar = _read_sidecar(raw_path)
-    school_id = str(
-        row.get("school_id")
-        or sidecar.get("school_id")
-        or ""
-    ).strip()
     source_uri = str(
         row.get("source_uri") or sidecar.get("url") or ""
     ).strip()
-    if not school_id or not source_uri:
-        return None
+    if not source_uri:
+        return None, "MISSING_SOURCE_URI"
+    school_id, skip_reason = _resolve_school_id(
+        row=row,
+        sidecar=sidecar,
+        school_identities=school_identities,
+    )
+    if skip_reason is not None:
+        return None, skip_reason
     fetched_at = row.get("fetched_at")
     if not isinstance(fetched_at, datetime):
         if raw_path.is_file():
@@ -259,50 +389,42 @@ def _source_material(
         row.get("raw_storage_uri") or ""
     ).strip() or raw_path.resolve().as_uri()
     return (
-        content_sha256,
-        school_id,
-        raw_storage_uri,
-        fetched_at,
+        (
+            content_sha256,
+            school_id,
+            raw_storage_uri,
+            fetched_at,
+        ),
+        None,
     )
 
 
 def _prepare_document(
     row: dict,
     source_chunks: list[dict],
-) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    *,
+    school_identities: dict[str, tuple[str, ...]],
+) -> tuple[
+    tuple[dict[str, Any], dict[str, Any]] | None,
+    str | None,
+]:
     source_doc_id = str(row.get("id") or "").strip()
     title = str(row.get("title") or "").strip()
     issuer = str(row.get("issuer") or "").strip()
-    material = _source_material(row)
-    if (
-        not source_doc_id
-        or not title
-        or not issuer
-        or material is None
-    ):
-        return None
+    if not source_doc_id or not title or not issuer:
+        return None, "INVALID_DOCUMENT_METADATA"
+    material, skip_reason = _source_material(
+        row,
+        school_identities=school_identities,
+    )
+    if material is None:
+        return None, skip_reason
     (
         content_sha256,
         school_id,
         raw_storage_uri,
         fetched_at,
     ) = material
-    usable_chunks = []
-    for chunk in source_chunks:
-        text = str(chunk.get("text") or "")
-        if not 1 <= len(text) <= MAX_CHUNK_CHARS:
-            continue
-        if (
-            chunk.get("vector_dim") != EMBEDDING_DIM
-            or not str(chunk.get("embedding_text") or "").strip()
-        ):
-            raise RuntimeError(
-                "源库存在与 BGE embedding 维度不匹配的分块："
-                f"doc_id={source_doc_id}, chunk_id={chunk.get('id')}"
-            )
-        usable_chunks.append(chunk)
-    if not usable_chunks:
-        return None
 
     snapshot_doc_id = "real2025_" + _sha256_text(
         "|".join((
@@ -318,6 +440,7 @@ def _prepare_document(
             content_sha256,
             EMBEDDING_MODEL,
             INDEX_VERSION,
+            CHUNKER_VERSION,
         ))
     )[:24]
     applicability = [{
@@ -341,35 +464,93 @@ def _prepare_document(
         "applicability": applicability,
     }
     chunks = []
-    for chunk in usable_chunks:
-        text = str(chunk["text"])
-        char_start = chunk.get("char_start")
-        char_end = chunk.get("char_end")
-        if not (
-            isinstance(char_start, int)
-            and not isinstance(char_start, bool)
-            and isinstance(char_end, int)
-            and not isinstance(char_end, bool)
-            and char_start >= 0
-            and char_end - char_start == len(text)
-        ):
-            char_start = None
-            char_end = None
-        chunks.append({
-            "id": snapshot_doc_id
-            + ":"
-            + _sha256_text(str(chunk["id"]))[:20],
-            "doc_id": snapshot_doc_id,
-            "chunk_set_version": chunk_set_version,
-            "section_path": str(
-                chunk.get("section_path") or "正文"
-            ),
-            "text": text,
-            "text_sha256": _sha256_text(text),
-            "char_start": char_start,
-            "char_end": char_end,
-            "embedding_text": str(chunk["embedding_text"]),
-        })
+    for chunk in source_chunks:
+        source_chunk_id = str(chunk.get("id") or "").strip()
+        text = str(chunk.get("text") or "")
+        if not source_chunk_id or not text:
+            continue
+        if len(text) > MAX_CHUNK_CHARS:
+            parts = tuple(_split_long_text(
+                text,
+                MAX_CHUNK_CHARS,
+            ))
+            if (
+                not parts
+                or "".join(parts) != text
+                or any(
+                    not 1 <= len(part) <= MAX_CHUNK_CHARS
+                    for part in parts
+                )
+            ):
+                raise RuntimeError(
+                    "源分块无损拆分失败："
+                    f"doc_id={source_doc_id}, "
+                    f"chunk_id={source_chunk_id}"
+                )
+            reused_embedding = False
+        else:
+            parts = (text,)
+            if (
+                chunk.get("vector_dim") != EMBEDDING_DIM
+                or not str(
+                    chunk.get("embedding_text") or ""
+                ).strip()
+            ):
+                raise RuntimeError(
+                    "源库存在与 BGE embedding 维度不匹配的分块："
+                    f"doc_id={source_doc_id}, "
+                    f"chunk_id={chunk.get('id')}"
+                )
+            reused_embedding = True
+
+        source_char_start = chunk.get("char_start")
+        source_char_end = chunk.get("char_end")
+        valid_source_offsets = (
+            isinstance(source_char_start, int)
+            and not isinstance(source_char_start, bool)
+            and isinstance(source_char_end, int)
+            and not isinstance(source_char_end, bool)
+            and source_char_start >= 0
+            and source_char_end - source_char_start == len(text)
+        )
+        offset = 0
+        for part_index, part in enumerate(parts):
+            if valid_source_offsets:
+                char_start = source_char_start + offset
+                char_end = char_start + len(part)
+            else:
+                char_start = None
+                char_end = None
+            offset += len(part)
+            chunk_identity = "|".join((
+                chunk_set_version,
+                source_chunk_id,
+                str(part_index),
+                part,
+            ))
+            chunks.append({
+                "id": snapshot_doc_id
+                + ":"
+                + _sha256_text(chunk_identity)[:20],
+                "doc_id": snapshot_doc_id,
+                "chunk_set_version": chunk_set_version,
+                "section_path": str(
+                    chunk.get("section_path") or "正文"
+                ),
+                "text": part,
+                "text_sha256": _sha256_text(part),
+                "char_start": char_start,
+                "char_end": char_end,
+                "embedding_text": (
+                    str(chunk["embedding_text"])
+                    if reused_embedding
+                    else None
+                ),
+                "source_chunk_id": source_chunk_id,
+                "split_source_chunk": len(parts) > 1,
+            })
+    if not chunks:
+        return None, "NO_USABLE_CHUNKS"
     database_document = {
         "doc_id": snapshot_doc_id,
         "title": title,
@@ -389,7 +570,7 @@ def _prepare_document(
         "chunks": chunks,
         "applicability": applicability,
     }
-    return snapshot_document, database_document
+    return (snapshot_document, database_document), None
 
 
 def _chunk_set_stats(
@@ -643,6 +824,7 @@ def load_real_policy_snapshot(
     source_dsn: str,
     target_dsn: str,
     policy_as_of: date | str = POLICY_AS_OF,
+    embedder=None,
 ) -> dict[str, Any]:
     """构建并装载独立的 STAGING 政策快照 release。"""
     _safe_target_database(target_dsn)
@@ -675,31 +857,102 @@ def load_real_policy_snapshot(
         } != set(_REQUIRED_TARGET_TABLES):
             raise RuntimeError("目标库缺少政策快照所需表，拒绝重置或补建")
         source_docs = _load_source_documents(source)
+        school_identities = _load_school_identities(source)
         docs_by_id = {
             str(row.get("id") or "").strip(): row
             for row in source_docs
         }
+        prepared_documents: list[
+            tuple[dict[str, Any], dict[str, Any]]
+        ] = []
+        skip_reasons = {reason: 0 for reason in SKIP_REASONS}
         snapshot_documents: list[dict[str, Any]] = []
         database_documents: list[dict[str, Any]] = []
-        skipped_documents = 0
         total_chunks = 0
         processed_source_ids: set[str] = set()
         current_doc_id = ""
         current_chunks: list[dict] = []
 
         def consume_source_document() -> None:
-            nonlocal skipped_documents, total_chunks
             if not current_doc_id:
                 return
             processed_source_ids.add(current_doc_id)
             row = docs_by_id.get(current_doc_id)
             if row is None:
                 return
-            prepared = _prepare_document(row, current_chunks)
+            prepared, skip_reason = _prepare_document(
+                row,
+                current_chunks,
+                school_identities=school_identities,
+            )
             if prepared is None:
-                skipped_documents += 1
+                reason = skip_reason or "INVALID_DOCUMENT_METADATA"
+                skip_reasons[reason] = (
+                    skip_reasons.get(reason, 0) + 1
+                )
                 return
-            snapshot_document, database_document = prepared
+            prepared_documents.append(prepared)
+
+        for chunk in _iter_source_chunks(source):
+            doc_id = str(chunk.get("doc_id") or "").strip()
+            if doc_id != current_doc_id:
+                consume_source_document()
+                current_doc_id = doc_id
+                current_chunks = []
+            current_chunks.append(chunk)
+        consume_source_document()
+        skip_reasons["NO_USABLE_CHUNKS"] += sum(
+            source_doc_id not in processed_source_ids
+            for source_doc_id in docs_by_id
+        )
+
+        pending_chunks = [
+            chunk
+            for _snapshot_document, database_document
+            in prepared_documents
+            for chunk in database_document["chunks"]
+            if chunk["embedding_text"] is None
+        ]
+        if pending_chunks:
+            active_embedder = embedder
+            if active_embedder is None:
+                active_embedder = Embedder(EMBEDDING_MODEL)
+            model_name = getattr(
+                active_embedder,
+                "model_name",
+                EMBEDDING_MODEL,
+            )
+            dim = getattr(
+                active_embedder,
+                "dim",
+                EMBEDDING_DIM,
+            )
+            if model_name != EMBEDDING_MODEL or dim != EMBEDDING_DIM:
+                raise RuntimeError(
+                    "拆分分块 embedding 模型身份不匹配："
+                    f"model={model_name}, dim={dim}"
+                )
+            embeddings = list(active_embedder.encode(
+                [chunk["text"] for chunk in pending_chunks]
+            ))
+            if len(embeddings) != len(pending_chunks):
+                raise RuntimeError(
+                    "拆分分块 embedding 返回数量不一致"
+                )
+            for chunk, embedding in zip(
+                pending_chunks,
+                embeddings,
+                strict=True,
+            ):
+                chunk["embedding_text"] = _format_embedding(embedding)
+
+        split_source_chunk_count = 0
+        for snapshot_document, database_document in prepared_documents:
+            split_source_chunk_count += len({
+                chunk["source_chunk_id"]
+                for chunk in database_document["chunks"]
+                if chunk["split_source_chunk"]
+            })
             _insert_policy_documents(target, (database_document,))
             (
                 snapshot_document["chunk_count"],
@@ -720,18 +973,6 @@ def load_real_policy_snapshot(
             })
             total_chunks += len(database_document["chunks"])
 
-        for chunk in _iter_source_chunks(source):
-            doc_id = str(chunk.get("doc_id") or "").strip()
-            if doc_id != current_doc_id:
-                consume_source_document()
-                current_doc_id = doc_id
-                current_chunks = []
-            current_chunks.append(chunk)
-        consume_source_document()
-        skipped_documents += sum(
-            source_doc_id not in processed_source_ids
-            for source_doc_id in docs_by_id
-        )
         if not snapshot_documents:
             raise RuntimeError(
                 "未找到可装载的有效真实 2025 招生章程"
@@ -931,7 +1172,13 @@ def load_real_policy_snapshot(
         "policy_as_of": as_of,
         "document_count": len(snapshot_documents),
         "chunk_count": total_chunks,
-        "skipped_documents": skipped_documents,
+        "skipped_documents": sum(skip_reasons.values()),
+        "skip_reasons": skip_reasons,
+        "split_source_chunk_count": split_source_chunk_count,
+        "generated_embedding_count": len(pending_chunks),
+        "reused_embedding_count": (
+            total_chunks - len(pending_chunks)
+        ),
         "replayed": replayed,
         "active_release_modified": False,
     }
