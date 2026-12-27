@@ -18137,3 +18137,6 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
 - `npm test -- src/components/ReportExplanationCard.test.ts`：7/7 通过；
 - `npm test`：33 个测试文件、286 项通过；
 - `npm run build`：`vue-tsc -b && vite build` 通过。
+- 验收前端 `com.francis.ai-gaokao-spec135.frontend` 已切换到
+  `/private/tmp/ai-gaokao-spec-141-integration/frontend` 的 Vite 服务，监听 `5173`，
+  首页返回 HTTP 200；在线模块确认已不包含“安全降级内容”和内部降级标识。
