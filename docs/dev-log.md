@@ -17971,3 +17971,17 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
 - 专用验收库当前 active release 为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`；旧
   `rel_vp_0d2ccb26cfae2855e1c22628` 保持历史记录不变。
 - 未执行回滚；下一步可基于新 active release 新建 run 进行人工验收。
+
+### 服务确认
+
+- 重启前确认验收库没有非终态 run，未中断正在执行的任务。
+- launchd 托管的 `com.francis.ai-gaokao-spec135.llm-gateway` 已切换为当前集成
+  分支构建的 `/private/tmp/ai-gaokao-spec-141-runtime/bin/llm-gateway`，监听
+  `9001`；包含 provider request ID 不被误判为敏感内容的修复。
+- `com.francis.ai-gaokao-spec135.orchestrator` 已切换为
+  `/private/tmp/ai-gaokao-spec-141-integration` 中的最新代码，监听 `9100`，继续
+  连接验收库 `ai_gaokao_spec135_acceptance_20261225`。
+- `com.francis.ai-gaokao-spec135.gateway` 已使用包含新增 `university_id` /
+  `school_id` proto 字段的当前集成分支重建，监听 `18002`。
+- `algo:9002` 与前端 `5173` 的代码相对旧验收版本无变化，保持运行；前端
+  `http://127.0.0.1:5173/` 返回 HTTP 200。
