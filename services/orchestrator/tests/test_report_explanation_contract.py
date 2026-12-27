@@ -85,6 +85,27 @@ def _load_v025_eligibility_artifact() -> dict:
     )
 
 
+_BJU_ARTICLE_15_EXCERPT = (
+    "【第四章 录取】\n"
+    "专业录取的特殊要求和限制条件\n"
+    "1.北京工业大学北京-都柏林国际学院只录取有该学院专业志愿的"
+    "考生，无该学院专业志愿者不予调剂；该学院录取考生的外语单科"
+    "高考成绩不得低于110分（满分150分）。\n"
+    "2.录取的体检标准执行国家相关体检工作指导意见。根据专业（类）"
+    "特点，土木工程、土木类、智能建造、建筑环境与能源应用工程"
+    "（建环和信计双学士学位）、材料类、交通运输类、生物医学工程、"
+    "生物技术、计算机科学与技术、信息安全、物联网工程等专业色盲"
+    "考生限报，建筑学、城乡规划、工业设计、环境科学与工程类、"
+    "新能源科学与工程 (新能源和环科双学士学位)、应用化学、化学生物学、"
+    "生物医学工程（化生医工交叉双学士学位）、设计学类、美术学类等"
+    "专业色盲、色弱考生限报。\n"
+    "3.英语专业只招收英语考生，其它专业不限考生语种，入学后公共"
+    "外语只开设英语。\n"
+    "4.在京招生的“外培计划”专业，外语单科成绩不得低于120分"
+    "（满分150分）。"
+)
+
+
 def _explain_payload(
     payload: dict,
     question: str,
@@ -1128,7 +1149,7 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertNotIn("你可以报考", answer)
         self.assertNotIn("你符合报考条件", answer)
 
-    def test_generic_policy_answer_flattens_multiline_excerpt(self):
+    def test_generic_policy_answer_keeps_group_relevant_clause(self):
         from dataclasses import replace
 
         from app.run_lifecycle.report_explain_agent import (
@@ -1148,32 +1169,13 @@ class ReportExplanationContractTests(unittest.TestCase):
         )
         bju["school_id"] = "30"
         release_id = payload["release_id"]
-        excerpt = (
-            "【第四章 录取】\n"
-            "专业录取的特殊要求和限制条件\n"
-            "1.北京工业大学北京-都柏林国际学院只录取有该学院专业志愿的"
-            "考生，无该学院专业志愿者不予调剂；该学院录取考生的外语单科"
-            "高考成绩不得低于110分（满分150分）。\n"
-            "2.录取的体检标准执行国家相关体检工作指导意见。根据专业（类）"
-            "特点，土木工程、土木类、智能建造、建筑环境与能源应用工程"
-            "（建环和信计双学士学位）、材料类、交通运输类、生物医学工程、"
-            "生物技术、计算机科学与技术、信息安全、物联网工程等专业色盲"
-            "考生限报，建筑学、城乡规划、工业设计、环境科学与工程类、"
-            "新能源科学与工程 (新能源和环科双学士学位)、应用化学、化学生物学、"
-            "生物医学工程（化生医工交叉双学士学位）、设计学类、美术学类等"
-            "专业色盲、色弱考生限报。\n"
-            "3.英语专业只招收英语考生，其它专业不限考生语种，入学后公共"
-            "外语只开设英语。\n"
-            "4.在京招生的“外培计划”专业，外语单科成绩不得低于120分"
-            "（满分150分）。"
-        )
         base = policy_evidence(
             evidence_id="evidence-multiline-policy",
             release_id=release_id,
             school_id="30",
             title="北京工业大学2025年本科招生章程",
             section_path="第四章 录取 > 第十五条",
-            excerpt=excerpt,
+            excerpt=_BJU_ARTICLE_15_EXCERPT,
         )
         evidence = replace(
             base,
@@ -1223,8 +1225,189 @@ class ReportExplanationContractTests(unittest.TestCase):
             6,
         )
         self.assertIn("北京-都柏林国际学院", answer)
-        self.assertIn("4.在京招生的“外培计划”专业", answer)
+        self.assertIn("外语单科高考成绩不得低于110分", answer)
+        self.assertNotIn("土木工程、土木类", answer)
+        self.assertNotIn("英语专业只招收英语考生", answer)
+        self.assertNotIn("外培计划", answer)
         self.assertNotIn("当前绑定版本", answer)
+
+    def test_policy_number_question_keeps_only_matching_clause(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+        base = policy_evidence(
+            evidence_id="evidence-specific-score",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十五条",
+            excerpt=_BJU_ARTICLE_15_EXCERPT,
+        )
+        evidence = replace(
+            base,
+            document=replace(
+                base.document,
+                issuer="北京工业大学",
+                issuer_id="school-30",
+            ),
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question=(
+                    "北京工业大学 203专业组英语单科成绩 "
+                    "110 分是什么要求？"
+                ),
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertIn("外语单科高考成绩不得低于110分", answer)
+        self.assertNotIn("外培计划", answer)
+        self.assertNotIn("不得低于120分", answer)
+        self.assertNotIn("英语专业只招收英语考生", answer)
+
+    def test_policy_scope_hints_select_matching_academic_unit(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+        base = policy_evidence(
+            evidence_id="evidence-academic-unit",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十五条",
+            excerpt=(
+                "1.北京工业大学北京-都柏林国际学院只录取有该学院"
+                "专业志愿的考生。\n"
+                "2.北京工业大学其他学院只录取第一志愿考生。"
+            ),
+        )
+        evidence = replace(
+            base,
+            document=replace(
+                base.document,
+                issuer="北京工业大学",
+                issuer_id="school-30",
+            ),
+        )
+
+        class Retriever:
+            def __init__(self):
+                self.hint_queries = []
+
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+            async def academic_unit_names(self, **kwargs):
+                self.hint_queries.append(kwargs)
+                return (
+                    "北京工业大学北京-都柏林国际学院",
+                )
+
+        retriever = Retriever()
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=retriever,
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertIn("北京-都柏林国际学院", answer)
+        self.assertNotIn("其他学院", answer)
+        self.assertEqual(len(retriever.hint_queries), 1)
+        self.assertEqual(
+            retriever.hint_queries[0]["major_group"],
+            "203",
+        )
+        self.assertEqual(
+            retriever.hint_queries[0]["school_id"],
+            "30",
+        )
+        self.assertEqual(
+            retriever.hint_queries[0]["major_names"],
+            ("电子信息工程", "软件工程"),
+        )
 
     def test_policy_answer_recovers_grounded_fact_copy_with_digits(
         self,

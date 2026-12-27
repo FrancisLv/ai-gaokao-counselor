@@ -1636,6 +1636,91 @@ class PolicyRetrievalTests(unittest.TestCase):
         self.assertEqual(result.status, "NO_EVIDENCE")
         self.assertEqual(result.evidence, ())
 
+    def test_postgres_retriever_loads_academic_unit_scope_hints(self):
+        from unittest.mock import patch
+
+        from app.run_lifecycle.policy import (
+            PostgresPolicyRetriever,
+        )
+
+        class Result:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchall(self):
+                return self._rows
+
+        class Connection:
+            def __init__(self):
+                self.calls = []
+                self.closed = False
+
+            def execute(self, sql, params=None):
+                self.calls.append((sql, params))
+                if sql.strip().startswith("SET TRANSACTION"):
+                    return Result([])
+                return Result([
+                    {
+                        "academic_unit_name": (
+                            "北京工业大学北京-都柏林国际学院"
+                        ),
+                    },
+                ])
+
+            def transaction(self):
+                return nullcontext()
+
+            def close(self):
+                self.closed = True
+
+        conn = Connection()
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ):
+            names = PostgresPolicyRetriever(
+                "postgresql://unused"
+            )._academic_unit_names_sync(
+                school_id="30",
+                scope=ApplicabilityScope(
+                    "湖南",
+                    2025,
+                    "物理类",
+                    "本科批",
+                ),
+                major_group="（203）",
+                major_names=("电子信息工程", "软件工程"),
+            )
+
+        self.assertEqual(
+            names,
+            ("北京工业大学北京-都柏林国际学院",),
+        )
+        self.assertTrue(conn.closed)
+        query = next(
+            sql
+            for sql, _params in conn.calls
+            if "rule_template_plan_binding" in sql
+        )
+        params = next(
+            params
+            for sql, params in conn.calls
+            if "rule_template_plan_binding" in sql
+        )
+        self.assertIn("binding.status = 'COMPLETE'", query)
+        self.assertEqual(params[:5], (
+            "30",
+            "湖南",
+            2025,
+            "物理类",
+            "本科批",
+        ))
+        self.assertEqual(params[5], "203")
+        self.assertEqual(
+            params[6],
+            ["电子信息工程", "软件工程"],
+        )
+
 
 @unittest.skipUnless(TEST_DSN, "ORCHESTRATOR_TEST_DSN 未设置")
 class PolicyRetrievalPostgresTests(unittest.TestCase):

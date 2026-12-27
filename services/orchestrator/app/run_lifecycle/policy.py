@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import date
+import re
 from typing import Any
 
 import psycopg
@@ -12,6 +14,7 @@ from app.run_lifecycle.historical_demo import parse_historical_demo
 from app.run_lifecycle.models import RunLifecycleError
 from eval.policy_snapshot import PolicySnapshotError
 from rag.policy_retrieval import (
+    ApplicabilityScope,
     PolicyRetrievalError,
     PolicyRetrievalQuery,
     PolicyRetrievalResult,
@@ -56,6 +59,114 @@ class PostgresPolicyRetriever:
         query: PolicyRetrievalQuery,
     ) -> PolicyRetrievalResult:
         return await asyncio.to_thread(self._retrieve_sync, query)
+
+    async def academic_unit_names(
+        self,
+        *,
+        school_id: str,
+        scope: ApplicabilityScope,
+        major_group: str,
+        major_names: Sequence[str],
+    ) -> tuple[str, ...]:
+        """读取当前专业组已审核规则中的学院范围，仅用于条款筛选。"""
+        return await asyncio.to_thread(
+            self._academic_unit_names_sync,
+            school_id=school_id,
+            scope=scope,
+            major_group=major_group,
+            major_names=tuple(major_names),
+        )
+
+    def _academic_unit_names_sync(
+        self,
+        *,
+        school_id: str,
+        scope: ApplicabilityScope,
+        major_group: str,
+        major_names: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        school = str(school_id or "").strip()
+        normalized_group = re.sub(
+            r"[（）()\s]+",
+            "",
+            str(major_group or ""),
+        )
+        names = tuple(
+            dict.fromkeys(
+                str(name).strip()
+                for name in major_names
+                if str(name).strip()
+            )
+        )
+        if not school or (not normalized_group and not names):
+            return ()
+        conn = psycopg.connect(self._dsn, row_factory=dict_row)
+        try:
+            with open_read_only_snapshot(conn):
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT btrim(unit_name) AS academic_unit_name
+                    FROM rule_template_plan_binding binding
+                    JOIN rule_template template
+                      ON template.template_id = binding.template_id
+                    JOIN university
+                      ON university.id = template.university_id
+                    CROSS JOIN LATERAL
+                      unnest(template.academic_unit_names) AS unit_name
+                    WHERE university.school_id = %s
+                      AND binding.province = %s
+                      AND binding.application_year = %s
+                      AND binding.category = %s
+                      AND binding.batch = %s
+                      AND binding.status = 'COMPLETE'
+                      AND cardinality(
+                            binding.academic_unit_resolution_ids
+                          ) > 0
+                      AND cardinality(
+                            binding.unresolved_academic_unit_names
+                          ) = 0
+                      AND btrim(unit_name) <> ''
+                      AND EXISTS (
+                            SELECT 1
+                            FROM jsonb_array_elements(
+                                   binding.matched_offers
+                                 ) AS offer
+                            WHERE regexp_replace(
+                                    COALESCE(
+                                      offer->>'major_group',
+                                      ''
+                                    ),
+                                    '[（）()[:space:]]',
+                                    '',
+                                    'g'
+                                  ) = %s
+                               OR (
+                                    offer->>'major_name' <> ''
+                                    AND offer->>'major_name'
+                                        = ANY(%s::text[])
+                                  )
+                          )
+                    ORDER BY academic_unit_name
+                    """,
+                    (
+                        school,
+                        scope.province,
+                        scope.application_year,
+                        scope.category,
+                        scope.batch,
+                        normalized_group,
+                        list(names),
+                    ),
+                ).fetchall()
+        finally:
+            conn.close()
+        return tuple(
+            dict.fromkeys(
+                str(row["academic_unit_name"]).strip()
+                for row in rows
+                if str(row["academic_unit_name"]).strip()
+            )
+        )
 
     def _retrieve_sync(
         self,

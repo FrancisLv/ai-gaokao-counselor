@@ -266,6 +266,30 @@ _POLICY_HEALTH_CATCH_ALL_EXPLANATION = (
 )
 _POLICY_EXCERPT_MAX_CHARS = 320
 _POLICY_SHORT_ADJACENT_PARAGRAPH_CHARS = 80
+_POLICY_QUESTION_YEAR_PATTERN = re.compile(
+    r"(?:19|20)\d{2}\s*年"
+)
+_POLICY_QUESTION_GROUP_PATTERN = re.compile(
+    r"(?:专业组\s*[（(]?\s*\d+\s*[）)]?"
+    r"|[（(]?\s*\d+\s*[）)]?\s*专业组)"
+)
+_POLICY_QUESTION_CODE_PATTERN = re.compile(
+    r"(?:院校代码|学校代码)\s*[:：]?\s*\d+"
+)
+_POLICY_NUMBER_PATTERN = re.compile(
+    r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])"
+)
+_POLICY_CLAUSE_NUMBER_PREFIX_PATTERN = re.compile(
+    r"^\s*(?:\d+[.．、)）]|[（(]\d+[）)])"
+)
+_POLICY_ACADEMIC_UNIT_PATTERN = re.compile(
+    r"[\u4e00-\u9fffA-Za-z-]{2,}(?:学院|校区|书院)"
+)
+_POLICY_GENERAL_SCOPE_RESTRICTION_PATTERN = re.compile(
+    r"(?:所有|全部|各|其他|其它|其余)(?:专业|考生).{0,24}"
+    r"(?:不得|不能|不予|不接收|不接受|不招|限报|限招|"
+    r"须|必须|只招|谨慎|慎重|建议)"
+)
 _POLICY_FACT_BINDING_THRESHOLD = 0.72
 _POLICY_FACT_BINDING_MARGIN = 0.12
 _RECOVERABLE_POLICY_MODEL_REASONS = frozenset({
@@ -756,6 +780,8 @@ class ReportEvidenceRegistry:
         citation: ReportExplanationCitationView,
         *,
         query_text: str = "",
+        candidate_major_names: Sequence[str] = (),
+        academic_unit_names: Sequence[str] = (),
     ) -> _RegisteredEvidence:
         safe_id = _safe_fact_component(citation.evidence_id)
         fact = ReportOverviewFact(
@@ -763,6 +789,8 @@ class ReportEvidenceRegistry:
             text=_policy_fact_text(
                 citation,
                 query_text=query_text,
+                candidate_major_names=candidate_major_names,
+                academic_unit_names=academic_unit_names,
             ),
             evidence_ids=(citation.evidence_id,),
             candidate_refs=citation.applicable_candidate_refs,
@@ -844,6 +872,8 @@ class ReportPolicyTool:
         applicable_as_of: date | None,
         registry: ReportEvidenceRegistry,
         candidate_major_names: tuple[str, ...] = (),
+        candidate_major_group: str = "",
+        candidate_academic_unit_names: Sequence[str] = (),
         bound_query_text: str = "",
     ) -> None:
         self._retriever = retriever
@@ -863,6 +893,50 @@ class ReportPolicyTool:
                 if isinstance(name, str) and name.strip()
             )
         )
+        self._candidate_major_group = _clean_major_group(
+            candidate_major_group
+        )
+        self._candidate_academic_unit_names = tuple(
+            _unique(
+                name.strip()
+                for name in candidate_academic_unit_names
+                if isinstance(name, str) and name.strip()
+            )
+        )
+
+    async def _academic_unit_names(self) -> tuple[str, ...]:
+        names = list(self._candidate_academic_unit_names)
+        provider = getattr(
+            self._retriever,
+            "academic_unit_names",
+            None,
+        )
+        scope = _validated_policy_scope(self._scope)
+        if (
+            callable(provider)
+            and scope is not None
+            and self._resolution.status == "RESOLVED"
+            and self._resolution.school_id
+        ):
+            try:
+                values = await provider(
+                    school_id=self._resolution.school_id,
+                    scope=scope,
+                    major_group=self._candidate_major_group,
+                    major_names=self._candidate_major_names,
+                )
+            except Exception:
+                values = ()
+            if isinstance(values, Sequence) and not isinstance(
+                values,
+                (str, bytes, bytearray),
+            ):
+                names.extend(
+                    str(item).strip()
+                    for item in values
+                    if isinstance(item, str) and item.strip()
+                )
+        return tuple(_unique(names))
 
     async def search(
         self,
@@ -1017,6 +1091,7 @@ class ReportPolicyTool:
                 ),
             )
 
+        academic_unit_names = await self._academic_unit_names()
         citations: list[ReportExplanationCitationView] = []
         facts: list[ReportOverviewFact] = []
         for evidence in valid_evidence:
@@ -1040,6 +1115,10 @@ class ReportPolicyTool:
             registered = self._registry.register_policy(
                 citation,
                 query_text=effective_query_text,
+                candidate_major_names=(
+                    self._candidate_major_names
+                ),
+                academic_unit_names=academic_unit_names,
             )
             citations.append(registered.citation)
             facts.append(registered.fact)
@@ -1459,6 +1538,14 @@ class ReportExplanationAgent:
                 contract.explains_safe_guard_basis
             ),
         )
+        (
+            candidate_major_names,
+            candidate_major_group,
+            candidate_academic_unit_names,
+        ) = _candidate_policy_scope_context(
+            parent_payload,
+            candidate_resolution.candidate_ref,
+        )
         policy_tool = ReportPolicyTool(
             retriever=self._policy_retriever,
             principal_id=principal_id,
@@ -1467,9 +1554,10 @@ class ReportExplanationAgent:
             resolution=candidate_resolution,
             applicable_as_of=applicable_as_of,
             registry=registry,
-            candidate_major_names=_candidate_major_names(
-                parent_payload,
-                candidate_resolution.candidate_ref,
+            candidate_major_names=candidate_major_names,
+            candidate_major_group=candidate_major_group,
+            candidate_academic_unit_names=(
+                candidate_academic_unit_names
             ),
             bound_query_text=question,
         )
@@ -2443,6 +2531,32 @@ def _candidate_major_names(
         if len(name) >= 2 and name not in names:
             names.append(name)
     return tuple(names)
+
+
+def _candidate_policy_scope_context(
+    payload: Mapping[str, Any],
+    candidate_ref: str,
+) -> tuple[tuple[str, ...], str, tuple[str, ...]]:
+    report = _mapping(payload.get("report"))
+    section = next(
+        (
+            item
+            for item in _mapping_sequence(report.get("sections"))
+            if str(item.get("section_key") or "").strip()
+            == candidate_ref
+        ),
+        None,
+    )
+    if section is None:
+        return (), "", ()
+    academic_units = _string_tuple(
+        section.get("academic_unit_names")
+    )
+    return (
+        _candidate_major_names(payload, candidate_ref),
+        _clean_major_group(section.get("major_group")),
+        academic_units,
+    )
 
 
 def _resolve_candidate_question(
@@ -5752,36 +5866,43 @@ def _policy_clause_classification(text: str) -> tuple[bool, bool]:
     )
 
 
-def _policy_excerpt_for_question(
-    excerpt: str,
-    *,
+def _policy_question_number_anchors(
     query_text: str,
-    max_chars: int = _POLICY_EXCERPT_MAX_CHARS,
+) -> tuple[str, ...]:
+    cleaned = str(query_text or "")
+    for pattern in (
+        _POLICY_QUESTION_YEAR_PATTERN,
+        _POLICY_QUESTION_GROUP_PATTERN,
+        _POLICY_QUESTION_CODE_PATTERN,
+    ):
+        cleaned = pattern.sub(" ", cleaned)
+    return tuple(_unique(_POLICY_NUMBER_PATTERN.findall(cleaned)))
+
+
+def _policy_paragraph_numbers(paragraph: str) -> set[str]:
+    cleaned = _POLICY_CLAUSE_NUMBER_PREFIX_PATTERN.sub(
+        "",
+        str(paragraph or ""),
+        count=1,
+    )
+    return set(_POLICY_NUMBER_PATTERN.findall(cleaned))
+
+
+def _select_policy_paragraphs(
+    paragraphs: Sequence[str],
+    relevant: Sequence[int],
+    *,
+    max_chars: int,
+    allow_short_bridges: bool,
 ) -> tuple[str, bool]:
-    cleaned = str(excerpt or "").strip()
-    if not cleaned:
-        return cleaned, False
-    paragraphs = [
-        paragraph.strip()
-        for paragraph in cleaned.splitlines()
-        if paragraph.strip()
-    ]
-    if len(paragraphs) <= 1:
-        return cleaned, False
-    flattened = " ".join(paragraphs)
-    if len(cleaned) <= max_chars:
-        return flattened, False
-    required_groups = policy_constraint_groups(query_text)
-    if not required_groups:
-        return flattened, False
-    relevant = [
-        index
-        for index, paragraph in enumerate(paragraphs)
-        if policy_constraint_groups(paragraph) & required_groups
-    ]
-    if not relevant:
-        return flattened, False
-    first_relevant, last_relevant = relevant[0], relevant[-1]
+    relevant_indexes = tuple(sorted(set(relevant)))
+    if not relevant_indexes:
+        return "", False
+    relevant_set = set(relevant_indexes)
+    first_relevant, last_relevant = (
+        relevant_indexes[0],
+        relevant_indexes[-1],
+    )
     selected = {last_relevant}
 
     def rendered_length(indexes: set[int]) -> int:
@@ -5792,11 +5913,14 @@ def _policy_excerpt_for_question(
         return total
 
     if rendered_length(selected) > max_chars:
-        return cleaned, False
+        return paragraphs[last_relevant], bool(
+            relevant_set - selected
+        )
     for index in range(last_relevant):
-        is_relevant = index in relevant
+        is_relevant = index in relevant_set
         is_short_bridge = (
-            first_relevant < index < last_relevant
+            allow_short_bridges
+            and first_relevant < index < last_relevant
             and len(paragraphs[index])
             <= _POLICY_SHORT_ADJACENT_PARAGRAPH_CHARS
         )
@@ -5815,20 +5939,138 @@ def _policy_excerpt_for_question(
             )
         rendered_parts.append(paragraphs[index])
         previous = index
-    selected_text = "".join(rendered_parts)
-    omitted = bool(set(relevant) - selected)
-    return selected_text, omitted
+    return "".join(rendered_parts), bool(relevant_set - selected)
+
+
+def _policy_generic_scope_indices(
+    paragraphs: Sequence[str],
+    *,
+    candidate_major_names: Sequence[str],
+    academic_unit_names: Sequence[str],
+) -> tuple[int, ...]:
+    selected: set[int] = set()
+    units = tuple(
+        name.strip()
+        for name in academic_unit_names
+        if isinstance(name, str) and name.strip()
+    )
+    majors = tuple(
+        name.strip()
+        for name in candidate_major_names
+        if isinstance(name, str) and name.strip()
+    )
+    if units:
+        selected.update(
+            index
+            for index, paragraph in enumerate(paragraphs)
+            if any(unit in paragraph for unit in units)
+        )
+    if majors:
+        selected.update(
+            index
+            for index, paragraph in enumerate(paragraphs)
+            if any(major in paragraph for major in majors)
+        )
+    selected.update(
+        index
+        for index, paragraph in enumerate(paragraphs)
+        if _POLICY_GENERAL_SCOPE_RESTRICTION_PATTERN.search(
+            paragraph
+        )
+    )
+    if not units:
+        unit_indexes = [
+            index
+            for index, paragraph in enumerate(paragraphs)
+            if _POLICY_ACADEMIC_UNIT_PATTERN.search(paragraph)
+        ]
+        if len(unit_indexes) == 1:
+            selected.add(unit_indexes[0])
+    return tuple(sorted(selected))
+
+
+def _policy_excerpt_for_question(
+    excerpt: str,
+    *,
+    query_text: str,
+    candidate_major_names: Sequence[str] = (),
+    academic_unit_names: Sequence[str] = (),
+    max_chars: int = _POLICY_EXCERPT_MAX_CHARS,
+) -> tuple[str, bool]:
+    cleaned = str(excerpt or "").strip()
+    if not cleaned:
+        return cleaned, False
+    paragraphs = [
+        paragraph.strip()
+        for paragraph in cleaned.splitlines()
+        if paragraph.strip()
+    ]
+    if len(paragraphs) <= 1:
+        return cleaned, False
+    flattened = " ".join(paragraphs)
+
+    numeric_anchors = set(
+        _policy_question_number_anchors(query_text)
+    )
+    if numeric_anchors:
+        numeric_relevant = [
+            index
+            for index, paragraph in enumerate(paragraphs)
+            if _policy_paragraph_numbers(paragraph)
+            & numeric_anchors
+        ]
+        if numeric_relevant:
+            return _select_policy_paragraphs(
+                paragraphs,
+                numeric_relevant,
+                max_chars=max_chars,
+                allow_short_bridges=False,
+            )
+
+    required_groups = policy_constraint_groups(query_text)
+    if required_groups:
+        relevant = [
+            index
+            for index, paragraph in enumerate(paragraphs)
+            if policy_constraint_groups(paragraph)
+            & required_groups
+        ]
+        if relevant:
+            return _select_policy_paragraphs(
+                paragraphs,
+                relevant,
+                max_chars=max_chars,
+                allow_short_bridges=True,
+            )
+
+    scope_relevant = _policy_generic_scope_indices(
+        paragraphs,
+        candidate_major_names=candidate_major_names,
+        academic_unit_names=academic_unit_names,
+    )
+    if scope_relevant:
+        return _select_policy_paragraphs(
+            paragraphs,
+            scope_relevant,
+            max_chars=max_chars,
+            allow_short_bridges=False,
+        )
+    return flattened, False
 
 
 def _policy_fact_text(
     citation: ReportExplanationCitationView,
     *,
     query_text: str = "",
+    candidate_major_names: Sequence[str] = (),
+    academic_unit_names: Sequence[str] = (),
 ) -> str:
     excerpt = str(citation.excerpt or citation.label or "").strip()
     excerpt, excerpt_omitted = _policy_excerpt_for_question(
         excerpt,
         query_text=query_text,
+        candidate_major_names=candidate_major_names,
+        academic_unit_names=academic_unit_names,
     )
     hard, advisory = _policy_clause_classification(excerpt)
     if hard and advisory:
