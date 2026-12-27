@@ -17226,9 +17226,21 @@ attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后
 - `make report-explain-v025-eval`：20/20 通过、16 条可回答样本答案质量全部通过，
   `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`、
   `authoritative_quality=false`；安全不变量通过率与拒答覆盖率均为 `1.0`。
-- `test_report_explain_eval`：24 项通过（1 项 PostgreSQL 存储用例因未配置 DSN
+- `test_report_explain_eval`：26 项通过（1 项 PostgreSQL 存储用例因未配置 DSN
   跳过）；`test_run_report_explain_eval` 6 项 CLI 回归全部通过。
-- `make py-check py-test` 通过：orchestrator 666 项、scripts 785 项；数据库集成
+- `make py-check py-test` 通过：orchestrator 668 项、scripts 785 项；数据库集成
   用例按未配置 DSN 跳过。
 - 确认 `v0.2.4` 与所有历史 golden 目录无改动，新增数据目录的 review / fixture /
   dataset 哈希均由 manifest 锁定。
+
+### 代码审查修复
+
+- 新增 `eval/report_explain_policy_fixture.py`：政策 evidence fixture 的 schema
+  校验、字段解析、`EvidenceRef` 映射和逐例回放收敛到 typed fixture 模型，单次
+  parse 后不再依赖原始字符串键和重复字段清单。
+- `eval/report_explain_eval.py` 只保留通用数据集加载、Agent 回放编排和评测评分；
+  `policy_evidence` 改为 typed fixture，同时保留 v0.1/v0.2 数据集兼容。
+- 将 v0.2.5 数据测试按历史不可变、20 条/8 条政策覆盖、稳定学校身份和
+  `policy_contract` 拆分；CLI 测试抽取公共 `_run_fixture_cli` helper。
+- `Makefile` 保留显式 `report-explain-v025-eval` 目标，避免为少一次 recipe
+  重复而牺牲目标可发现性。

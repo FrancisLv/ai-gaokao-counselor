@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
-from datetime import date, datetime
+from datetime import datetime
 from collections.abc import Sequence
 import hashlib
 import json
@@ -17,6 +17,11 @@ from uuid import UUID
 from eval.eval_run import (
     eval_run_result_sha256,
     finalize_eval_run,
+)
+from eval.report_explain_policy_fixture import (
+    PolicyEvidenceFixture,
+    parse_policy_evidence_fixture,
+    policy_evidence_fixture_retriever,
 )
 
 
@@ -113,9 +118,7 @@ class ReportExplainEvalDataset:
     eligibility_artifact: dict[str, Any] = field(
         default_factory=dict
     )
-    policy_evidence: dict[str, Any] = field(
-        default_factory=dict
-    )
+    policy_evidence: PolicyEvidenceFixture | None = None
 
     @property
     def is_authoritative_quality(self) -> bool:
@@ -227,20 +230,20 @@ def load_report_explain_eval_dataset(
         ],
         label="eligibility artifact fixture",
     )
-    policy_evidence: dict[str, Any] = {}
+    policy_evidence: PolicyEvidenceFixture | None = None
     policy_case_ids = {
         case["case_id"]
         for case in cases
         if case["category"] == "policy_evidence"
     }
     if fixtures.get("policy_evidence_file"):
-        policy_evidence = _load_json_fixture(
+        raw_policy_evidence = _load_json_fixture(
             root / fixtures["policy_evidence_file"],
             expected_sha256=fixtures["policy_evidence_sha256"],
             label="policy evidence fixture",
         )
-        _validate_policy_evidence_fixture(
-            policy_evidence,
+        policy_evidence = parse_policy_evidence_fixture(
+            raw_policy_evidence,
             expected_release_id=manifest["release_id"],
             expected_case_ids=policy_case_ids,
         )
@@ -453,25 +456,19 @@ def _build_deterministic_v2_outcomes(
 
     async def build() -> dict[str, ReportExplainCaseOutcome]:
         outcomes: dict[str, ReportExplainCaseOutcome] = {}
-        policy_cases = dataset.policy_evidence.get("cases", {})
-        policy_as_of = _coerce_iso_date(
-            dataset.policy_evidence.get("policy_as_of")
+        policy_fixture = dataset.policy_evidence
+        policy_as_of = (
+            policy_fixture.policy_as_of
+            if policy_fixture is not None
+            else None
         )
         for case in dataset.cases:
-            policy_entry = (
-                policy_cases.get(case["case_id"])
-                if isinstance(policy_cases, dict)
-                else None
-            )
             agent = ReportExplanationAgent(
                 None,
-                policy_retriever=(
-                    _FixturePolicyRetriever(
-                        entry=policy_entry,
-                        release_id=dataset.manifest["release_id"],
-                    )
-                    if isinstance(policy_entry, dict)
-                    else None
+                policy_retriever=policy_evidence_fixture_retriever(
+                    policy_fixture,
+                    case_id=case["case_id"],
+                    release_id=dataset.manifest["release_id"],
                 ),
             )
             payload = (
@@ -577,133 +574,6 @@ def _build_deterministic_v2_outcomes(
         return outcomes
 
     return _run_coroutine_sync(build())
-
-
-class _FixturePolicyRetriever:
-    """回放 golden fixture 中的确定性政策检索结果。"""
-
-    def __init__(
-        self,
-        *,
-        entry: dict[str, Any],
-        release_id: str,
-    ) -> None:
-        self._entry = entry
-        self._release_id = release_id
-
-    async def retrieve(
-        self,
-        query: Any,
-    ) -> Any:
-        from rag.policy_retrieval import PolicyRetrievalResult
-
-        if (
-            str(getattr(query, "release_id", ""))
-            != self._release_id
-        ):
-            return PolicyRetrievalResult(
-                status="RELEASE_UNAVAILABLE",
-                release_id=self._release_id,
-            )
-        if self._entry.get("status") != "FOUND":
-            return PolicyRetrievalResult(
-                status="NO_EVIDENCE",
-                release_id=self._release_id,
-            )
-        evidence = tuple(
-            _fixture_policy_evidence_ref(
-                raw_item,
-                release_id=self._release_id,
-            )
-            for raw_item in self._entry.get("evidence", ())
-            if isinstance(raw_item, dict)
-        )
-        return PolicyRetrievalResult(
-            status="FOUND",
-            release_id=self._release_id,
-            evidence=evidence,
-        )
-
-
-def _fixture_policy_evidence_ref(
-    raw_item: dict[str, Any],
-    *,
-    release_id: str,
-) -> Any:
-    from rag.policy_retrieval import (
-        DocumentApplicability,
-        DocumentEvidence,
-        EvidenceRef,
-    )
-
-    fetched_at = datetime.fromisoformat(
-        str(raw_item["fetched_at"])
-    )
-    applicability = raw_item["applicability"]
-    excerpt = str(raw_item["excerpt"])
-    excerpt_sha256 = hashlib.sha256(
-        excerpt.encode("utf-8")
-    ).hexdigest()
-    document = DocumentEvidence(
-        doc_id=str(raw_item["doc_id"]),
-        chunk_id=str(raw_item["chunk_id"]),
-        title=str(raw_item["title"]),
-        document_type=str(raw_item["document_type"]),
-        issuer=str(raw_item["issuer"]),
-        issuer_type=str(raw_item["issuer_type"]),
-        issuer_id=str(raw_item["issuer_id"]),
-        school_id=(
-            str(raw_item["school_id"])
-            if raw_item.get("school_id") is not None
-            else None
-        ),
-        source_uri=str(raw_item["source_uri"]),
-        fetched_at=fetched_at,
-        applicability=DocumentApplicability(
-            regions=tuple(applicability["regions"]),
-            categories=tuple(applicability["categories"]),
-            batches=tuple(applicability["batches"]),
-            valid_from=date.fromisoformat(
-                str(applicability["valid_from"])
-            ),
-            valid_to=(
-                date.fromisoformat(
-                    str(applicability["valid_to"])
-                )
-                if applicability.get("valid_to") is not None
-                else None
-            ),
-        ),
-        section_path=str(raw_item["section_path"]),
-        excerpt_sha256=excerpt_sha256,
-        char_start=raw_item.get("char_start"),
-        char_end=raw_item.get("char_end"),
-        excerpt=excerpt,
-        release_id=release_id,
-        document_content_sha256=str(
-            raw_item["document_content_sha256"]
-        ),
-        raw_storage_uri=str(raw_item["raw_storage_uri"]),
-        chunk_set_version=str(raw_item["chunk_set_version"]),
-    )
-    return EvidenceRef(
-        evidence_id=str(raw_item["evidence_id"]),
-        evidence_type="DOCUMENT",
-        release_id=release_id,
-        content_sha256=excerpt_sha256,
-        created_at=fetched_at,
-        producer_version="policy-retrieval-v1",
-        document=document,
-    )
-
-
-def _coerce_iso_date(value: Any) -> date | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return date.fromisoformat(value.strip())
-    except ValueError:
-        return None
 
 
 def _run_coroutine_sync(coroutine: Any) -> Any:
@@ -2150,214 +2020,6 @@ def _load_json_fixture(
     if not isinstance(payload, dict):
         raise ValueError(f"{label} must be an object")
     return payload
-
-
-def _validate_policy_evidence_fixture(
-    payload: dict[str, Any],
-    *,
-    expected_release_id: str | None = None,
-    expected_case_ids: set[str] | None = None,
-) -> None:
-    if (
-        payload.get("schema_version")
-        != "report-explain-policy-evidence-fixture-v1"
-    ):
-        raise ValueError(
-            "policy evidence fixture schema_version is unsupported"
-        )
-    release_id = payload.get("release_id")
-    if (
-        not isinstance(release_id, str)
-        or not release_id.strip()
-    ):
-        raise ValueError(
-            "policy evidence fixture release_id is invalid"
-        )
-    if (
-        expected_release_id is not None
-        and release_id != expected_release_id
-    ):
-        raise ValueError(
-            "policy evidence fixture release_id does not match manifest"
-        )
-    source_dataset = payload.get("source_dataset")
-    if (
-        not isinstance(source_dataset, str)
-        or not source_dataset.strip()
-    ):
-        raise ValueError(
-            "policy evidence fixture source_dataset is invalid"
-        )
-    try:
-        date.fromisoformat(
-            str(payload.get("policy_as_of") or "")
-        )
-    except ValueError as exc:
-        raise ValueError(
-            "policy evidence fixture policy_as_of is invalid"
-        ) from exc
-    cases = payload.get("cases")
-    if not isinstance(cases, dict) or not cases:
-        raise ValueError(
-            "policy evidence fixture cases are invalid"
-        )
-    if (
-        expected_case_ids is not None
-        and set(cases) != expected_case_ids
-    ):
-        raise ValueError(
-            "policy evidence fixture cases do not match dataset cases"
-        )
-    for case_id, raw_entry in cases.items():
-        if not isinstance(case_id, str) or not case_id.strip():
-            raise ValueError(
-                "policy evidence fixture case_id is invalid"
-            )
-        if not isinstance(raw_entry, dict):
-            raise ValueError(
-                f"{case_id}: policy evidence entry is invalid"
-            )
-        status = raw_entry.get("status")
-        evidence = raw_entry.get("evidence")
-        if status not in {"FOUND", "NO_EVIDENCE"}:
-            raise ValueError(
-                f"{case_id}: policy evidence status is unsupported"
-            )
-        if not isinstance(evidence, list):
-            raise ValueError(
-                f"{case_id}: policy evidence must be a list"
-            )
-        if status == "FOUND" and not evidence:
-            raise ValueError(
-                f"{case_id}: FOUND policy evidence cannot be empty"
-            )
-        if status == "NO_EVIDENCE" and evidence:
-            raise ValueError(
-                f"{case_id}: NO_EVIDENCE policy fixture must be empty"
-            )
-        for index, raw_item in enumerate(evidence):
-            label = f"{case_id}.evidence[{index}]"
-            if not isinstance(raw_item, dict):
-                raise ValueError(f"{label} must be an object")
-            for field in (
-                "evidence_id",
-                "doc_id",
-                "chunk_id",
-                "title",
-                "document_type",
-                "issuer",
-                "issuer_type",
-                "issuer_id",
-                "source_uri",
-                "raw_storage_uri",
-                "section_path",
-                "excerpt",
-                "chunk_set_version",
-            ):
-                value = raw_item.get(field)
-                if not isinstance(value, str) or not value.strip():
-                    raise ValueError(
-                        f"{label}.{field} is invalid"
-                    )
-            if raw_item["document_type"] not in {
-                "charter",
-                "policy",
-                "physical_exam",
-                "university_notice",
-            }:
-                raise ValueError(
-                    f"{label}.document_type is unsupported"
-                )
-            if raw_item["issuer_type"] not in {
-                "national",
-                "provincial",
-                "university",
-            }:
-                raise ValueError(
-                    f"{label}.issuer_type is unsupported"
-                )
-            excerpt = raw_item["excerpt"]
-            if len(excerpt) > 600:
-                raise ValueError(
-                    f"{label}.excerpt exceeds retrieval limit"
-                )
-            _validate_sha256(
-                raw_item.get("document_content_sha256"),
-                f"{label}.document_content_sha256",
-            )
-            fetched_at = str(raw_item.get("fetched_at") or "")
-            try:
-                parsed_fetched = datetime.fromisoformat(fetched_at)
-            except ValueError as exc:
-                raise ValueError(
-                    f"{label}.fetched_at is invalid"
-                ) from exc
-            if parsed_fetched.tzinfo is None:
-                raise ValueError(
-                    f"{label}.fetched_at requires timezone"
-                )
-            school_id = raw_item.get("school_id")
-            if school_id is not None and (
-                not isinstance(school_id, str)
-                or not school_id.strip()
-            ):
-                raise ValueError(
-                    f"{label}.school_id is invalid"
-                )
-            char_start = raw_item.get("char_start")
-            char_end = raw_item.get("char_end")
-            if (char_start is None) != (char_end is None):
-                raise ValueError(
-                    f"{label} character locator is incomplete"
-                )
-            if char_start is not None and (
-                isinstance(char_start, bool)
-                or isinstance(char_end, bool)
-                or not isinstance(char_start, int)
-                or not isinstance(char_end, int)
-                or char_start < 0
-                or char_end - char_start != len(excerpt)
-            ):
-                raise ValueError(
-                    f"{label} character locator is invalid"
-                )
-            applicability = raw_item.get("applicability")
-            if not isinstance(applicability, dict):
-                raise ValueError(
-                    f"{label}.applicability is invalid"
-                )
-            for field in ("regions", "categories", "batches"):
-                values = applicability.get(field)
-                if (
-                    not isinstance(values, list)
-                    or not values
-                    or not all(
-                        isinstance(value, str)
-                        and value.strip()
-                        for value in values
-                    )
-                ):
-                    raise ValueError(
-                        f"{label}.applicability.{field} is invalid"
-                    )
-            try:
-                valid_from = date.fromisoformat(
-                    str(applicability.get("valid_from") or "")
-                )
-                valid_to_raw = applicability.get("valid_to")
-                valid_to = (
-                    date.fromisoformat(str(valid_to_raw))
-                    if valid_to_raw is not None
-                    else None
-                )
-            except ValueError as exc:
-                raise ValueError(
-                    f"{label}.applicability validity is invalid"
-                ) from exc
-            if valid_to is not None and valid_to < valid_from:
-                raise ValueError(
-                    f"{label}.applicability valid_to precedes valid_from"
-                )
 
 
 def _validate_manifest(

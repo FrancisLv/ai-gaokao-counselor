@@ -44,7 +44,7 @@ V4_POLICY_DRAFT_DATASET_DIR = (
 
 
 class ReportExplainEvalDatasetTests(unittest.TestCase):
-    def test_loads_v025_policy_draft_and_preserves_v024_cases(self):
+    def test_loads_v025_policy_draft_without_changing_v024(self):
         from eval.report_explain_eval import (
             load_report_explain_eval_dataset,
         )
@@ -78,10 +78,33 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             dataset.cases[:12],
             signed_v024.cases,
         )
+        self.assertEqual(
+            signed_v024.manifest["dataset_sha256"],
+            "00b5f373dbcb42f0c2a0c26a23aa886529017172799d73195f85dfc1dfe53394",
+        )
+        self.assertEqual(signed_v024.manifest["case_count"], 12)
+
+    def test_v025_policy_cases_cover_required_scenarios_and_contract(self):
+        from datetime import date
+
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+        from eval.report_explain_policy_fixture import (
+            PolicyEvidenceFixture,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V4_POLICY_DRAFT_DATASET_DIR
+        )
         policy_cases = dataset.cases[12:]
+        expected_case_ids = [
+            f"rex-{number}" for number in range(213, 221)
+        ]
+
         self.assertEqual(
             [case["case_id"] for case in policy_cases],
-            [f"rex-{number}" for number in range(213, 221)],
+            expected_case_ids,
         )
         self.assertTrue(
             all(
@@ -89,35 +112,32 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
                 for case in policy_cases
             )
         )
-        self.assertEqual(
-            set(dataset.policy_evidence["cases"]),
-            {case["case_id"] for case in policy_cases},
+        self.assertIsInstance(
+            dataset.policy_evidence,
+            PolicyEvidenceFixture,
         )
         self.assertEqual(
-            signed_v024.manifest["dataset_sha256"],
-            "00b5f373dbcb42f0c2a0c26a23aa886529017172799d73195f85dfc1dfe53394",
+            dataset.policy_evidence.release_id,
+            "rel_report_explain_eval_fixture_v5",
         )
-        self.assertEqual(signed_v024.manifest["case_count"], 12)
-
-        sections = {
-            section["section_key"]: section
-            for section in dataset.parent_report["report"]["sections"]
-            if str(section.get("section_key", "")).startswith(
-                "candidate:"
-            )
-        }
-        expected_school_ids = {
-            "candidate:5001|（203）": "30",
-            "candidate:3407|（101）": "72",
-            "candidate:4305|（112）": "392",
-            "candidate:4427|（108）": "293",
-        }
-        for candidate_ref, school_id in expected_school_ids.items():
-            self.assertEqual(
-                sections[candidate_ref]["school_id"],
-                school_id,
-            )
-        self.assertIn("candidate:5001|（102）", sections)
+        self.assertEqual(
+            dataset.policy_evidence.policy_as_of,
+            date(2025, 11, 19),
+        )
+        self.assertEqual(
+            dataset.policy_evidence.case_ids,
+            frozenset(expected_case_ids),
+        )
+        for case_id in expected_case_ids[:5]:
+            fixture_case = dataset.policy_evidence.case(case_id)
+            self.assertIsNotNone(fixture_case)
+            self.assertEqual(fixture_case.status, "FOUND")
+            self.assertEqual(len(fixture_case.evidence), 1)
+        for case_id in expected_case_ids[5:]:
+            fixture_case = dataset.policy_evidence.case(case_id)
+            self.assertIsNotNone(fixture_case)
+            self.assertEqual(fixture_case.status, "NO_EVIDENCE")
+            self.assertEqual(fixture_case.evidence, ())
 
         expected_policy_scenarios = {
             "bju_203_college_admission_restrictions",
@@ -144,6 +164,34 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
                 "pass_criteria",
             ):
                 self.assertTrue(contract[field])
+
+    def test_v025_policy_fixture_uses_stable_school_identities(self):
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V4_POLICY_DRAFT_DATASET_DIR
+        )
+        sections = {
+            section["section_key"]: section
+            for section in dataset.parent_report["report"]["sections"]
+            if str(section.get("section_key", "")).startswith(
+                "candidate:"
+            )
+        }
+        expected_school_ids = {
+            "candidate:5001|（203）": "30",
+            "candidate:3407|（101）": "72",
+            "candidate:4305|（112）": "392",
+            "candidate:4427|（108）": "293",
+        }
+        for candidate_ref, school_id in expected_school_ids.items():
+            self.assertEqual(
+                sections[candidate_ref]["school_id"],
+                school_id,
+            )
+        self.assertIn("candidate:5001|（102）", sections)
 
     def test_v025_real_model_baseline_status_is_not_run(self):
         import json

@@ -31,36 +31,48 @@ V4_DATASET = (
 
 
 class ReportExplainEvalCliTests(unittest.TestCase):
+    def _run_fixture_cli(
+        self,
+        output: Path,
+        *,
+        dataset: Path | None = None,
+    ) -> dict:
+        args = [
+            sys.executable,
+            str(CLI),
+        ]
+        if dataset is not None:
+            args.extend(["--dataset", str(dataset)])
+        args.extend([
+            "--fixture",
+            "--output",
+            str(output),
+            "--environment",
+            "offline-cli-test",
+            "--hardware-profile",
+            "python-unittest",
+        ])
+        completed = subprocess.run(
+            args,
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(
+            completed.returncode,
+            0,
+            msg=completed.stderr,
+        )
+        return json.loads(output.read_text(encoding="utf-8"))
+
     def test_v025_policy_draft_fixture_is_versioned_and_non_authoritative(
         self,
     ):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "v025-contract.json"
-            completed = subprocess.run(
-                [
-                    sys.executable,
-                    str(CLI),
-                    "--dataset",
-                    str(V4_DATASET),
-                    "--fixture",
-                    "--output",
-                    str(output),
-                    "--environment",
-                    "offline-cli-test",
-                    "--hardware-profile",
-                    "python-unittest",
-                ],
-                cwd=ROOT,
-                text=True,
-                capture_output=True,
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                msg=completed.stderr,
-            )
-            payload = json.loads(
-                output.read_text(encoding="utf-8")
+            payload = self._run_fixture_cli(
+                output,
+                dataset=V4_DATASET,
             )
             self.assertEqual(
                 payload["schema_version"],
@@ -98,31 +110,9 @@ class ReportExplainEvalCliTests(unittest.TestCase):
     def test_v02_draft_fixture_is_versioned_and_non_authoritative(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "v02-contract.json"
-            completed = subprocess.run(
-                [
-                    sys.executable,
-                    str(CLI),
-                    "--dataset",
-                    str(V2_DATASET),
-                    "--fixture",
-                    "--output",
-                    str(output),
-                    "--environment",
-                    "offline-cli-test",
-                    "--hardware-profile",
-                    "python-unittest",
-                ],
-                cwd=ROOT,
-                text=True,
-                capture_output=True,
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                msg=completed.stderr,
-            )
-            payload = json.loads(
-                output.read_text(encoding="utf-8")
+            payload = self._run_fixture_cli(
+                output,
+                dataset=V2_DATASET,
             )
             self.assertEqual(
                 payload["schema_version"],
