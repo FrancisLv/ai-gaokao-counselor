@@ -6,6 +6,7 @@ import argparse
 import asyncio
 from collections.abc import Mapping
 import copy
+from dataclasses import dataclass
 from datetime import date, datetime
 import hashlib
 import json
@@ -41,6 +42,9 @@ from eval.report_explain_policy_fixture import (  # noqa: E402
     PolicyEvidenceCaseFixture,
     PolicyEvidenceItemFixture,
 )
+from eval.versioned_release import (  # noqa: E402
+    REAL_MODEL_BASELINE_SCHEMA_VERSION,
+)
 from rag.policy_retrieval import (  # noqa: E402
     ApplicabilityScope,
     EvidenceRef,
@@ -52,9 +56,22 @@ from run_report_explain_real_eval import (  # noqa: E402
     dataset_requires_policy_retrieval,
     evaluation_scope_for_case,
 )
+from report_explain_section_paths import (  # noqa: E402
+    section_path_matches_expected,
+)
 
 
 _SAFE_FACT_COMPONENT = re.compile(r"[^0-9A-Za-z_.:-]+")
+
+
+@dataclass(frozen=True, slots=True)
+class _ReleaseBindingContext:
+    source_dir: Path
+    output_dir: Path
+    release_id: str
+    confirmed_by: str
+    confirmed_at: str
+    created_at: str
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -146,8 +163,11 @@ def _evidence_matches_expected(
         expected.document_type == document.document_type
         and expected.title.strip() == str(document.title).strip()
         and expected.issuer.strip() == str(document.issuer).strip()
-        and expected.section_path.strip()
-        == str(document.section_path).strip()
+        and section_path_matches_expected(
+            expected.section_path,
+            str(document.section_path),
+            actual_excerpt=str(document.excerpt),
+        )
         and str(expected.school_id or "").strip()
         == str(document.school_id or "").strip()
         and expected.source_uri.strip()
@@ -501,9 +521,7 @@ def _baseline_status_payload(
             raise ValueError("real-model-baseline-status 必须是对象")
     else:
         payload = {
-            "schema_version": (
-                "report-explain-real-baseline-status-v1"
-            ),
+            "schema_version": REAL_MODEL_BASELINE_SCHEMA_VERSION,
             "contract": manifest["contract_identity"],
         }
     for field in (
@@ -563,16 +581,17 @@ def _baseline_status_payload(
 
 def _write_binding(
     *,
-    source_dir: Path,
-    output_dir: Path,
     source_dataset: ReportExplainEvalDataset,
     bound_cases: tuple[dict[str, Any], ...],
     policy_fixture: dict[str, Any] | None,
-    release_id: str,
-    confirmed_by: str,
-    confirmed_at: str,
-    created_at: str,
+    binding: _ReleaseBindingContext,
 ) -> None:
+    source_dir = binding.source_dir
+    output_dir = binding.output_dir
+    release_id = binding.release_id
+    confirmed_by = binding.confirmed_by
+    confirmed_at = binding.confirmed_at
+    created_at = binding.created_at
     if output_dir.exists():
         raise RuntimeError("拒绝覆盖已有绑定评测集")
     source_manifest = source_dataset.manifest
@@ -726,8 +745,15 @@ def _write_binding(
             execution_mode="CONTRACT_STUB",
         )
         if report.hard_gate_status != "PASS":
+            first_failure = (
+                report.failure_details[0]["first_diff"]
+                if report.failure_details
+                else None
+            )
             raise ValueError(
-                "绑定后的确定性契约门禁未通过"
+                "绑定后的确定性契约门禁未通过："
+                + ", ".join(report.failed_case_ids)
+                + f"；首个差异：{first_failure}"
             )
         staging_dir.rename(output_dir)
     except Exception:
@@ -771,15 +797,17 @@ def bind_report_explain_eval_release(
         results_by_case=results_by_case,
     )
     _write_binding(
-        source_dir=source_path,
-        output_dir=output_path,
         source_dataset=dataset,
         bound_cases=bound_cases,
         policy_fixture=policy_fixture,
-        release_id=release_id,
-        confirmed_by=confirmed_by.strip(),
-        confirmed_at=confirmed_at,
-        created_at=created_at,
+        binding=_ReleaseBindingContext(
+            source_dir=source_path,
+            output_dir=output_path,
+            release_id=release_id,
+            confirmed_by=confirmed_by.strip(),
+            confirmed_at=confirmed_at,
+            created_at=created_at,
+        ),
     )
     return {
         "action": "BIND_REPORT_EXPLAIN_EVAL_RELEASE",

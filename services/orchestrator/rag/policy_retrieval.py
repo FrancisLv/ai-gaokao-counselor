@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 import hashlib
@@ -26,6 +27,42 @@ _DOCUMENT_TYPES = frozenset(
 )
 _ISSUER_TYPES = frozenset({"national", "provincial", "university"})
 _PRODUCER_VERSION = "policy-retrieval-v1"
+
+# 只在用户明确提出具体限制维度时启用锚点过滤。泛泛的“资格限制/资格要求”
+# 不激活，以免把广域政策询问误判为无证据。同一语义组共享别名，允许多个
+# 候选分别覆盖不同维度，但候选并集必须覆盖用户显式提出的全部维度。
+_POLICY_CONSTRAINT_GROUPS = (
+    ("color_vision", ("色盲", "色弱", "色觉", "辨色", "颜色")),
+    (
+        "physical_health",
+        ("体检", "身体健康", "身体状况", "健康状况", "健康状态"),
+    ),
+    ("height", ("身高", "体高")),
+    ("bmi", ("BMI", "体质指数")),
+    ("language", ("语种", "外语", "英语")),
+    ("single_subject", ("单科", "单科成绩")),
+    ("subject_selection", ("选科", "选考科目", "再选科目")),
+    ("eyesight", ("视力", "矫正视力")),
+    ("hearing", ("听力", "听觉")),
+)
+
+
+@contextmanager
+def open_read_only_snapshot(conn):
+    """在单个 REPEATABLE READ 只读事务中执行 manifest 与证据读取。"""
+    with conn.transaction():
+        statement = (
+            "SET TRANSACTION ISOLATION LEVEL "
+            "REPEATABLE READ, READ ONLY"
+        )
+        execute = getattr(conn, "execute", None)
+        if callable(execute):
+            execute(statement)
+        else:
+            with conn.cursor() as cur:
+                cur.execute(statement)
+        yield
+
 
 _SCOPE_SELECT_COLUMNS = """
     c.id AS chunk_id,
@@ -287,12 +324,7 @@ class RetrievePolicy:
 
     def retrieve(self, query: PolicyRetrievalQuery) -> PolicyRetrievalResult:
         try:
-            with self._conn.transaction():
-                with self._conn.cursor() as cur:
-                    cur.execute(
-                        "SET TRANSACTION ISOLATION LEVEL "
-                        "REPEATABLE READ, READ ONLY"
-                    )
+            with open_read_only_snapshot(self._conn):
                 return self._retrieve_in_snapshot(query)
         except psycopg.Error as exc:
             raise PolicyRetrievalError(
@@ -451,6 +483,11 @@ class RetrievePolicy:
                     min_keyword_similarity,
                 )
             )
+            rows, anchor_filtered = self._filter_constraint_anchors(
+                rows,
+                query.query_text,
+            )
+            relevance_filtered_count += anchor_filtered
         elif effective_query.mode == "vector":
             try:
                 rows, candidate_count = self._vector_candidates(
@@ -469,6 +506,11 @@ class RetrievePolicy:
                     min_vector_similarity,
                 )
             )
+            rows, anchor_filtered = self._filter_constraint_anchors(
+                rows,
+                query.query_text,
+            )
+            relevance_filtered_count += anchor_filtered
         elif effective_query.mode == "hybrid":
             vector_available = True
             try:
@@ -527,6 +569,11 @@ class RetrievePolicy:
                 )
 
             rows = self._rrf_fuse(vector_rows, keyword_rows, rrf_k=rrf_k)
+            rows, anchor_filtered = self._filter_constraint_anchors(
+                rows,
+                query.query_text,
+            )
+            relevance_filtered_count += anchor_filtered
             if rows and rerank_enabled:
                 rows, degraded_reason = self._rerank_pool(
                     query=effective_query,
@@ -700,6 +747,36 @@ class RetrievePolicy:
                 continue
             qualified.append(row)
         return qualified, filtered
+
+    @staticmethod
+    def _constraint_groups(text: str) -> frozenset[str]:
+        folded = text.casefold()
+        return frozenset(
+            group
+            for group, aliases in _POLICY_CONSTRAINT_GROUPS
+            if any(alias.casefold() in folded for alias in aliases)
+        )
+
+    @classmethod
+    def _filter_constraint_anchors(
+        cls,
+        rows: list[dict],
+        query_text: str,
+    ) -> tuple[list[dict], int]:
+        required = cls._constraint_groups(query_text)
+        if not required:
+            return rows, 0
+        covered: set[str] = set()
+        qualified = []
+        for row in rows:
+            matched = cls._constraint_groups(str(row.get("text") or ""))
+            if not matched:
+                continue
+            qualified.append(row)
+            covered.update(matched)
+        if not required.issubset(covered):
+            return [], len(rows)
+        return qualified, len(rows) - len(qualified)
 
     @staticmethod
     def _rrf_fuse(

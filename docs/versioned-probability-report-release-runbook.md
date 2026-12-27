@@ -112,7 +112,11 @@ make real-policy-snapshot-import \
 ```
 
 命令只追加新的不可变文档、chunk set、chunk 与 STAGING 政策快照，不修改 active
-release、历史 release 或历史报告。将输出的 `release_id` 作为
+release、历史 release 或历史报告。超过 600 字的源分块会无损拆分并只重算子块
+BGE embedding，输出按原因统计跳过文档、拆分源块与生成/复用 embedding 数量；
+缺失 `school_id` 仅在剥离关闭清单中的章程页面类型后缀、并与 `university.name`
+规范化全称唯一匹配时补全，歧义项跳过。
+将输出的 `release_id` 作为
 `POLICY_SOURCE_RELEASE_ID` 传入 `versioned-release-prepare`，即可把该快照绑定到
 目标业务 release。`activate` 与 `rollback` 都会重新核对目标 release 的 live
 政策配置与 manifest 快照；缺失、摘要不一致或索引配置漂移均失败关闭。
@@ -143,9 +147,12 @@ $PY scripts/bind_report_explain_eval_release.py \
 - 调用 `PostgresPolicyRetriever.preflight_evaluation` 校验目标 `STAGING`
   release 的 manifest/live 政策快照、embedding 模型与维度；
 - 对政策样本按各自的 `scope` 执行真实 hybrid 检索，确认标题、章节、学校、
-  来源和原文覆盖已审阅条款；
+  来源和原文覆盖已审阅条款；章节路径按章节一致、条号被真实范围覆盖、副标题
+  位于真实原文做语义校验；
 - 仅把确认命中的真实 `evidence_id` 与 `fact_ref` 写入新绑定目录；预期无证据或
   澄清的样本若意外检索到章程，则绑定失败关闭；
+- 具体限制词查询若无法在候选中覆盖用户显式提出的全部维度，则检索返回
+  `NO_EVIDENCE`，不得仅凭学校名或宽泛向量相似度返回普通条款；
 - 用绑定后的 fixture 回放一次确定性契约门禁，失败则不产出目录。
 
 不能把 fixture 中的语义 ID 直接带进真实模型结果；那会让真实检索的内容哈希
