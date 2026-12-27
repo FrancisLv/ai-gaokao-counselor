@@ -1137,15 +1137,17 @@ class ReportExplanationContractTests(unittest.TestCase):
         for expected in (
             "普通高等学校招生体检工作指导意见",
             "六大类疾病",
-            "色盲、色弱谨慎填报的专业",
-            "生物工程、动物科学",
+            "不能准确在显示器上识别",
+            "计算机科学与技术、智能科学与技术、数据与大数据技术",
             "学校原则上不予录取健康状况不符合相关专业录取要求的考生",
             "“健康状况不符合相关专业录取要求”是兜底条款",
             "本身没有列出具体疾病名称",
             "不能据此判断你的个人体检结果",
-            "其余相关要求见所附来源",
         ):
             self.assertIn(expected, answer)
+        self.assertNotIn("色盲、色弱谨慎填报的专业", answer)
+        self.assertNotIn("生物工程、动物科学", answer)
+        self.assertNotIn("工商管理、会计学", answer)
         self.assertNotIn("你可以报考", answer)
         self.assertNotIn("你符合报考条件", answer)
 

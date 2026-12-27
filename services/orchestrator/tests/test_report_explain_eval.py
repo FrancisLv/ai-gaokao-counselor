@@ -41,6 +41,10 @@ V4_POLICY_DRAFT_DATASET_DIR = (
     REPO_DATASET_ROOT
     / "report-explain-hunan-2025-v0.2.5-draft"
 )
+V5_POLICY_DRAFT_DATASET_DIR = (
+    REPO_DATASET_ROOT
+    / "report-explain-hunan-2025-v0.2.6-draft"
+)
 
 
 class ReportExplainEvalDatasetTests(unittest.TestCase):
@@ -326,7 +330,7 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             ):
                 load_report_explain_eval_dataset(copied_dir)
 
-    def test_v025_contract_stub_passes_hard_gate_but_not_release_gate(self):
+    def test_v026_contract_stub_passes_hard_gate_but_not_release_gate(self):
         from eval.report_explain_eval import (
             build_contract_stub_outcomes,
             build_report_explain_eval_run,
@@ -336,7 +340,7 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
         )
 
         dataset = load_report_explain_eval_dataset(
-            V4_POLICY_DRAFT_DATASET_DIR
+            V5_POLICY_DRAFT_DATASET_DIR
         )
         outcomes = build_contract_stub_outcomes(dataset)
         report = evaluate_report_explain_cases(

@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3 与 v0.2.4 已签核；v0.2.5 政策样本待签核 |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4 与 v0.2.5 已签核；v0.2.6-draft 为政策条款相关性优化后的待签核草稿 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -63,6 +63,20 @@ data/golden/report-explain-hunan-2025-v0.2.5-draft/
 固定原文条款、证据范围、允许/禁止模式和通过标准；`fixtures/policy-evidence.json`
 逐例回放 `FOUND` / `NO_EVIDENCE`，并由 manifest SHA-256 锁定。本版本只证明确定性
 证据绑定和失败关闭，不代表真实模型质量。
+
+条款相关性与医学类风险提醒优化后的下一版草稿：
+
+```text
+data/golden/report-explain-hunan-2025-v0.2.6-draft/
+```
+
+该草稿从已签核 `v0.2.5` 派生，保留 20 条样本；将 `rex-213` 至 `rex-217` 的证据
+恢复为真实完整检索片段，按候选专业组精确筛选硬性专业名单，同一编号按句子区分
+专业范围；“医学类专业需慎报”等宽泛类别用教育部专业目录判断，目录缺失时仍保留
+风险提醒。`rex-214` 更新为同时展示色盲硬性限制、医学类专业慎报提醒和体检复查
+背景；`rex-215` 只保留与 112 专业组相交的计算机、智能科学、数据类条款，并禁止
+生物工程、动物科学、工商管理等无关名单。当前状态 `PENDING_SIGNOFF`，原
+`v0.2.5` 及其历史目录保持不变。
 
 `CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
 `reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺历史估计

@@ -132,6 +132,11 @@ EvalRun：
 `report-explain-hunan-2025-v0.2.5`。再将该已签核目录机械绑定到刚创建的
 `STAGING` release：
 
+> 注意：若代码已包含 v0.2.6 的条款相关性筛选（硬性专业名单与候选专业相交、
+> 医学类风险提醒由专业目录兜底），v0.2.5 的旧 rex-215 契约不再兼容。此时必须
+> 先审阅签核 `v0.2.6-draft`，再按新版本重新绑定 release、执行真实评测和人工审阅，
+> 不得复用 v0.2.5 的旧 outcomes 或旧 EvalRun。
+
 ```bash
 PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3
 $PY scripts/bind_report_explain_eval_release.py \

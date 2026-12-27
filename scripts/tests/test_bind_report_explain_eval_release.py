@@ -32,7 +32,7 @@ SOURCE = (
     ROOT
     / "data"
     / "golden"
-    / "report-explain-hunan-2025-v0.2.5-draft"
+    / "report-explain-hunan-2025-v0.2.6-draft"
 )
 RELEASE_ID = "rel_vp_policy_binding_test"
 CONFIRMED_AT = "2026-12-27T12:00:00+08:00"
@@ -50,7 +50,7 @@ _REAL_EXCERPT_PREFIXES = {
 
 
 def _signed_dataset(root: Path) -> Path:
-    target = root / "report-explain-hunan-2025-v0.2.5"
+    target = root / "report-explain-hunan-2025-v0.2.6"
     shutil.copytree(SOURCE, target)
     manifest_path = target / "manifest.json"
     manifest = json.loads(
@@ -208,7 +208,7 @@ class BindReportExplainEvalReleaseTests(unittest.TestCase):
             dataset = load_report_explain_eval_dataset(signed)
             results = _actual_results(dataset)
             output = root / (
-                "report-explain-hunan-2025-v0.2.5-"
+                "report-explain-hunan-2025-v0.2.6-"
                 "rel_vp_policy_binding_test"
             )
 

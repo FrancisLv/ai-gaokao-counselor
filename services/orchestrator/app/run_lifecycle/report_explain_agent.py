@@ -6129,10 +6129,6 @@ def _policy_sentence_explicitly_excludes_candidates(
     candidate_major_names: Sequence[str],
     major_catalog_classes: Sequence[Mapping[str, str]],
 ) -> bool:
-    if _POLICY_ADVISORY_PATTERN.search(unit):
-        return False
-    if _POLICY_HARD_REQUIREMENT_PATTERN.search(unit) is None:
-        return False
     if any(
         major in unit
         for major in candidate_major_names

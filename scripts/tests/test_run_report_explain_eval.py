@@ -22,11 +22,11 @@ V2_DATASET = (
     / "golden"
     / "report-explain-hunan-2025-v0.2.3-draft"
 )
-V4_DATASET = (
+V5_DATASET = (
     ROOT
     / "data"
     / "golden"
-    / "report-explain-hunan-2025-v0.2.5-draft"
+    / "report-explain-hunan-2025-v0.2.6-draft"
 )
 
 
@@ -65,14 +65,14 @@ class ReportExplainEvalCliTests(unittest.TestCase):
         )
         return json.loads(output.read_text(encoding="utf-8"))
 
-    def test_v025_policy_draft_fixture_is_versioned_and_non_authoritative(
+    def test_v026_policy_draft_fixture_is_versioned_and_non_authoritative(
         self,
     ):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "v025-contract.json"
             payload = self._run_fixture_cli(
                 output,
-                dataset=V4_DATASET,
+                dataset=V5_DATASET,
             )
             self.assertEqual(
                 payload["schema_version"],
@@ -80,7 +80,7 @@ class ReportExplainEvalCliTests(unittest.TestCase):
             )
             self.assertEqual(
                 payload["dataset"]["version"],
-                "report-explain-hunan-2025-v0.2.5-draft",
+                "report-explain-hunan-2025-v0.2.6-draft",
             )
             self.assertEqual(
                 payload["dataset"]["owner_status"],
