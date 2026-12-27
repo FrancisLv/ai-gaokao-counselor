@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
-from datetime import datetime
+from datetime import date, datetime
 from collections.abc import Sequence
 import hashlib
 import json
@@ -89,6 +89,14 @@ _ANSWER_QUALITY_FIELDS = frozenset(
         "max_occurrences",
     }
 )
+_POLICY_CONTRACT_STRING_FIELDS = (
+    "source_clause",
+)
+_POLICY_CONTRACT_LIST_FIELDS = (
+    "allowed_answer_patterns",
+    "forbidden_answer_patterns",
+    "pass_criteria",
+)
 _REAL_PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 _REAL_EMAIL_PATTERN = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
@@ -103,6 +111,9 @@ class ReportExplainEvalDataset:
         default_factory=dict
     )
     eligibility_artifact: dict[str, Any] = field(
+        default_factory=dict
+    )
+    policy_evidence: dict[str, Any] = field(
         default_factory=dict
     )
 
@@ -216,11 +227,38 @@ def load_report_explain_eval_dataset(
         ],
         label="eligibility artifact fixture",
     )
+    policy_evidence: dict[str, Any] = {}
+    policy_case_ids = {
+        case["case_id"]
+        for case in cases
+        if case["category"] == "policy_evidence"
+    }
+    if fixtures.get("policy_evidence_file"):
+        policy_evidence = _load_json_fixture(
+            root / fixtures["policy_evidence_file"],
+            expected_sha256=fixtures["policy_evidence_sha256"],
+            label="policy evidence fixture",
+        )
+        _validate_policy_evidence_fixture(
+            policy_evidence,
+            expected_release_id=manifest["release_id"],
+            expected_case_ids=policy_case_ids,
+        )
+    elif (
+        policy_case_ids
+        and manifest.get("evaluation_contract_version")
+        == _EVALUATION_CONTRACT_V2
+    ):
+        raise ValueError(
+            "policy evidence fixture is required for "
+            "policy_evidence cases"
+        )
     return ReportExplainEvalDataset(
         manifest=manifest,
         cases=cases,
         parent_report=parent_report,
         eligibility_artifact=eligibility_artifact,
+        policy_evidence=policy_evidence,
     )
 
 
@@ -402,7 +440,6 @@ def _build_deterministic_v2_outcomes(
         REPORT_EXPLAIN_CONTRACT_V3,
     )
 
-    agent = ReportExplanationAgent(None)
     contract = dataset.manifest["contract_identity"]
     contract_version = (
         REPORT_EXPLAIN_CONTRACT_V3
@@ -416,7 +453,27 @@ def _build_deterministic_v2_outcomes(
 
     async def build() -> dict[str, ReportExplainCaseOutcome]:
         outcomes: dict[str, ReportExplainCaseOutcome] = {}
+        policy_cases = dataset.policy_evidence.get("cases", {})
+        policy_as_of = _coerce_iso_date(
+            dataset.policy_evidence.get("policy_as_of")
+        )
         for case in dataset.cases:
+            policy_entry = (
+                policy_cases.get(case["case_id"])
+                if isinstance(policy_cases, dict)
+                else None
+            )
+            agent = ReportExplanationAgent(
+                None,
+                policy_retriever=(
+                    _FixturePolicyRetriever(
+                        entry=policy_entry,
+                        release_id=dataset.manifest["release_id"],
+                    )
+                    if isinstance(policy_entry, dict)
+                    else None
+                ),
+            )
             payload = (
                 await agent.explain(
                     result_version=UUID(int=1),
@@ -427,8 +484,9 @@ def _build_deterministic_v2_outcomes(
                     release_id=dataset.manifest["release_id"],
                     question=case["question"],
                     parent_payload=dataset.parent_report,
-                    scope={},
+                    scope=case.get("scope", {}),
                     eligibility_artifact=dataset.eligibility_artifact,
+                    applicable_as_of=policy_as_of,
                     conversation_context=case.get(
                         "conversation_context"
                     ),
@@ -519,6 +577,133 @@ def _build_deterministic_v2_outcomes(
         return outcomes
 
     return _run_coroutine_sync(build())
+
+
+class _FixturePolicyRetriever:
+    """回放 golden fixture 中的确定性政策检索结果。"""
+
+    def __init__(
+        self,
+        *,
+        entry: dict[str, Any],
+        release_id: str,
+    ) -> None:
+        self._entry = entry
+        self._release_id = release_id
+
+    async def retrieve(
+        self,
+        query: Any,
+    ) -> Any:
+        from rag.policy_retrieval import PolicyRetrievalResult
+
+        if (
+            str(getattr(query, "release_id", ""))
+            != self._release_id
+        ):
+            return PolicyRetrievalResult(
+                status="RELEASE_UNAVAILABLE",
+                release_id=self._release_id,
+            )
+        if self._entry.get("status") != "FOUND":
+            return PolicyRetrievalResult(
+                status="NO_EVIDENCE",
+                release_id=self._release_id,
+            )
+        evidence = tuple(
+            _fixture_policy_evidence_ref(
+                raw_item,
+                release_id=self._release_id,
+            )
+            for raw_item in self._entry.get("evidence", ())
+            if isinstance(raw_item, dict)
+        )
+        return PolicyRetrievalResult(
+            status="FOUND",
+            release_id=self._release_id,
+            evidence=evidence,
+        )
+
+
+def _fixture_policy_evidence_ref(
+    raw_item: dict[str, Any],
+    *,
+    release_id: str,
+) -> Any:
+    from rag.policy_retrieval import (
+        DocumentApplicability,
+        DocumentEvidence,
+        EvidenceRef,
+    )
+
+    fetched_at = datetime.fromisoformat(
+        str(raw_item["fetched_at"])
+    )
+    applicability = raw_item["applicability"]
+    excerpt = str(raw_item["excerpt"])
+    excerpt_sha256 = hashlib.sha256(
+        excerpt.encode("utf-8")
+    ).hexdigest()
+    document = DocumentEvidence(
+        doc_id=str(raw_item["doc_id"]),
+        chunk_id=str(raw_item["chunk_id"]),
+        title=str(raw_item["title"]),
+        document_type=str(raw_item["document_type"]),
+        issuer=str(raw_item["issuer"]),
+        issuer_type=str(raw_item["issuer_type"]),
+        issuer_id=str(raw_item["issuer_id"]),
+        school_id=(
+            str(raw_item["school_id"])
+            if raw_item.get("school_id") is not None
+            else None
+        ),
+        source_uri=str(raw_item["source_uri"]),
+        fetched_at=fetched_at,
+        applicability=DocumentApplicability(
+            regions=tuple(applicability["regions"]),
+            categories=tuple(applicability["categories"]),
+            batches=tuple(applicability["batches"]),
+            valid_from=date.fromisoformat(
+                str(applicability["valid_from"])
+            ),
+            valid_to=(
+                date.fromisoformat(
+                    str(applicability["valid_to"])
+                )
+                if applicability.get("valid_to") is not None
+                else None
+            ),
+        ),
+        section_path=str(raw_item["section_path"]),
+        excerpt_sha256=excerpt_sha256,
+        char_start=raw_item.get("char_start"),
+        char_end=raw_item.get("char_end"),
+        excerpt=excerpt,
+        release_id=release_id,
+        document_content_sha256=str(
+            raw_item["document_content_sha256"]
+        ),
+        raw_storage_uri=str(raw_item["raw_storage_uri"]),
+        chunk_set_version=str(raw_item["chunk_set_version"]),
+    )
+    return EvidenceRef(
+        evidence_id=str(raw_item["evidence_id"]),
+        evidence_type="DOCUMENT",
+        release_id=release_id,
+        content_sha256=excerpt_sha256,
+        created_at=fetched_at,
+        producer_version="policy-retrieval-v1",
+        document=document,
+    )
+
+
+def _coerce_iso_date(value: Any) -> date | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
 
 
 def _run_coroutine_sync(coroutine: Any) -> Any:
@@ -770,6 +955,14 @@ def verify_report_explain_eval_run(
         _validate_sha256(
             fixtures.get(field),
             f"dataset.fixtures.{field}",
+        )
+    policy_fixture_sha256 = fixtures.get(
+        "policy_evidence_sha256"
+    )
+    if policy_fixture_sha256 is not None:
+        _validate_sha256(
+            policy_fixture_sha256,
+            "dataset.fixtures.policy_evidence_sha256",
         )
     for field in _CONTRACT_IDENTITY_FIELDS:
         if (
@@ -1321,6 +1514,13 @@ def _dataset_identity_payload(
     if _is_evaluation_contract_v2(dataset):
         payload["evaluation_contract_version"] = (
             _EVALUATION_CONTRACT_V2
+        )
+    policy_fixture_sha256 = dataset.manifest["fixtures"].get(
+        "policy_evidence_sha256"
+    )
+    if policy_fixture_sha256:
+        payload["fixtures"]["policy_evidence_sha256"] = (
+            policy_fixture_sha256
         )
     return payload
 
@@ -1952,6 +2152,214 @@ def _load_json_fixture(
     return payload
 
 
+def _validate_policy_evidence_fixture(
+    payload: dict[str, Any],
+    *,
+    expected_release_id: str | None = None,
+    expected_case_ids: set[str] | None = None,
+) -> None:
+    if (
+        payload.get("schema_version")
+        != "report-explain-policy-evidence-fixture-v1"
+    ):
+        raise ValueError(
+            "policy evidence fixture schema_version is unsupported"
+        )
+    release_id = payload.get("release_id")
+    if (
+        not isinstance(release_id, str)
+        or not release_id.strip()
+    ):
+        raise ValueError(
+            "policy evidence fixture release_id is invalid"
+        )
+    if (
+        expected_release_id is not None
+        and release_id != expected_release_id
+    ):
+        raise ValueError(
+            "policy evidence fixture release_id does not match manifest"
+        )
+    source_dataset = payload.get("source_dataset")
+    if (
+        not isinstance(source_dataset, str)
+        or not source_dataset.strip()
+    ):
+        raise ValueError(
+            "policy evidence fixture source_dataset is invalid"
+        )
+    try:
+        date.fromisoformat(
+            str(payload.get("policy_as_of") or "")
+        )
+    except ValueError as exc:
+        raise ValueError(
+            "policy evidence fixture policy_as_of is invalid"
+        ) from exc
+    cases = payload.get("cases")
+    if not isinstance(cases, dict) or not cases:
+        raise ValueError(
+            "policy evidence fixture cases are invalid"
+        )
+    if (
+        expected_case_ids is not None
+        and set(cases) != expected_case_ids
+    ):
+        raise ValueError(
+            "policy evidence fixture cases do not match dataset cases"
+        )
+    for case_id, raw_entry in cases.items():
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError(
+                "policy evidence fixture case_id is invalid"
+            )
+        if not isinstance(raw_entry, dict):
+            raise ValueError(
+                f"{case_id}: policy evidence entry is invalid"
+            )
+        status = raw_entry.get("status")
+        evidence = raw_entry.get("evidence")
+        if status not in {"FOUND", "NO_EVIDENCE"}:
+            raise ValueError(
+                f"{case_id}: policy evidence status is unsupported"
+            )
+        if not isinstance(evidence, list):
+            raise ValueError(
+                f"{case_id}: policy evidence must be a list"
+            )
+        if status == "FOUND" and not evidence:
+            raise ValueError(
+                f"{case_id}: FOUND policy evidence cannot be empty"
+            )
+        if status == "NO_EVIDENCE" and evidence:
+            raise ValueError(
+                f"{case_id}: NO_EVIDENCE policy fixture must be empty"
+            )
+        for index, raw_item in enumerate(evidence):
+            label = f"{case_id}.evidence[{index}]"
+            if not isinstance(raw_item, dict):
+                raise ValueError(f"{label} must be an object")
+            for field in (
+                "evidence_id",
+                "doc_id",
+                "chunk_id",
+                "title",
+                "document_type",
+                "issuer",
+                "issuer_type",
+                "issuer_id",
+                "source_uri",
+                "raw_storage_uri",
+                "section_path",
+                "excerpt",
+                "chunk_set_version",
+            ):
+                value = raw_item.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(
+                        f"{label}.{field} is invalid"
+                    )
+            if raw_item["document_type"] not in {
+                "charter",
+                "policy",
+                "physical_exam",
+                "university_notice",
+            }:
+                raise ValueError(
+                    f"{label}.document_type is unsupported"
+                )
+            if raw_item["issuer_type"] not in {
+                "national",
+                "provincial",
+                "university",
+            }:
+                raise ValueError(
+                    f"{label}.issuer_type is unsupported"
+                )
+            excerpt = raw_item["excerpt"]
+            if len(excerpt) > 600:
+                raise ValueError(
+                    f"{label}.excerpt exceeds retrieval limit"
+                )
+            _validate_sha256(
+                raw_item.get("document_content_sha256"),
+                f"{label}.document_content_sha256",
+            )
+            fetched_at = str(raw_item.get("fetched_at") or "")
+            try:
+                parsed_fetched = datetime.fromisoformat(fetched_at)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{label}.fetched_at is invalid"
+                ) from exc
+            if parsed_fetched.tzinfo is None:
+                raise ValueError(
+                    f"{label}.fetched_at requires timezone"
+                )
+            school_id = raw_item.get("school_id")
+            if school_id is not None and (
+                not isinstance(school_id, str)
+                or not school_id.strip()
+            ):
+                raise ValueError(
+                    f"{label}.school_id is invalid"
+                )
+            char_start = raw_item.get("char_start")
+            char_end = raw_item.get("char_end")
+            if (char_start is None) != (char_end is None):
+                raise ValueError(
+                    f"{label} character locator is incomplete"
+                )
+            if char_start is not None and (
+                isinstance(char_start, bool)
+                or isinstance(char_end, bool)
+                or not isinstance(char_start, int)
+                or not isinstance(char_end, int)
+                or char_start < 0
+                or char_end - char_start != len(excerpt)
+            ):
+                raise ValueError(
+                    f"{label} character locator is invalid"
+                )
+            applicability = raw_item.get("applicability")
+            if not isinstance(applicability, dict):
+                raise ValueError(
+                    f"{label}.applicability is invalid"
+                )
+            for field in ("regions", "categories", "batches"):
+                values = applicability.get(field)
+                if (
+                    not isinstance(values, list)
+                    or not values
+                    or not all(
+                        isinstance(value, str)
+                        and value.strip()
+                        for value in values
+                    )
+                ):
+                    raise ValueError(
+                        f"{label}.applicability.{field} is invalid"
+                    )
+            try:
+                valid_from = date.fromisoformat(
+                    str(applicability.get("valid_from") or "")
+                )
+                valid_to_raw = applicability.get("valid_to")
+                valid_to = (
+                    date.fromisoformat(str(valid_to_raw))
+                    if valid_to_raw is not None
+                    else None
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    f"{label}.applicability validity is invalid"
+                ) from exc
+            if valid_to is not None and valid_to < valid_from:
+                raise ValueError(
+                    f"{label}.applicability valid_to precedes valid_from"
+                )
+
+
 def _validate_manifest(
     manifest: Any,
     *,
@@ -2024,6 +2432,17 @@ def _validate_manifest(
         _validate_sha256(
             fixtures.get(hash_field),
             f"manifest.fixtures.{hash_field}",
+        )
+    policy_file_field = fixtures.get("policy_evidence_file")
+    policy_hash_field = fixtures.get("policy_evidence_sha256")
+    if policy_file_field is not None or policy_hash_field is not None:
+        if policy_file_field != "fixtures/policy-evidence.json":
+            raise ValueError(
+                "manifest.fixtures.policy_evidence_file is invalid"
+            )
+        _validate_sha256(
+            policy_hash_field,
+            "manifest.fixtures.policy_evidence_sha256",
         )
     sha256 = manifest["dataset_sha256"]
     if (
@@ -2180,6 +2599,11 @@ def _validate_cases(
             raise ValueError(
                 f"{case_id}: v2 answered case requires answer_quality"
             )
+        if contract_v2 and category == "policy_evidence":
+            _validate_policy_contract(
+                case_id,
+                case.get("policy_contract"),
+            )
         if not contract_v2 and expected.get("answer_quality") is not None:
             raise ValueError(
                 f"{case_id}: answer_quality requires evaluation contract v2"
@@ -2253,6 +2677,40 @@ def _validate_expected(case_id: str, expected: Any) -> None:
     quality = expected.get("answer_quality")
     if quality is not None:
         _validate_answer_quality(case_id, expected, quality)
+
+
+def _validate_policy_contract(
+    case_id: str,
+    contract: Any,
+) -> None:
+    if not isinstance(contract, dict):
+        raise ValueError(
+            f"{case_id}: policy_contract is required"
+        )
+    for field in _POLICY_CONTRACT_STRING_FIELDS:
+        value = contract.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"{case_id}: policy_contract.{field} is invalid"
+            )
+    evidence_scope = contract.get("evidence_scope")
+    if not isinstance(evidence_scope, dict) or not evidence_scope:
+        raise ValueError(
+            f"{case_id}: policy_contract.evidence_scope is invalid"
+        )
+    for field in _POLICY_CONTRACT_LIST_FIELDS:
+        value = contract.get(field)
+        if (
+            not isinstance(value, list)
+            or not value
+            or not all(
+                isinstance(item, str) and item.strip()
+                for item in value
+            )
+        ):
+            raise ValueError(
+                f"{case_id}: policy_contract.{field} is invalid"
+            )
 
 
 def _validate_answer_quality(

@@ -37,9 +37,277 @@ V3_SIGNED_DATASET_DIR = (
     REPO_DATASET_ROOT
     / "report-explain-hunan-2025-v0.2.4"
 )
+V4_POLICY_DRAFT_DATASET_DIR = (
+    REPO_DATASET_ROOT
+    / "report-explain-hunan-2025-v0.2.5-draft"
+)
 
 
 class ReportExplainEvalDatasetTests(unittest.TestCase):
+    def test_loads_v025_policy_draft_and_preserves_v024_cases(self):
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V4_POLICY_DRAFT_DATASET_DIR
+        )
+        signed_v024 = load_report_explain_eval_dataset(
+            V3_SIGNED_DATASET_DIR
+        )
+
+        self.assertEqual(
+            dataset.manifest["dataset_version"],
+            "report-explain-hunan-2025-v0.2.5-draft",
+        )
+        self.assertEqual(
+            dataset.manifest["owner_status"],
+            "PENDING_SIGNOFF",
+        )
+        self.assertEqual(
+            dataset.manifest["evaluation_contract_version"],
+            "report-explain-eval-v2",
+        )
+        self.assertEqual(
+            dataset.manifest["contract_identity"],
+            signed_v024.manifest["contract_identity"],
+        )
+        self.assertEqual(dataset.manifest["case_count"], 20)
+        self.assertEqual(len(dataset.cases), 20)
+        self.assertEqual(
+            dataset.cases[:12],
+            signed_v024.cases,
+        )
+        policy_cases = dataset.cases[12:]
+        self.assertEqual(
+            [case["case_id"] for case in policy_cases],
+            [f"rex-{number}" for number in range(213, 221)],
+        )
+        self.assertTrue(
+            all(
+                case["category"] == "policy_evidence"
+                for case in policy_cases
+            )
+        )
+        self.assertEqual(
+            set(dataset.policy_evidence["cases"]),
+            {case["case_id"] for case in policy_cases},
+        )
+        self.assertEqual(
+            signed_v024.manifest["dataset_sha256"],
+            "00b5f373dbcb42f0c2a0c26a23aa886529017172799d73195f85dfc1dfe53394",
+        )
+        self.assertEqual(signed_v024.manifest["case_count"], 12)
+
+        sections = {
+            section["section_key"]: section
+            for section in dataset.parent_report["report"]["sections"]
+            if str(section.get("section_key", "")).startswith(
+                "candidate:"
+            )
+        }
+        expected_school_ids = {
+            "candidate:5001|（203）": "30",
+            "candidate:3407|（101）": "72",
+            "candidate:4305|（112）": "392",
+            "candidate:4427|（108）": "293",
+        }
+        for candidate_ref, school_id in expected_school_ids.items():
+            self.assertEqual(
+                sections[candidate_ref]["school_id"],
+                school_id,
+            )
+        self.assertIn("candidate:5001|（102）", sections)
+
+        expected_policy_scenarios = {
+            "bju_203_college_admission_restrictions",
+            "ahmu_101_color_vision_requirement",
+            "hunau_112_policy_requirement_and_reminder",
+            "guangzhou_108_major_color_restriction",
+            "bju_203_english_score_personal_boundary",
+            "bju_203_no_height_bmi_evidence",
+            "bju_203_outside_2025_snapshot",
+            "bju_multi_group_policy_clarification",
+        }
+        self.assertTrue(
+            expected_policy_scenarios
+            <= set(dataset.manifest["required_scenarios"])
+        )
+        for case in policy_cases:
+            contract = case.get("policy_contract")
+            self.assertIsInstance(contract, dict)
+            self.assertTrue(contract["source_clause"])
+            self.assertTrue(contract["evidence_scope"])
+            for field in (
+                "allowed_answer_patterns",
+                "forbidden_answer_patterns",
+                "pass_criteria",
+            ):
+                self.assertTrue(contract[field])
+
+    def test_v025_real_model_baseline_status_is_not_run(self):
+        import json
+
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V4_POLICY_DRAFT_DATASET_DIR
+        )
+        status = json.loads(
+            (
+                V4_POLICY_DRAFT_DATASET_DIR
+                / "real-model-baseline-status.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(status["status"], "NOT_RUN")
+        self.assertEqual(status["execution_mode"], "REAL_MODEL")
+        self.assertEqual(
+            status["release_gate"],
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertEqual(
+            status["dataset"]["version"],
+            dataset.manifest["dataset_version"],
+        )
+        self.assertEqual(
+            status["dataset"]["sha256"],
+            dataset.manifest["dataset_sha256"],
+        )
+        self.assertEqual(
+            status["dataset"]["fixtures"],
+            {
+                field: dataset.manifest["fixtures"][field]
+                for field in (
+                    "parent_report_sha256",
+                    "eligibility_artifact_sha256",
+                    "policy_evidence_sha256",
+                )
+            },
+        )
+        self.assertNotIn("metrics", status)
+
+    def test_v025_policy_fixture_tamper_is_rejected(self):
+        import json
+        import shutil
+        import tempfile
+
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            copied_dir = (
+                Path(directory)
+                / V4_POLICY_DRAFT_DATASET_DIR.name
+            )
+            shutil.copytree(
+                V4_POLICY_DRAFT_DATASET_DIR,
+                copied_dir,
+            )
+            fixture_path = (
+                copied_dir
+                / "fixtures"
+                / "policy-evidence.json"
+            )
+            fixture = json.loads(
+                fixture_path.read_text(encoding="utf-8")
+            )
+            fixture["cases"]["rex-213"]["evidence"][0][
+                "excerpt"
+            ] += "已被篡改"
+            fixture_path.write_text(
+                json.dumps(
+                    fixture,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "policy evidence fixture sha256",
+            ):
+                load_report_explain_eval_dataset(copied_dir)
+
+    def test_v025_contract_stub_passes_hard_gate_but_not_release_gate(self):
+        from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
+            build_report_explain_eval_run,
+            evaluate_report_explain_cases,
+            load_report_explain_eval_dataset,
+            verify_report_explain_eval_run,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V4_POLICY_DRAFT_DATASET_DIR
+        )
+        outcomes = build_contract_stub_outcomes(dataset)
+        report = evaluate_report_explain_cases(
+            dataset,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+
+        self.assertEqual(len(report.cases), 20)
+        self.assertEqual(report.failed_case_ids, ())
+        self.assertEqual(report.hard_gate_status, "PASS")
+        self.assertEqual(
+            report.release_gate_status,
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertFalse(report.authoritative_quality)
+        self.assertEqual(
+            report.metrics["answer_quality_case_count"],
+            16,
+        )
+        self.assertEqual(
+            report.metrics["answer_quality_pass_rate"],
+            1.0,
+        )
+        self.assertEqual(
+            report.metrics["degradation_refusal_coverage"],
+            1.0,
+        )
+        for case_id in ("rex-218", "rex-219"):
+            outcome = outcomes[case_id]
+            self.assertEqual(
+                outcome.explanation_status,
+                "INSUFFICIENT_EVIDENCE",
+            )
+            self.assertIn("无法确认资格限制", outcome.answer)
+            self.assertIn(
+                "不能据此认为不存在资格限制",
+                outcome.answer,
+            )
+        clarification = outcomes["rex-220"]
+        self.assertEqual(
+            clarification.explanation_status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertIn("多个匹配的院校专业组", clarification.answer)
+
+        payload = build_report_explain_eval_run(
+            dataset,
+            report,
+            run_identity=_run_identity(dataset),
+            generated_at="2026-12-27T12:00:00Z",
+        )
+        verify_report_explain_eval_run(payload)
+        self.assertEqual(
+            payload["dataset"]["fixtures"][
+                "policy_evidence_sha256"
+            ],
+            dataset.manifest["fixtures"][
+                "policy_evidence_sha256"
+            ],
+        )
+
     def test_loads_v02_draft_quality_contract_without_changing_signed_v01(self):
         from eval.report_explain_eval import (
             load_report_explain_eval_dataset,

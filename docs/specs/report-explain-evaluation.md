@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3 与 v0.2.4 已签核 |
+| 状态 | 已实现；v0.1.0、v0.2.3 与 v0.2.4 已签核；v0.2.5 政策样本待签核 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -48,6 +48,22 @@ data/golden/report-explain-hunan-2025-v0.2.4/
 2026-12-26 审阅签核；原 `v0.2.3/`、`v0.2.3-draft/` 与 `v0.2.4-draft/` 保持不可变，
 正式目录的真实模型基线仍为 `NOT_RUN`。
 
+报告内招生章程政策问答评测草稿目录：
+
+```text
+data/golden/report-explain-hunan-2025-v0.2.5-draft/
+```
+
+该草稿从已签核 `v0.2.4` 派生，原 12 条逐字节保持不变，新增 8 条
+`policy_evidence` 样本，固定北京工业大学、安徽医科大学、湖南农业大学、广州大学
+的真实 2025 招生章程片段，并覆盖硬性资格要求与资格风险提醒、个人资格边界、
+无证据、2026 年越界和同校多专业组澄清。`owner_status=PENDING_SIGNOFF`，
+`release_id=rel_report_explain_eval_fixture_v5`；沿用同一
+`report-explain-v3` Prompt/Schema 契约。每条政策样本通过 `policy_contract`
+固定原文条款、证据范围、允许/禁止模式和通过标准；`fixtures/policy-evidence.json`
+逐例回放 `FOUND` / `NO_EVIDENCE`，并由 manifest SHA-256 锁定。本版本只证明确定性
+证据绑定和失败关闭，不代表真实模型质量。
+
 `CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
 `reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺历史估计
 概率、缺相邻档原因、重复前缀、长度越界和旧报告提示缺失，也能拦住面向用户回答中
@@ -68,22 +84,25 @@ release 解析版本，不会把旧 release 原地升级到新 Prompt。真实�
 身份全部匹配时才可用于显式切换；详见
 [release 切换 runbook](../versioned-probability-report-release-runbook.md)。
 
-以下为 v0.1.0、v0.2.3 与 v0.2.4 已签核目录的产物；v0.2.3 与 v0.2.4 包含 12 条
-中文审阅稿和签核记录，但不包含面试讲解摘要：
+以下为 v0.1.0、v0.2.3、v0.2.4 已签核目录及 v0.2.5 草稿的产物；v0.2.3 与
+v0.2.4 包含 12 条中文审阅稿和签核记录，v0.2.5 草稿包含 20 条中文审阅稿但尚无
+签核记录，均不包含面试讲解摘要：
 
 | 文件 | 用途 |
 | --- | --- |
 | `manifest.json` | 版本、hash、类别/场景要求、release 与 Prompt/Schema/模型路由契约 |
-| `cases.jsonl` | 50 条（v0.2.3 与 v0.2.4 为 12 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
+| `cases.jsonl` | 50 条（v0.2.3 与 v0.2.4 为 12 条，v0.2.5 草稿为 20 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
 | `fixtures/parent-report.json` | 与问题集绑定的合成正式报告，定义候选、概率、样本年份与证据 ID |
 | `fixtures/eligibility-artifact.json` | 与合成报告匹配的资格/受限专业夹具 |
+| `fixtures/policy-evidence.json` | v0.2.5 草稿的政策证据回放 fixture：逐例固定 `FOUND` / `NO_EVIDENCE` 及完整证据身份 |
 | `interview-summary.md` | 面试讲解摘要与失败案例分析 |
-| `review-questions-zh.md` | 中文回答视角审阅版（v0.1.0 为 50 条，v0.2.3 与 v0.2.4 为 12 条） |
+| `review-questions-zh.md` | 中文回答视角审阅版（v0.1.0 为 50 条，v0.2.3 与 v0.2.4 为 12 条，v0.2.5 草稿为 20 条） |
 | `signoff-record.md` | 签核人、时间、审阅哈希与签核范围记录 |
 | `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
 | `real-model-baseline-status.json` | 真实模型基线执行状态；原 `v0.2.3/` 与 `v0.2.4/` 保持 `NOT_RUN`，目标 STAGING 绑定副本记录 `COMPLETED` |
 
-v0.2.3 与 v0.2.4 对每条可回答样本增加 `expected.answer_quality`，固定：
+v0.2.3、v0.2.4 与 v0.2.5 草稿对每条可回答样本增加
+`expected.answer_quality`，固定：
 
 - 面向用户只说明历史估计概率、冲稳保阈值、估计可信度、数据质量风险与“为什么不是
   相邻档”；完整命中强度、时效权重、原始概率和全局边界保留在内部概率依据中，不进入
@@ -94,8 +113,8 @@ v0.2.3 与 v0.2.4 对每条可回答样本增加 `expected.answer_quality`，固
 - 追问权重或公式时必须说明影响因素和边界，明确内部计算参数不在对话中展开，禁止
   使用“商业机密”表述或直接拒答整个问题；
 - 禁止重复前缀、无依据套话和越界保证；
-- 正常回答约 100–250 字、最多 4 行及关键短语最大出现次数；旧报告提示保持约
-  60–250 字；
+- 正常分档回答约 100–250 字、最多 4 行及关键短语最大出现次数；旧报告提示保持
+  约 60–250 字；v0.2.5 政策回答约 120–600 字、最多 6 行（含固定风险提示）；
 - 旧报告必须出现“该报告未记录分档依据”且不得出现伪造的“分档规则”。
 
 评测输出使用 `schema_version=report-explain-eval-run-v2`，额外报告
@@ -106,7 +125,10 @@ v0.2.3 与 v0.2.4 对每条可回答样本增加 `expected.answer_quality`，固
 ### 2.1 Case 字段
 
 - `case_id`、`category`、`criticality`、`scenario`、`question`；
+- `scope`：v0.2.5 政策样本的省份、报考年、科类和批次，用于回放绑定范围；
 - `conversation_context`：上一问和上一轮候选引用，用于连续追问；
+- `policy_contract`：v0.2.5 政策样本固定的来源条款、证据范围、允许/禁止模式和
+  通过标准；
 - `expected.routed_intent`：`EXPLAIN_RESULT` 或 `REVISE_PLAN`；
 - `expected.terminal_state`：`SUCCEEDED`、`FAILED` 或 `WAITING_HITL`；
 - `expected.status`：`ANSWERED`、`INSUFFICIENT_EVIDENCE`、
@@ -159,8 +181,8 @@ v0.1 契约使用 `schema_version=report-explain-eval-run-v1`；新的解释质�
 通过 `--dsn` 运行时，产物写入既有 insert-only `eval_run_record`。`verify_eval_run`
 对该 schema 分发到专用校验器，从 50 条原始逐例结果重新计算汇总指标；修改 metrics、
 把未通过 case 改成通过、注入其他 release 引用或改写 gate 状态都会在写入/读取时
-失败。v2 schema 同样从 12 条原始结果重算答案质量、长度、重复前缀、免责声明次数
-和旧报告提示指标。
+失败。v2 schema 同样从原始结果重算答案质量、长度、重复前缀、免责声明次数和旧报告
+提示指标；v0.2.5 草稿将答案质量门禁扩展到 16 条可回答样本。
 
 ## 4. 指标和门禁
 
@@ -262,6 +284,9 @@ make report-explain-v2-eval \
 
 make report-explain-v3-eval \
   OUTPUT=/tmp/report-explain-v024-contract-baseline.json
+
+make report-explain-v025-eval \
+  OUTPUT=/tmp/report-explain-v025-contract-baseline.json
 ```
 
 ## 6. 解释边界
@@ -272,6 +297,9 @@ make report-explain-v3-eval \
   仍冻结在报告审计数据与“查看分档依据”中，用于复算和审计，不作为回答正文；
 - 面向用户的回答按问题重点排序，固定事实由确定性代码组织；模型只能有限改写，
   不得把用户明确询问的重点埋到一般规则之后；
+- 报告内政策回答只解释当前绑定 release 中的招生章程条款，并明确个人资格仍以父报告
+  冻结的正式资格结果为准；无证据或年份越界返回 `INSUFFICIENT_EVIDENCE`，同校多专业组
+  返回 `CLARIFICATION_REQUIRED`；
 - 完整报告页读取新结构化字段展示历史估计概率、估计可信度、概率/分档依据、数据质量
   风险和算法版本；旧报告继续显示原概率，并明确提示“该报告未记录分档依据”。
 - 评测问题全部是合成/脱敏示例，不包含真实考生联系方式、健康信息或生产报告内容；

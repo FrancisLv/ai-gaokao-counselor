@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 设计已确认，待实现 |
+| 状态 | 报告内政策问答与 v0.2.5-draft 契约回归已实现；真实模型评测与发布签核待完成 |
 | 上游 | [PRD v1.3](../prd.md) FR-08/FR-09、[ADR-0034](../adr/0034-charter-import-and-eligibility-review.md)、[ADR-0125](../adr/0125-release-pins-policy-snapshot.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md) |
 | 关联 | [Run Lifecycle](./run-lifecycle.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[LLM Gateway](./llm-gateway-contract.md) |
 
