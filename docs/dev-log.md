@@ -17985,3 +17985,42 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
   `school_id` proto 字段的当前集成分支重建，监听 `18002`。
 - `algo:9002` 与前端 `5173` 的代码相对旧验收版本无变化，保持运行；前端
   `http://127.0.0.1:5173/` 返回 HTTP 200。
+
+## 542. Ticket #145 修复验收政策问答因缺少 embedding 模型配置返回证据不足
+
+**日期与范围**：2026-12-27。Francis 验收时询问“北京工业大学 203专业组有哪些资格
+限制？”，回复为 `INSUFFICIENT_EVIDENCE`。本轮定位为验收 orchestrator 的启动环境
+缺少 `POLICY_EMBEDDING_MODEL`，导致混合检索退化为纯关键词检索；没有修改代码，
+没有调用真实模型。
+
+### 根因与复现
+
+- 对应 run：`e2bda8b9-b42c-429a-9994-891eb307a6cc`；绑定 release
+  `rel_vp_844b0bc4a4f485e3f4f9d2b3`；事件中的 `search_bound_policy` 返回
+  `NO_EVIDENCE`，回答附带的“部分招生章程核对能力暂不可用”对应
+  `VECTOR_UNAVAILABLE`。
+- 父报告候选身份正确：北京工业大学 203 专业组的 `university_id=1676`、
+  `school_id=30`、`major_group=（203）`；目标 release 的政策快照中存在
+  《北京工业大学2025年本科招生章程》及对应分块，排除学校身份和政策快照缺失。
+- 差分复现：
+  - 未配置 `POLICY_EMBEDDING_MODEL`：`status=NO_EVIDENCE`、
+    `degraded_reason=VECTOR_UNAVAILABLE`、`vector_candidates=0`、
+    `keyword_candidates=4`；
+  - 配置 `BAAI/bge-large-zh-v1.5`：`status=FOUND`、`vector_candidates=10`、
+    `keyword_candidates=4`、`evidence_count=4`，包含“第四章 录取 > 第十五条”。
+- 代码按现有契约允许向量路不可用时退化到同范围关键词路；真实评测执行器使用
+  `strict_embedding=True` 从 release 快照加载模型，因此 v0.2.6 评测通过，而普通
+  orchestrator 启动时沿用了旧环境，未带 `POLICY_EMBEDDING_MODEL`。
+
+### 修复与验证
+
+- 重新提交 `com.francis.ai-gaokao-spec135.orchestrator` launchd 任务，启动参数
+  补充：
+  - `POLICY_EMBEDDING_MODEL=BAAI/bge-large-zh-v1.5`
+  - `HF_HUB_OFFLINE=1`
+  - `TRANSFORMERS_OFFLINE=1`
+- 重启前确认验收库没有非终态 run；重启后确认 orchestrator 监听 `9100`、进程环境
+  包含上述配置，`algo:9002`、`llm-gateway:9001`、`gateway:18002` 和前端 `5173`
+  均正常监听。
+- 使用与运行中 orchestrator 相同的环境配置，对同一问题只读复测：返回
+  `status=FOUND`、`degraded_reason=null`、`evidence_count=4`，无需调用模型。
