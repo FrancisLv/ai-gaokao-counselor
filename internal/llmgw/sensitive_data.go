@@ -345,7 +345,6 @@ func containsUnsafeProviderOutput(
 ) bool {
 	values := []string{
 		result.Content,
-		result.ProviderRequestID,
 		result.FinishReason,
 	}
 	if role == "report_explain" {

@@ -137,6 +137,32 @@ func TestReportExplainProviderOutputKeepsPublicPolicyTerms(t *testing.T) {
 	}
 }
 
+func TestProviderRequestIDIsNotScannedAsModelOutput(t *testing.T) {
+	// DeepSeek request IDs can contain digit runs that resemble a mobile number.
+	result := providerResult{
+		Content: `{"status":"ANSWERED"}`,
+		// This UUID-shaped metadata value contains 15781825420b.
+		ProviderRequestID: "17bb959f-1a03-4100-89da-15781825420b",
+		FinishReason:      "stop",
+	}
+	for _, role := range []string{
+		"report_explain",
+		"rule_extract",
+	} {
+		dataClass := dataClassPrincipalData
+		if role == "rule_extract" {
+			dataClass = dataClassPublicData
+		}
+		if containsUnsafeProviderOutput(
+			role,
+			dataClass,
+			result,
+		) {
+			t.Fatalf("%s 不应把 provider request ID 误判为敏感输出", role)
+		}
+	}
+}
+
 func TestRuleExtractAllowsPublicPolicyFactsButRejectsIdentifiers(t *testing.T) {
 	sourceText := "色觉异常考生不得报考临床医学。招生咨询电话：" +
 		"010-12345678，邮箱：admissions@example.edu.cn。"
