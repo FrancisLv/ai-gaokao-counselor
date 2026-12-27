@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型 EvalRun 已生成，待人工逐条审阅 |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -79,6 +79,18 @@ data/golden/report-explain-hunan-2025-v0.2.6/
 `2026-12-27T20:42:22+08:00` 签核，`owner_status=SIGNED_OFF`；原
 `v0.2.6-draft`、`v0.2.5` 及其历史目录保持不变。
 
+专用验收库的目标 STAGING 绑定副本为
+`data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/`，
+已完成 20 条真实模型执行与人工逐条审阅：
+
+- 最终 EvalRun：
+  `eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`；
+- 20/20 契约通过，16/16 可回答样本人工通过，4 条澄清/无证据样本不计入质量分母；
+- 36 次 provider attempts，总费用 `79,395 USD_MICRO`；
+- `hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`；
+- 绑定目录的 `real-model-baseline-status.json` 已更新为 `COMPLETED`；原正式
+  `v0.2.6/` 状态保持 `NOT_RUN`，目标 release 尚未激活。
+
 `CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
 `reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺历史估计
 概率、缺相邻档原因、重复前缀、长度越界和旧报告提示缺失，也能拦住面向用户回答中
@@ -99,22 +111,22 @@ release 解析版本，不会把旧 release 原地升级到新 Prompt。真实�
 身份全部匹配时才可用于显式切换；详见
 [release 切换 runbook](../versioned-probability-report-release-runbook.md)。
 
-以下为 v0.1.0、v0.2.3、v0.2.4 已签核目录及 v0.2.5 草稿的产物；v0.2.3 与
-v0.2.4 包含 12 条中文审阅稿和签核记录，v0.2.5 草稿包含 20 条中文审阅稿但尚无
+以下为 v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核目录的产物；v0.2.3 与
+v0.2.4 包含 12 条中文审阅稿和签核记录，v0.2.5 与 v0.2.6 包含 20 条中文审阅稿和
 签核记录，均不包含面试讲解摘要：
 
 | 文件 | 用途 |
 | --- | --- |
 | `manifest.json` | 版本、hash、类别/场景要求、release 与 Prompt/Schema/模型路由契约 |
-| `cases.jsonl` | 50 条（v0.2.3 与 v0.2.4 为 12 条，v0.2.5 草稿为 20 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
+| `cases.jsonl` | 50 条（v0.2.3 与 v0.2.4 为 12 条，v0.2.5 与 v0.2.6 为 20 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
 | `fixtures/parent-report.json` | 与问题集绑定的合成正式报告，定义候选、概率、样本年份与证据 ID |
 | `fixtures/eligibility-artifact.json` | 与合成报告匹配的资格/受限专业夹具 |
-| `fixtures/policy-evidence.json` | v0.2.5 草稿的政策证据回放 fixture：逐例固定 `FOUND` / `NO_EVIDENCE` 及完整证据身份 |
+| `fixtures/policy-evidence.json` | v0.2.5 与 v0.2.6 的政策证据回放 fixture：逐例固定 `FOUND` / `NO_EVIDENCE` 及完整证据身份 |
 | `interview-summary.md` | 面试讲解摘要与失败案例分析 |
-| `review-questions-zh.md` | 中文回答视角审阅版（v0.1.0 为 50 条，v0.2.3 与 v0.2.4 为 12 条，v0.2.5 草稿为 20 条） |
+| `review-questions-zh.md` | 中文回答视角审阅版（v0.1.0 为 50 条，v0.2.3 与 v0.2.4 为 12 条，v0.2.5 与 v0.2.6 为 20 条） |
 | `signoff-record.md` | 签核人、时间、审阅哈希与签核范围记录 |
 | `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
-| `real-model-baseline-status.json` | 真实模型基线执行状态；原 `v0.2.3/` 与 `v0.2.4/` 保持 `NOT_RUN`，目标 STAGING 绑定副本记录 `COMPLETED` |
+| `real-model-baseline-status.json` | 真实模型基线执行状态；原 `v0.2.3/`、`v0.2.4/`、`v0.2.5/` 与 `v0.2.6/` 保持 `NOT_RUN`，目标 STAGING 绑定副本记录 `COMPLETED` |
 
 v0.2.3、v0.2.4 与 v0.2.5 草稿对每条可回答样本增加
 `expected.answer_quality`，固定：

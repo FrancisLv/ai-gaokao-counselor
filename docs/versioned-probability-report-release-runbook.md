@@ -305,3 +305,12 @@ run；同一激活证据在回滚后不能重放覆盖较新切换。原 `v0.2.3
 经五类证据与人工发布签核校验后，operation 7 `ACTIVATE` 将 active 从
 `rel_vp_d5061c4067507029d069c417` 切换为该 release；原 `v0.2.4/` 状态文件保持
 `NOT_RUN`，历史 v2 报告及其解释保持不变。
+
+专用验收库另已准备绑定 `report-explain-v3` 的 STAGING release
+`rel_vp_844b0bc4a4f485e3f4f9d2b3`。其 v0.2.6 真实模型基线已完成：20/20 机械硬门禁
+通过、16/16 可回答样本由 Francis 人工通过、36 次 provider attempts、费用
+`79,395 USD_MICRO`；最终 EvalRun 为
+`eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`，
+`release_gate=PASS`、`authoritative_quality=true`。五类证据与人工发布签核已完成
+只读干跑校验，该 release 尚未执行 `versioned-release-activate`，当前 active 仍为
+`rel_vp_0d2ccb26cfae2855e1c22628`。

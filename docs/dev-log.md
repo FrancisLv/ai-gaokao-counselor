@@ -17903,3 +17903,43 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
   才能更新真实模型基线为 `COMPLETED`、生成人工签核并执行发布门禁。
 - `v0.2.6` 仍为 STAGING，active release 仍为
   `rel_vp_0d2ccb26cfae2855e1c22628`。
+
+## 540. Ticket #145 v0.2.6 人工审阅通过并完成最终发布证据
+
+**日期与范围**：2026-12-27。Francis 确认 v0.2.6 batch2 的 16 条可回答真实模型回答
+全部审阅通过；随后基于既有 outcomes 重放生成最终 EvalRun、更新真实模型基线并生成
+人工发布签核。没有新增 provider 调用，没有切换 active release。
+
+### 人工审阅与最终 EvalRun
+
+- 人工审阅版 outcomes 保留原始 batch2 文件不变；16 条可回答样本标记
+  `human_reviewed=true`、`human_answer_quality_pass=true`，4 条澄清/无证据样本
+  保持不计入质量分母。
+- 在干净提交 `d2c30f2de7358c10e5668f2a4fb84017da866967` 上重放生成并持久化最终
+  EvalRun：
+  `eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`。
+- 结果：20/20 契约通过、16/16 可回答样本人工通过、16/16 为 provider-backed
+  非降级回答；`hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`，
+  `failed_case_ids=[]`。
+- 总真实模型用量：36 次 provider attempts、`79,395 USD_MICRO`、51,573 tokens。
+
+### 发布证据
+
+- 绑定目录的 `real-model-baseline-status.json` 更新为 `COMPLETED`，记录最终
+  EvalRun、`result_sha256`、16 条人工通过和费用/attempt 数；原 `v0.2.6/` 状态文件
+  保持 `NOT_RUN`。
+- 在与最终 EvalRun 相同的干净提交
+  `d2c30f2de7358c10e5668f2a4fb84017da866967` 上生成算法分布门禁：
+  `hard_gate=PASS`、`release_gate=PASS`，10/10 case、2 个档位变化；
+  `worktree_dirty=false`。
+- 人工发布签核文件绑定目标 release
+  `rel_vp_844b0bc4a4f485e3f4f9d2b3`、算法 `weighted-hit-v2`、参数
+  `weighted-hit-v2-defaults`、解释契约 `report-explain-v3`，及五类证据 SHA-256。
+- 只读干跑验证 `validate_activation_evidence`、release manifest、契约记录、政策快照
+  和持久化 EvalRun 全部通过；`evidence_bundle_sha256` 为
+  `c3044fa960a7f7e33d36000ecb7bd180295827c582e2b1164fa089a7e7cd77bd`。
+
+### 状态
+
+- 目标 release 仍为 `STAGING`，active release 仍为
+  `rel_vp_0d2ccb26cfae2855e1c22628`；尚未执行 `versioned-release-activate`。

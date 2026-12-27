@@ -102,6 +102,18 @@ provider attempts、费用 `41,558 USD_MICRO`；原 `v0.2.4/` 状态文件继续
 激活，当前 active release 为 `rel_vp_0d2ccb26cfae2855e1c22628`；历史 v2 报告及
 其解释保持不变。
 
+报告内招生章程政策问答的当前正式版本为 `report-explain-hunan-2025-v0.2.6/`，
+由 Francis 于 2026-12-27 签核；原 `report-explain-hunan-2025-v0.2.5/`、
+`v0.2.5-draft/`、`v0.2.6-draft/` 保持不可变。专用验收库的 STAGING release
+`rel_vp_844b0bc4a4f485e3f4f9d2b3` 另派生绑定目录
+`report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/`：该目录已完成
+真实模型基线，最终 EvalRun
+`eval_fd34bcac715aa21844771e5ab04021f45a1fe054cb887bfe6a72f4f717f7b1a6`
+20/20 机械硬门禁通过、16/16 可回答样本由 Francis 逐条审阅通过，真实执行 36 次
+provider attempts、费用 `79,395 USD_MICRO`，基线状态为 `COMPLETED`；原 `v0.2.6/`
+状态文件继续保持 `NOT_RUN`，未原地修改。该 release 尚未激活，当前 active 仍为
+`rel_vp_0d2ccb26cfae2855e1c22628`。
+
 专用验收库的 STAGING release `rel_vp_d5061c4067507029d069c417` 另派生绑定目录
 `report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：继承已签核
 `v0.2.3` 的用例与审阅稿，只把 manifest 和两个 fixture 的 `release_id` 改为目标
