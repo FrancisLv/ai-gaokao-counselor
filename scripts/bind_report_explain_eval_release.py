@@ -39,8 +39,10 @@ from eval.report_explain_eval import (  # noqa: E402
     load_report_explain_eval_dataset,
 )
 from eval.report_explain_policy_fixture import (  # noqa: E402
+    POLICY_EVIDENCE_FIXTURE_SCHEMA_VERSION,
     PolicyEvidenceCaseFixture,
     PolicyEvidenceItemFixture,
+    serialize_policy_evidence,
 )
 from eval.versioned_release import (  # noqa: E402
     REAL_MODEL_BASELINE_SCHEMA_VERSION,
@@ -72,6 +74,28 @@ class _ReleaseBindingContext:
     confirmed_by: str
     confirmed_at: str
     created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class _BindingHashes:
+    review_sha256: str
+    dataset_sha256: str
+    parent_report_sha256: str
+    eligibility_artifact_sha256: str
+    policy_evidence_sha256: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _BindingPayloads:
+    manifest: dict[str, Any]
+    cases_bytes: bytes
+    parent_bytes: bytes
+    eligibility_bytes: bytes
+    policy_bytes: bytes | None
+    review_file: Path
+    review_bytes: bytes
+    signoff_bytes: bytes
+    baseline_bytes: bytes
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -175,44 +199,6 @@ def _evidence_matches_expected(
         and _normalized_clause_text(expected.excerpt)
         in _normalized_clause_text(str(document.excerpt))
     )
-
-
-def _serialize_evidence(result: EvidenceRef) -> dict[str, Any]:
-    document = result.document
-    applicability = document.applicability
-    return {
-        "evidence_id": result.evidence_id,
-        "doc_id": document.doc_id,
-        "chunk_id": document.chunk_id,
-        "title": document.title,
-        "document_type": document.document_type,
-        "issuer": document.issuer,
-        "issuer_type": document.issuer_type,
-        "issuer_id": document.issuer_id,
-        "school_id": document.school_id,
-        "source_uri": document.source_uri,
-        "raw_storage_uri": document.raw_storage_uri,
-        "section_path": document.section_path,
-        "excerpt": document.excerpt,
-        "chunk_set_version": document.chunk_set_version,
-        "document_content_sha256": (
-            document.document_content_sha256
-        ),
-        "fetched_at": document.fetched_at.isoformat(),
-        "char_start": document.char_start,
-        "char_end": document.char_end,
-        "applicability": {
-            "regions": list(applicability.regions),
-            "categories": list(applicability.categories),
-            "batches": list(applicability.batches),
-            "valid_from": applicability.valid_from.isoformat(),
-            "valid_to": (
-                applicability.valid_to.isoformat()
-                if applicability.valid_to is not None
-                else None
-            ),
-        },
-    }
 
 
 def _match_case_evidence(
@@ -427,16 +413,14 @@ def _bind_policy_cases(
         fixture_cases[case_id] = {
             "status": "FOUND",
             "evidence": [
-                _serialize_evidence(item)
+                serialize_policy_evidence(item)
                 for item in matched
             ],
         }
         bound_cases.append(expected_case)
 
     return tuple(bound_cases), {
-        "schema_version": (
-            "report-explain-policy-evidence-fixture-v1"
-        ),
+        "schema_version": POLICY_EVIDENCE_FIXTURE_SCHEMA_VERSION,
         "release_id": release_id,
         "source_dataset": fixture.source_dataset,
         "policy_as_of": policy_as_of.isoformat(),
@@ -455,33 +439,27 @@ def _validate_timestamp(value: str, label: str) -> str:
 
 
 def _signoff_record(
+    binding: _ReleaseBindingContext,
     *,
-    output_version: str,
     source_version: str,
-    release_id: str,
     source_owner: str,
     source_signed_off_at: str,
-    confirmed_by: str,
-    confirmed_at: str,
-    review_sha256: str,
-    dataset_sha256: str,
-    parent_report_sha256: str,
-    eligibility_artifact_sha256: str,
-    policy_evidence_sha256: str | None,
+    hashes: _BindingHashes,
 ) -> bytes:
     lines = [
-        f"# 报告解释评测集 {output_version}（目标 release 绑定）签核记录",
+        f"# 报告解释评测集 {binding.output_dir.name}"
+        "（目标 release 绑定）签核记录",
         "",
         "| 项目 | 记录 |",
         "| --- | --- |",
-        f"| 绑定版本 | `{output_version}` |",
+        f"| 绑定版本 | `{binding.output_dir.name}` |",
         f"| 继承的签核版本 | `{source_version}` |",
-        f"| 目标 STAGING release | `{release_id}` |",
+        f"| 目标 STAGING release | `{binding.release_id}` |",
         f"| 原签核人 | {source_owner} |",
         f"| 原签核时间 | `{source_signed_off_at}` |",
-        f"| release 绑定确认人 | {confirmed_by} |",
-        f"| release 绑定确认时间 | `{confirmed_at}` |",
-        f"| 审阅文件 SHA-256 | `{review_sha256}` |",
+        f"| release 绑定确认人 | {binding.confirmed_by} |",
+        f"| release 绑定确认时间 | `{binding.confirmed_at}` |",
+        f"| 审阅文件 SHA-256 | `{hashes.review_sha256}` |",
         "",
         "## 继承与变更边界",
         "",
@@ -497,14 +475,15 @@ def _signoff_record(
         "",
         "## 内容哈希",
         "",
-        f"- `dataset_sha256`：`{dataset_sha256}`",
-        f"- `parent_report_sha256`：`{parent_report_sha256}`",
+        f"- `dataset_sha256`：`{hashes.dataset_sha256}`",
+        f"- `parent_report_sha256`：`{hashes.parent_report_sha256}`",
         "- `eligibility_artifact_sha256`：",
-        f"  `{eligibility_artifact_sha256}`",
+        f"  `{hashes.eligibility_artifact_sha256}`",
     ]
-    if policy_evidence_sha256 is not None:
+    if hashes.policy_evidence_sha256 is not None:
         lines.extend([
-            f"- `policy_evidence_sha256`：`{policy_evidence_sha256}`",
+            f"- `policy_evidence_sha256`："
+            f"`{hashes.policy_evidence_sha256}`",
         ])
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -579,32 +558,23 @@ def _baseline_status_payload(
     return payload
 
 
-def _write_binding(
-    *,
+def _build_binding_payloads(
     source_dataset: ReportExplainEvalDataset,
     bound_cases: tuple[dict[str, Any], ...],
     policy_fixture: dict[str, Any] | None,
     binding: _ReleaseBindingContext,
-) -> None:
-    source_dir = binding.source_dir
-    output_dir = binding.output_dir
-    release_id = binding.release_id
-    confirmed_by = binding.confirmed_by
-    confirmed_at = binding.confirmed_at
-    created_at = binding.created_at
-    if output_dir.exists():
-        raise RuntimeError("拒绝覆盖已有绑定评测集")
+) -> _BindingPayloads:
     source_manifest = source_dataset.manifest
     old_release_id = str(source_manifest["release_id"])
     parent_report = _replace_release_id(
         source_dataset.parent_report,
         old_release_id=old_release_id,
-        new_release_id=release_id,
+        new_release_id=binding.release_id,
     )
     eligibility_artifact = _replace_release_id(
         source_dataset.eligibility_artifact,
         old_release_id=old_release_id,
-        new_release_id=release_id,
+        new_release_id=binding.release_id,
     )
     cases_bytes = _render_cases(bound_cases)
     parent_bytes = _render_json(parent_report)
@@ -617,7 +587,7 @@ def _write_binding(
     review_file = Path(str(source_manifest["review_file"]))
     if review_file.is_absolute() or ".." in review_file.parts:
         raise ValueError("review_file 路径无效")
-    source_review = source_dir / review_file
+    source_review = binding.source_dir / review_file
     review_bytes = source_review.read_bytes()
     if (
         source_manifest.get("review_sha256")
@@ -649,15 +619,15 @@ def _write_binding(
         })
     manifest.update({
         "cases_file": "cases.jsonl",
-        "created_at": created_at,
+        "created_at": binding.created_at,
         "dataset_sha256": _sha256_bytes(cases_bytes),
-        "dataset_version": output_dir.name,
+        "dataset_version": binding.output_dir.name,
         "fixtures": fixtures,
-        "release_id": release_id,
+        "release_id": binding.release_id,
         "signoff_record_file": "signoff-record.md",
         "binding": {
-            "confirmed_by": confirmed_by,
-            "confirmed_at": confirmed_at,
+            "confirmed_by": binding.confirmed_by,
+            "confirmed_at": binding.confirmed_at,
             "source_dataset_version": (
                 source_manifest["dataset_version"]
             ),
@@ -675,14 +645,7 @@ def _write_binding(
         str(source_manifest.get("signed_off_at") or ""),
         "source signed_off_at",
     )
-    signoff_bytes = _signoff_record(
-        output_version=output_dir.name,
-        source_version=str(manifest["binding"]["source_dataset_version"]),
-        release_id=release_id,
-        source_owner=str(manifest["owner"]),
-        source_signed_off_at=source_signed_off_at,
-        confirmed_by=confirmed_by,
-        confirmed_at=confirmed_at,
+    hashes = _BindingHashes(
         review_sha256=_sha256_bytes(review_bytes),
         dataset_sha256=manifest["dataset_sha256"],
         parent_report_sha256=fixtures["parent_report_sha256"],
@@ -693,16 +656,42 @@ def _write_binding(
             "policy_evidence_sha256"
         ),
     )
+    signoff_bytes = _signoff_record(
+        binding,
+        source_version=str(
+            manifest["binding"]["source_dataset_version"]
+        ),
+        source_owner=str(manifest["owner"]),
+        source_signed_off_at=source_signed_off_at,
+        hashes=hashes,
+    )
     manifest["signoff_record_sha256"] = _sha256_bytes(
         signoff_bytes
     )
     baseline_bytes = _render_json(
         _baseline_status_payload(
-            source_dir,
+            binding.source_dir,
             manifest=manifest,
         )
     )
+    return _BindingPayloads(
+        manifest=manifest,
+        cases_bytes=cases_bytes,
+        parent_bytes=parent_bytes,
+        eligibility_bytes=eligibility_bytes,
+        policy_bytes=policy_bytes,
+        review_file=review_file,
+        review_bytes=review_bytes,
+        signoff_bytes=signoff_bytes,
+        baseline_bytes=baseline_bytes,
+    )
 
+
+def _stage_binding_payloads(
+    binding: _ReleaseBindingContext,
+    payloads: _BindingPayloads,
+) -> None:
+    output_dir = binding.output_dir
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     staging_root = Path(
         tempfile.mkdtemp(
@@ -713,28 +702,34 @@ def _write_binding(
     staging_dir = staging_root / output_dir.name
     try:
         (staging_dir / "fixtures").mkdir(parents=True)
-        (staging_dir / "cases.jsonl").write_bytes(cases_bytes)
-        (staging_dir / review_file).write_bytes(review_bytes)
+        (staging_dir / "cases.jsonl").write_bytes(
+            payloads.cases_bytes
+        )
+        (staging_dir / payloads.review_file).write_bytes(
+            payloads.review_bytes
+        )
         (staging_dir / "fixtures" / "parent-report.json").write_bytes(
-            parent_bytes
+            payloads.parent_bytes
         )
         (
             staging_dir
             / "fixtures"
             / "eligibility-artifact.json"
-        ).write_bytes(eligibility_bytes)
-        if policy_bytes is not None:
+        ).write_bytes(payloads.eligibility_bytes)
+        if payloads.policy_bytes is not None:
             (
                 staging_dir
                 / "fixtures"
                 / "policy-evidence.json"
-            ).write_bytes(policy_bytes)
-        (staging_dir / "signoff-record.md").write_bytes(signoff_bytes)
+            ).write_bytes(payloads.policy_bytes)
+        (staging_dir / "signoff-record.md").write_bytes(
+            payloads.signoff_bytes
+        )
         (
             staging_dir / "real-model-baseline-status.json"
-        ).write_bytes(baseline_bytes)
+        ).write_bytes(payloads.baseline_bytes)
         (staging_dir / "manifest.json").write_bytes(
-            _render_json(manifest)
+            _render_json(payloads.manifest)
         )
         staged_dataset = load_report_explain_eval_dataset(
             staging_dir
@@ -760,6 +755,24 @@ def _write_binding(
         shutil.rmtree(staging_root, ignore_errors=True)
         raise
     shutil.rmtree(staging_root, ignore_errors=True)
+
+
+def _write_binding(
+    *,
+    source_dataset: ReportExplainEvalDataset,
+    bound_cases: tuple[dict[str, Any], ...],
+    policy_fixture: dict[str, Any] | None,
+    binding: _ReleaseBindingContext,
+) -> None:
+    if binding.output_dir.exists():
+        raise RuntimeError("拒绝覆盖已有绑定评测集")
+    payloads = _build_binding_payloads(
+        source_dataset,
+        bound_cases,
+        policy_fixture,
+        binding,
+    )
+    _stage_binding_payloads(binding, payloads)
 
 
 def bind_report_explain_eval_release(

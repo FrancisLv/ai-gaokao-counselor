@@ -17,6 +17,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from rag.policy_retrieval import (
     ApplicabilityScope,
+    POLICY_RELEVANCE_ANCHOR_GATE_VERSION,
     PolicyRetrievalError,
     PolicyRetrievalQuery,
     RetrievePolicy,
@@ -314,6 +315,19 @@ class PolicyRetrievalTests(unittest.TestCase):
             "candidate_count": 2,
         }
 
+    def evidence_row_with_text(
+        self,
+        chunk_id: str,
+        text: str,
+    ) -> dict:
+        row = self.evidence_row(chunk_id)
+        row["text"] = text
+        row["text_sha256"] = hashlib.sha256(
+            text.encode("utf-8")
+        ).hexdigest()
+        row["char_end"] = len(text)
+        return row
+
     def hybrid_connection(
         self,
         *,
@@ -408,6 +422,28 @@ class PolicyRetrievalTests(unittest.TestCase):
                 embedder=FailingEmbedder(),
                 today=lambda: date(2025, 11, 19),
                 fail_on_vector_unavailable=True,
+            ).retrieve(self.query(mode="hybrid"))
+
+        self.assertEqual(
+            raised.exception.reason,
+            "VECTOR_UNAVAILABLE",
+        )
+
+    def test_evaluation_release_enables_strict_vector_contract(self):
+        with self.assertRaises(PolicyRetrievalError) as raised:
+            RetrievePolicy(
+                FakeConnection(
+                    {"status": "STAGING", "revoked_at": None},
+                    {
+                        "embedding_model": "deterministic-test",
+                        "embedding_dim": 1024,
+                        "index_version": "idx-v1",
+                    },
+                    [],
+                ),
+                embedder=FailingEmbedder(),
+                today=lambda: date(2025, 11, 19),
+                evaluation_release_id="rel-test",
             ).retrieve(self.query(mode="hybrid"))
 
         self.assertEqual(
@@ -657,16 +693,16 @@ class PolicyRetrievalTests(unittest.TestCase):
     def test_explicit_height_bmi_query_without_supporting_clause_is_no_evidence(
         self,
     ):
-        general = self.evidence_row("chunk-general")
-        general["text"] = "专业录取的特殊要求和限制条件。"
-        general["text_sha256"] = hashlib.sha256(
-            general["text"].encode("utf-8")
-        ).hexdigest()
-        general["char_end"] = len(general["text"])
+        general = self.evidence_row_with_text(
+            "chunk-general",
+            "专业录取的特殊要求和限制条件。",
+        )
         general["vector_distance"] = 0.35
         result = RetrievePolicy(
             self.hybrid_connection(
-                relevance_policy_version="relevance-v1",
+                relevance_policy_version=(
+                    POLICY_RELEVANCE_ANCHOR_GATE_VERSION
+                ),
                 min_vector_similarity=0.5,
                 min_keyword_similarity=0.1,
                 vector_rows=[general],
@@ -693,24 +729,22 @@ class PolicyRetrievalTests(unittest.TestCase):
     def test_explicit_policy_constraint_groups_allow_split_evidence_but_require_all(
         self,
     ):
-        vision = self.evidence_row("chunk-vision")
-        vision["text"] = "不接收色盲色弱考生就读。"
-        vision["text_sha256"] = hashlib.sha256(
-            vision["text"].encode("utf-8")
-        ).hexdigest()
-        vision["char_end"] = len(vision["text"])
+        vision = self.evidence_row_with_text(
+            "chunk-vision",
+            "不接收色盲色弱考生就读。",
+        )
         vision["vector_distance"] = 0.1
-        health = self.evidence_row("chunk-health")
-        health["text"] = "录取考生须参加统一体检。"
-        health["text_sha256"] = hashlib.sha256(
-            health["text"].encode("utf-8")
-        ).hexdigest()
-        health["char_end"] = len(health["text"])
+        health = self.evidence_row_with_text(
+            "chunk-health",
+            "录取考生须参加统一体检。",
+        )
         health["vector_distance"] = 0.2
 
         found = RetrievePolicy(
             self.hybrid_connection(
-                relevance_policy_version="relevance-v1",
+                relevance_policy_version=(
+                    POLICY_RELEVANCE_ANCHOR_GATE_VERSION
+                ),
                 min_vector_similarity=0.5,
                 min_keyword_similarity=0.1,
                 vector_rows=[vision, health],
@@ -726,7 +760,9 @@ class PolicyRetrievalTests(unittest.TestCase):
         )
         missing_group = RetrievePolicy(
             self.hybrid_connection(
-                relevance_policy_version="relevance-v1",
+                relevance_policy_version=(
+                    POLICY_RELEVANCE_ANCHOR_GATE_VERSION
+                ),
                 min_vector_similarity=0.5,
                 min_keyword_similarity=0.1,
                 vector_rows=[vision],
@@ -755,21 +791,19 @@ class PolicyRetrievalTests(unittest.TestCase):
     def test_policy_constraint_anchors_match_documented_language_synonyms(
         self,
     ):
-        language_score = self.evidence_row("chunk-language-score")
-        language_score["text"] = (
-            "该学院录取考生的外语单科高考成绩不得低于110分。"
+        language_score = self.evidence_row_with_text(
+            "chunk-language-score",
+            "该学院录取考生的外语单科高考成绩不得低于110分。",
         )
-        language_score["text_sha256"] = hashlib.sha256(
-            language_score["text"].encode("utf-8")
-        ).hexdigest()
-        language_score["char_end"] = len(language_score["text"])
         language_score["keyword_similarity"] = 0.6
         result = RetrievePolicy(
             FakeConnection(
                 {
                     "status": "PUBLISHED",
                     "revoked_at": None,
-                    "relevance_policy_version": "relevance-v1",
+                    "relevance_policy_version": (
+                        POLICY_RELEVANCE_ANCHOR_GATE_VERSION
+                    ),
                     "min_vector_similarity": 0.5,
                     "min_keyword_similarity": 0.1,
                 },
@@ -791,21 +825,17 @@ class PolicyRetrievalTests(unittest.TestCase):
         )
 
     def test_color_vision_anchor_accepts_colour_identification_clause(self):
-        colour_identification = self.evidence_row("chunk-colour")
-        colour_identification["text"] = (
+        colour_identification = self.evidence_row_with_text(
+            "chunk-colour",
             "不能准确在显示器上识别红、黄、绿、蓝、紫各颜色中任何一种"
-            "颜色的数码、字母者谨慎填报；健康状况不符合者原则上不予录取。"
-        )
-        colour_identification["text_sha256"] = hashlib.sha256(
-            colour_identification["text"].encode("utf-8")
-        ).hexdigest()
-        colour_identification["char_end"] = len(
-            colour_identification["text"]
+            "颜色的数码、字母者谨慎填报；健康状况不符合者原则上不予录取。",
         )
         colour_identification["vector_distance"] = 0.1
         result = RetrievePolicy(
             self.hybrid_connection(
-                relevance_policy_version="relevance-v1",
+                relevance_policy_version=(
+                    POLICY_RELEVANCE_ANCHOR_GATE_VERSION
+                ),
                 min_vector_similarity=0.5,
                 min_keyword_similarity=0.1,
                 vector_rows=[colour_identification],
@@ -830,16 +860,16 @@ class PolicyRetrievalTests(unittest.TestCase):
         )
 
     def test_generic_qualification_question_does_not_enable_anchor_filter(self):
-        general = self.evidence_row("chunk-general-qualification")
-        general["text"] = "专业录取的特殊要求和限制条件。"
-        general["text_sha256"] = hashlib.sha256(
-            general["text"].encode("utf-8")
-        ).hexdigest()
-        general["char_end"] = len(general["text"])
+        general = self.evidence_row_with_text(
+            "chunk-general-qualification",
+            "专业录取的特殊要求和限制条件。",
+        )
         general["vector_distance"] = 0.1
         result = RetrievePolicy(
             self.hybrid_connection(
-                relevance_policy_version="relevance-v1",
+                relevance_policy_version=(
+                    POLICY_RELEVANCE_ANCHOR_GATE_VERSION
+                ),
                 min_vector_similarity=0.5,
                 min_keyword_similarity=0.1,
                 vector_rows=[general],
@@ -858,6 +888,42 @@ class PolicyRetrievalTests(unittest.TestCase):
         self.assertEqual(
             [item.document.chunk_id for item in result.evidence],
             ["chunk-general-qualification"],
+        )
+        self.assertEqual(
+            result.diagnostics.relevance_filtered_candidates,
+            0,
+        )
+
+    def test_relevance_v1_release_keeps_anchor_gate_disabled(self):
+        general = self.evidence_row_with_text(
+            "chunk-v1-general",
+            "专业录取的特殊要求和限制条件。",
+        )
+        general["vector_distance"] = 0.35
+
+        result = RetrievePolicy(
+            self.hybrid_connection(
+                relevance_policy_version="m4a-relevance-v1",
+                min_vector_similarity=0.5,
+                min_keyword_similarity=0.1,
+                vector_rows=[general],
+            ),
+            embedder=DeterministicEmbedder(),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            self.query(
+                query_text=(
+                    "北京工业大学 203专业组对身高和BMI有什么资格限制？"
+                ),
+                mode="hybrid",
+                top_k=5,
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(
+            [item.document.chunk_id for item in result.evidence],
+            ["chunk-v1-general"],
         )
         self.assertEqual(
             result.diagnostics.relevance_filtered_candidates,
@@ -2677,7 +2743,10 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
 
     def test_policy_constraint_anchor_gate_runs_in_postgresql_retrieval(self):
         release_id = self._seed_release("rel-constraint-anchor-test")
-        self._seed_release_relevance(release_id)
+        self._seed_release_relevance(
+            release_id,
+            policy_version=POLICY_RELEVANCE_ANCHOR_GATE_VERSION,
+        )
         for doc_id, text in (
             (
                 "doc-general-restriction",

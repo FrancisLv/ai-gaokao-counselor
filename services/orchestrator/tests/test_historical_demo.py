@@ -346,7 +346,6 @@ class HistoricalRetrievalTests(unittest.TestCase):
         retriever = PostgresPolicyRetriever(
             "unused",
             evaluation_release_id="rel-eval",
-            strict_embedding=True,
         )
         retriever._embedder = SimpleNamespace(
             model_name="BAAI/bge-large-zh-v1.5",

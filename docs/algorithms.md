@@ -187,20 +187,23 @@ provider-backed 执行，不能只凭一条真实调用混入其余 fixture。�
 `release_policy_doc` 指定的文档/chunk set、文档内容哈希、分块集合指纹、
 适用域与有效期、embedding 模型/维度/索引版本、相关性阈值、rerank、
 `RRF k`、`top_k`、
-`pool_k` 及历史检索时点；摘要参与内容哈希 `release_id`。`RetrievePolicy`
+`pool_k`、相关性策略版本及历史检索时点；摘要参与内容哈希 `release_id`。`RetrievePolicy`
 每次读取都会重建 live 快照并与 manifest 逐项比对，旧 release 无快照时政策
 检索失败关闭，不能退回查询最新向量。真实 2025 验收语料通过
 `scripts/load_real_policy_snapshot.py` 非破坏性装载为独立 STAGING 政策快照，
 超过 600 字的源分块按段落/句末边界无损拆分并只重算子块 BGE embedding，不得
 静默丢弃；短块复用源 embedding，chunk set 版本包含分块版本，缺失或歧义的稳定
 学校身份按原因审计；缺 `school_id` 时只允许剥离关闭清单中的章程页面类型后缀后做
-院校规范全称精确匹配，不做短名或模糊匹配。政策快照再由 `versioned-release-prepare` 绑定到新的业务
+院校规范全称精确匹配，不做短名或模糊匹配；无后缀多校区校名能命中多个稳定 ID 时
+仍记为 `AMBIGUOUS_SCHOOL_ID`。政策快照再由 `versioned-release-prepare` 绑定到新的业务
 release。正常在线检索只接受
 `PUBLISHED`；仅显式绑定精确评测 release 的授权 STAGING 真实评测可读取
 `STAGING`，且严格模式缺少 embedding 或向量路失败时直接终止，不退化为关键字结果。
-相关性过滤后，用户显式提出的具体限制维度（色觉、体检/健康、身高、BMI、外语/
-语种、单科、选科、视力/听力）须有原文别名支持且候选并集覆盖全部维度；泛泛的
-“资格限制/资格要求”不启用该门禁，快照阈值保持 0.5 / 0.1 不变。
+只有当快照声明相关性策略 `m4a-relevance-v2-anchors` 时，才会在相关性过滤后对
+用户显式提出的具体限制维度（色觉、体检/健康、身高、BMI、外语/语种、单科、选科、
+视力/听力）要求原文别名支持，且候选并集覆盖全部维度；泛泛的“资格限制/资格要求”
+不启用该门禁，快照阈值保持 0.5 / 0.1 不变。旧 `m4a-relevance-v1` 快照保持原始
+检索行为，不因代码升级在同一 `release_id` 内静默改变结果。
 政策样本的正式评测目录通过 `scripts/bind_report_explain_eval_release.py` 绑定到
 目标 STAGING 快照，验证已审阅条款后固化真实 `evidence_id` / `fact_ref`；章节
 路径校验要求章节一致、条号被真实范围覆盖、副标题出现于真实原文，并写入真实

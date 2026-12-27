@@ -7,7 +7,10 @@ import hashlib
 from typing import Any, Mapping
 
 
-_SCHEMA_VERSION = "report-explain-policy-evidence-fixture-v1"
+POLICY_EVIDENCE_FIXTURE_SCHEMA_VERSION = (
+    "report-explain-policy-evidence-fixture-v1"
+)
+_SCHEMA_VERSION = POLICY_EVIDENCE_FIXTURE_SCHEMA_VERSION
 _DOCUMENT_TYPES = frozenset({
     "charter",
     "policy",
@@ -140,6 +143,45 @@ class PolicyEvidenceItemFixture:
             producer_version="policy-retrieval-v1",
             document=document,
         )
+
+
+def serialize_policy_evidence(result: Any) -> dict[str, Any]:
+    """把已检索的 EvidenceRef 序列化为本 fixture 的稳定 JSON 形状。"""
+    document = result.document
+    applicability = document.applicability
+    return {
+        "evidence_id": result.evidence_id,
+        "doc_id": document.doc_id,
+        "chunk_id": document.chunk_id,
+        "title": document.title,
+        "document_type": document.document_type,
+        "issuer": document.issuer,
+        "issuer_type": document.issuer_type,
+        "issuer_id": document.issuer_id,
+        "school_id": document.school_id,
+        "source_uri": document.source_uri,
+        "raw_storage_uri": document.raw_storage_uri,
+        "section_path": document.section_path,
+        "excerpt": document.excerpt,
+        "chunk_set_version": document.chunk_set_version,
+        "document_content_sha256": (
+            document.document_content_sha256
+        ),
+        "fetched_at": document.fetched_at.isoformat(),
+        "char_start": document.char_start,
+        "char_end": document.char_end,
+        "applicability": {
+            "regions": list(applicability.regions),
+            "categories": list(applicability.categories),
+            "batches": list(applicability.batches),
+            "valid_from": applicability.valid_from.isoformat(),
+            "valid_to": (
+                applicability.valid_to.isoformat()
+                if applicability.valid_to is not None
+                else None
+            ),
+        },
+    }
 
 
 @dataclass(frozen=True, slots=True)

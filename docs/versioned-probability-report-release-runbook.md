@@ -115,7 +115,9 @@ make real-policy-snapshot-import \
 release、历史 release 或历史报告。超过 600 字的源分块会无损拆分并只重算子块
 BGE embedding，输出按原因统计跳过文档、拆分源块与生成/复用 embedding 数量；
 缺失 `school_id` 仅在剥离关闭清单中的章程页面类型后缀、并与 `university.name`
-规范化全称唯一匹配时补全，歧义项跳过。
+规范化全称唯一匹配时补全，无后缀多校区等歧义项继续跳过。新快照的相关性策略使用
+`m4a-relevance-v2-anchors`，只有该版本启用具体限制词锚点门禁；旧 v1 快照保持
+原始检索行为。
 将输出的 `release_id` 作为
 `POLICY_SOURCE_RELEASE_ID` 传入 `versioned-release-prepare`，即可把该快照绑定到
 目标业务 release。`activate` 与 `rollback` 都会重新核对目标 release 的 live

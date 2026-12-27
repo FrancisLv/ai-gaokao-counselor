@@ -46,7 +46,9 @@ class PostgresPolicyRetriever:
             if cleaned_evaluation_release_id
             else None
         )
-        self._strict_embedding = bool(strict_embedding)
+        self._strict_embedding = bool(
+            strict_embedding or self._evaluation_release_id is not None
+        )
         self._embedder = None
 
     async def retrieve(

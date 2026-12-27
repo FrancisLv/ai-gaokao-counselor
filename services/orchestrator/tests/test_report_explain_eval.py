@@ -165,6 +165,49 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             ):
                 self.assertTrue(contract[field])
 
+    def test_policy_evidence_serializer_round_trips_typed_fixture(self):
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+        from eval.report_explain_policy_fixture import (
+            POLICY_EVIDENCE_FIXTURE_SCHEMA_VERSION,
+            parse_policy_evidence_fixture,
+            serialize_policy_evidence,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V4_POLICY_DRAFT_DATASET_DIR
+        )
+        fixture = dataset.policy_evidence
+        self.assertIsNotNone(fixture)
+        original = fixture.case("rex-213").evidence[0]
+        serialized = serialize_policy_evidence(
+            original.to_evidence_ref(release_id=fixture.release_id)
+        )
+        parsed = parse_policy_evidence_fixture(
+            {
+                "schema_version": (
+                    POLICY_EVIDENCE_FIXTURE_SCHEMA_VERSION
+                ),
+                "release_id": fixture.release_id,
+                "source_dataset": fixture.source_dataset,
+                "policy_as_of": fixture.policy_as_of.isoformat(),
+                "cases": {
+                    "rex-213": {
+                        "status": "FOUND",
+                        "evidence": [serialized],
+                    },
+                },
+            },
+            expected_release_id=fixture.release_id,
+            expected_case_ids={"rex-213"},
+        )
+
+        self.assertEqual(
+            parsed.case("rex-213").evidence[0],
+            original,
+        )
+
     def test_v025_policy_fixture_uses_stable_school_identities(self):
         from eval.report_explain_eval import (
             load_report_explain_eval_dataset,
