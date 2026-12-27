@@ -77,6 +77,74 @@ class PostgresPolicyRetriever:
             major_names=tuple(major_names),
         )
 
+    async def major_catalog_classes(
+        self,
+        *,
+        application_year: int,
+        major_names: Sequence[str],
+    ) -> tuple[dict[str, str], ...]:
+        """读取教育部专业目录中候选专业的专业类，用于宽泛类别提醒兜底。"""
+        return await asyncio.to_thread(
+            self._major_catalog_classes_sync,
+            application_year=application_year,
+            major_names=tuple(major_names),
+        )
+
+    def _major_catalog_classes_sync(
+        self,
+        *,
+        application_year: int,
+        major_names: tuple[str, ...],
+    ) -> tuple[dict[str, str], ...]:
+        names = tuple(
+            dict.fromkeys(
+                str(name).strip()
+                for name in major_names
+                if str(name).strip()
+            )
+        )
+        if application_year <= 0 or not names:
+            return ()
+        conn = psycopg.connect(self._dsn, row_factory=dict_row)
+        try:
+            with open_read_only_snapshot(conn):
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT ON (major.major_name)
+                           major.major_name,
+                           btrim(class.class_code::text)
+                             AS class_code,
+                           class.class_name
+                    FROM major_catalog_major major
+                    JOIN major_catalog_class class
+                      ON class.catalog_version
+                         = major.catalog_version
+                     AND class.class_code = major.class_code
+                    JOIN major_catalog_version version
+                      ON version.catalog_version
+                         = major.catalog_version
+                    WHERE major.major_name = ANY(%s::text[])
+                      AND version.effective_year <= %s
+                      AND version.coverage_status = 'COMPLETE'
+                      AND version.is_sealed
+                    ORDER BY major.major_name,
+                             version.effective_year DESC,
+                             version.created_at DESC
+                    """,
+                    (list(names), application_year),
+                ).fetchall()
+        finally:
+            conn.close()
+        return tuple(
+            {
+                "major_name": str(row["major_name"]).strip(),
+                "class_code": str(row["class_code"]).strip(),
+                "class_name": str(row["class_name"]).strip(),
+            }
+            for row in rows
+            if str(row["major_name"]).strip()
+        )
+
     def _academic_unit_names_sync(
         self,
         *,

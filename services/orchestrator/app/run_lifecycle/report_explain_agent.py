@@ -141,12 +141,17 @@ _POLICY_QUESTION_PATTERN = re.compile(
 )
 _POLICY_HARD_REQUIREMENT_PATTERN = re.compile(
     r"(?:不得|不能|不予|不可)(?:录取|报考|报读|招收|录取到)|"
+    r"(?:不接收|不接受).{0,12}(?:考生|学生|就读)|"
     r"限报|限招|只招|不招|仅招|"
     r"(?:不符合|未达到).{0,20}(?:不予录取|退档|不得录取)|"
     r"(?:须|必须).{0,20}(?:符合|达到|具备|提供|参加|满足)"
 )
 _POLICY_ADVISORY_PATTERN = re.compile(
-    r"建议|慎重|谨慎|不适宜|不宜|提醒|酌情"
+    r"建议|慎重|谨慎|慎报|不适宜|不宜|提醒|酌情"
+)
+_POLICY_HEALTH_ADVISORY_PATTERN = re.compile(
+    r"体检|健康|身体状况|疾病|听力|听觉|视力|色盲|色弱|"
+    r"色觉|辨色|嗅觉|口吃|残疾|心脏病|哮喘|过敏|乙肝|医学类"
 )
 _POLICY_VAGUE_SCOPE_PATTERN = re.compile(r"等专业|相关专业")
 _POLICY_NAMED_MAJOR_PATTERN = re.compile(
@@ -279,6 +284,9 @@ _POLICY_QUESTION_CODE_PATTERN = re.compile(
 _POLICY_NUMBER_PATTERN = re.compile(
     r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])"
 )
+_POLICY_SENTENCE_PATTERN = re.compile(
+    r"[^。！？]+[。！？]?|[。！？]+"
+)
 _POLICY_CLAUSE_NUMBER_PREFIX_PATTERN = re.compile(
     r"^\s*(?:\d+[.．、)）]|[（(]\d+[）)])"
 )
@@ -290,6 +298,31 @@ _POLICY_GENERAL_SCOPE_RESTRICTION_PATTERN = re.compile(
     r"(?:不得|不能|不予|不接收|不接受|不招|限报|限招|"
     r"须|必须|只招|谨慎|慎重|建议)"
 )
+_POLICY_MAJOR_CATEGORY_PATTERN = re.compile(
+    r"([\u4e00-\u9fffA-Za-z]{2,12})类专业"
+)
+_POLICY_MAJOR_CATEGORY_CLASS_PREFIXES = {
+    "医学": ("10",),
+    "医药": ("10",),
+    "药学": ("1007",),
+    "护理": ("1011",),
+    "工学": ("08",),
+    "工科": ("08",),
+    "理学": ("07",),
+    "理科": ("07",),
+    "农学": ("09",),
+    "农林": ("09",),
+    "管理": ("12",),
+    "管理学": ("12",),
+    "经济": ("02",),
+    "经济学": ("02",),
+    "财经": ("02",),
+    "法学": ("03",),
+    "教育": ("04",),
+    "教育学": ("04",),
+    "文学": ("05",),
+    "艺术": ("13",),
+}
 _POLICY_FACT_BINDING_THRESHOLD = 0.72
 _POLICY_FACT_BINDING_MARGIN = 0.12
 _RECOVERABLE_POLICY_MODEL_REASONS = frozenset({
@@ -782,6 +815,9 @@ class ReportEvidenceRegistry:
         query_text: str = "",
         candidate_major_names: Sequence[str] = (),
         academic_unit_names: Sequence[str] = (),
+        major_catalog_classes: Sequence[
+            Mapping[str, str]
+        ] = (),
     ) -> _RegisteredEvidence:
         safe_id = _safe_fact_component(citation.evidence_id)
         fact = ReportOverviewFact(
@@ -791,6 +827,7 @@ class ReportEvidenceRegistry:
                 query_text=query_text,
                 candidate_major_names=candidate_major_names,
                 academic_unit_names=academic_unit_names,
+                major_catalog_classes=major_catalog_classes,
             ),
             evidence_ids=(citation.evidence_id,),
             candidate_refs=citation.applicable_candidate_refs,
@@ -937,6 +974,54 @@ class ReportPolicyTool:
                     if isinstance(item, str) and item.strip()
                 )
         return tuple(_unique(names))
+
+    async def _major_catalog_classes(
+        self,
+    ) -> tuple[dict[str, str], ...]:
+        provider = getattr(
+            self._retriever,
+            "major_catalog_classes",
+            None,
+        )
+        scope = _validated_policy_scope(self._scope)
+        if (
+            not callable(provider)
+            or scope is None
+            or not self._candidate_major_names
+        ):
+            return ()
+        try:
+            values = await provider(
+                application_year=scope.application_year,
+                major_names=self._candidate_major_names,
+            )
+        except Exception:
+            return ()
+        if not isinstance(values, Sequence) or isinstance(
+            values,
+            (str, bytes, bytearray),
+        ):
+            return ()
+        rows: list[dict[str, str]] = []
+        for item in values:
+            if not isinstance(item, Mapping):
+                continue
+            major_name = str(
+                item.get("major_name") or ""
+            ).strip()
+            class_code = str(
+                item.get("class_code") or ""
+            ).strip()
+            class_name = str(
+                item.get("class_name") or ""
+            ).strip()
+            if major_name and (class_code or class_name):
+                rows.append({
+                    "major_name": major_name,
+                    "class_code": class_code,
+                    "class_name": class_name,
+                })
+        return tuple(rows)
 
     async def search(
         self,
@@ -1092,6 +1177,9 @@ class ReportPolicyTool:
             )
 
         academic_unit_names = await self._academic_unit_names()
+        major_catalog_classes = (
+            await self._major_catalog_classes()
+        )
         citations: list[ReportExplanationCitationView] = []
         facts: list[ReportOverviewFact] = []
         for evidence in valid_evidence:
@@ -1119,6 +1207,7 @@ class ReportPolicyTool:
                     self._candidate_major_names
                 ),
                 academic_unit_names=academic_unit_names,
+                major_catalog_classes=major_catalog_classes,
             )
             citations.append(registered.citation)
             facts.append(registered.fact)
@@ -5888,6 +5977,138 @@ def _policy_paragraph_numbers(paragraph: str) -> set[str]:
     return set(_POLICY_NUMBER_PATTERN.findall(cleaned))
 
 
+def _policy_text_units(excerpt: str) -> tuple[str, ...]:
+    paragraphs = [
+        paragraph.strip()
+        for paragraph in str(excerpt or "").splitlines()
+        if paragraph.strip()
+    ]
+    units: list[str] = []
+    for paragraph in paragraphs:
+        sentences = [
+            match.group(0).strip()
+            for match in _POLICY_SENTENCE_PATTERN.finditer(
+                paragraph
+            )
+            if match.group(0).strip()
+        ]
+        if sentences:
+            units.extend(sentences)
+        else:
+            units.append(paragraph)
+    return tuple(units)
+
+
+def _policy_major_categories(text: str) -> tuple[str, ...]:
+    return tuple(
+        _unique(
+            match.group(1).strip()
+            for match in _POLICY_MAJOR_CATEGORY_PATTERN.finditer(
+                str(text or "")
+            )
+            if match.group(1).strip()
+        )
+    )
+
+
+def _policy_category_match_state(
+    category: str,
+    major_catalog_classes: Sequence[Mapping[str, str]],
+) -> bool | None:
+    rows = tuple(
+        item
+        for item in major_catalog_classes
+        if isinstance(item, Mapping)
+    )
+    if not rows:
+        return None
+    normalized = category.strip().removesuffix("类")
+    if not normalized:
+        return None
+    prefixes = _POLICY_MAJOR_CATEGORY_CLASS_PREFIXES.get(
+        normalized
+    )
+    if prefixes:
+        return any(
+            str(item.get("class_code") or "").strip().startswith(
+                prefix
+            )
+            for item in rows
+            for prefix in prefixes
+        )
+    for item in rows:
+        class_name = str(
+            item.get("class_name") or ""
+        ).strip()
+        if (
+            normalized in class_name
+            or class_name.removesuffix("类") in normalized
+        ):
+            return True
+    return None
+
+
+def _policy_advisory_scope_indices(
+    units: Sequence[str],
+    *,
+    required_groups: frozenset[str],
+    candidate_major_names: Sequence[str],
+    academic_unit_names: Sequence[str],
+    major_catalog_classes: Sequence[Mapping[str, str]],
+) -> tuple[int, ...]:
+    majors = tuple(
+        name.strip()
+        for name in candidate_major_names
+        if isinstance(name, str) and name.strip()
+    )
+    units_hint = tuple(
+        name.strip()
+        for name in academic_unit_names
+        if isinstance(name, str) and name.strip()
+    )
+    health_question = bool(
+        required_groups
+        & {
+            "physical_health",
+            "color_vision",
+            "eyesight",
+            "hearing",
+        }
+    )
+    selected: set[int] = set()
+    for index, unit in enumerate(units):
+        if _POLICY_ADVISORY_PATTERN.search(unit) is None:
+            continue
+        if any(major in unit for major in majors) or any(
+            hint in unit for hint in units_hint
+        ):
+            selected.add(index)
+            continue
+        categories = _policy_major_categories(unit)
+        if not categories:
+            continue
+        if required_groups and not (
+            policy_constraint_groups(unit) & required_groups
+        ):
+            if not (
+                health_question
+                and _POLICY_HEALTH_ADVISORY_PATTERN.search(unit)
+            ):
+                continue
+        states = tuple(
+            _policy_category_match_state(
+                category,
+                major_catalog_classes,
+            )
+            for category in categories
+        )
+        if any(state is True for state in states) or (
+            all(state is None for state in states)
+        ):
+            selected.add(index)
+    return tuple(sorted(selected))
+
+
 def _select_policy_paragraphs(
     paragraphs: Sequence[str],
     relevant: Sequence[int],
@@ -5995,19 +6216,26 @@ def _policy_excerpt_for_question(
     query_text: str,
     candidate_major_names: Sequence[str] = (),
     academic_unit_names: Sequence[str] = (),
+    major_catalog_classes: Sequence[
+        Mapping[str, str]
+    ] = (),
     max_chars: int = _POLICY_EXCERPT_MAX_CHARS,
 ) -> tuple[str, bool]:
     cleaned = str(excerpt or "").strip()
     if not cleaned:
         return cleaned, False
-    paragraphs = [
-        paragraph.strip()
-        for paragraph in cleaned.splitlines()
-        if paragraph.strip()
-    ]
+    paragraphs = _policy_text_units(cleaned)
     if len(paragraphs) <= 1:
         return cleaned, False
     flattened = " ".join(paragraphs)
+    required_groups = policy_constraint_groups(query_text)
+    advisory_scope = _policy_advisory_scope_indices(
+        paragraphs,
+        required_groups=required_groups,
+        candidate_major_names=candidate_major_names,
+        academic_unit_names=academic_unit_names,
+        major_catalog_classes=major_catalog_classes,
+    )
 
     numeric_anchors = set(
         _policy_question_number_anchors(query_text)
@@ -6022,12 +6250,11 @@ def _policy_excerpt_for_question(
         if numeric_relevant:
             return _select_policy_paragraphs(
                 paragraphs,
-                numeric_relevant,
+                (*numeric_relevant, *advisory_scope),
                 max_chars=max_chars,
                 allow_short_bridges=False,
             )
 
-    required_groups = policy_constraint_groups(query_text)
     if required_groups:
         relevant = [
             index
@@ -6038,7 +6265,7 @@ def _policy_excerpt_for_question(
         if relevant:
             return _select_policy_paragraphs(
                 paragraphs,
-                relevant,
+                (*relevant, *advisory_scope),
                 max_chars=max_chars,
                 allow_short_bridges=True,
             )
@@ -6047,6 +6274,9 @@ def _policy_excerpt_for_question(
         paragraphs,
         candidate_major_names=candidate_major_names,
         academic_unit_names=academic_unit_names,
+    )
+    scope_relevant = tuple(
+        sorted({*scope_relevant, *advisory_scope})
     )
     if scope_relevant:
         return _select_policy_paragraphs(
@@ -6064,6 +6294,9 @@ def _policy_fact_text(
     query_text: str = "",
     candidate_major_names: Sequence[str] = (),
     academic_unit_names: Sequence[str] = (),
+    major_catalog_classes: Sequence[
+        Mapping[str, str]
+    ] = (),
 ) -> str:
     excerpt = str(citation.excerpt or citation.label or "").strip()
     excerpt, excerpt_omitted = _policy_excerpt_for_question(
@@ -6071,6 +6304,7 @@ def _policy_fact_text(
         query_text=query_text,
         candidate_major_names=candidate_major_names,
         academic_unit_names=academic_unit_names,
+        major_catalog_classes=major_catalog_classes,
     )
     hard, advisory = _policy_clause_classification(excerpt)
     if hard and advisory:

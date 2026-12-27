@@ -1721,6 +1721,88 @@ class PolicyRetrievalTests(unittest.TestCase):
             ["电子信息工程", "软件工程"],
         )
 
+    def test_postgres_retriever_loads_major_catalog_classes(self):
+        from unittest.mock import patch
+
+        from app.run_lifecycle.policy import (
+            PostgresPolicyRetriever,
+        )
+
+        class Result:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchall(self):
+                return self._rows
+
+        class Connection:
+            def __init__(self):
+                self.calls = []
+                self.closed = False
+
+            def execute(self, sql, params=None):
+                self.calls.append((sql, params))
+                if sql.strip().startswith("SET TRANSACTION"):
+                    return Result([])
+                return Result([
+                    {
+                        "major_name": "临床医学",
+                        "class_code": "1002",
+                        "class_name": "临床医学类",
+                    },
+                    {
+                        "major_name": "药学",
+                        "class_code": "1007",
+                        "class_name": "药学类",
+                    },
+                ])
+
+            def transaction(self):
+                return nullcontext()
+
+            def close(self):
+                self.closed = True
+
+        conn = Connection()
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ):
+            classes = PostgresPolicyRetriever(
+                "postgresql://unused"
+            )._major_catalog_classes_sync(
+                application_year=2025,
+                major_names=("临床医学", "药学"),
+            )
+
+        self.assertEqual(
+            classes,
+            (
+                {
+                    "major_name": "临床医学",
+                    "class_code": "1002",
+                    "class_name": "临床医学类",
+                },
+                {
+                    "major_name": "药学",
+                    "class_code": "1007",
+                    "class_name": "药学类",
+                },
+            ),
+        )
+        self.assertTrue(conn.closed)
+        sql, params = next(
+            (sql, params)
+            for sql, params in conn.calls
+            if "major_catalog_major" in sql
+        )
+        self.assertIn("major_catalog_version", sql)
+        self.assertIn("version.is_sealed", sql)
+        self.assertEqual(params, (
+            ["临床医学", "药学"],
+            2025,
+        ))
+
 
 @unittest.skipUnless(TEST_DSN, "ORCHESTRATOR_TEST_DSN 未设置")
 class PolicyRetrievalPostgresTests(unittest.TestCase):

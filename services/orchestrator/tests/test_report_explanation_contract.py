@@ -1409,6 +1409,153 @@ class ReportExplanationContractTests(unittest.TestCase):
             ("电子信息工程", "软件工程"),
         )
 
+    def test_policy_advisory_includes_matching_major_category(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        candidate = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:3407|（101）"
+        )
+        candidate["school_id"] = "72"
+        release_id = payload["release_id"]
+        excerpt = (
+            "【第四章 录取规则】\n"
+            "学校不限外语应试语种，但新生入学后，中外合作办学专业部分"
+            "课程教学培养及其他专业公共外语教学均使用英语，请非英语"
+            "语种考生谨慎报考。\n"
+            "学校2025年招生专业中除公共事业管理、健康服务与管理、"
+            "健康服务与管理（中外合作办学）、法学、养老服务管理、"
+            "大数据管理与应用、知识产权、运动康复、医疗保险等专业外，"
+            "其余专业均不接收色盲色弱考生就读。听力受限、斜视、"
+            "嗅觉迟钝、口吃等需慎报医学类专业，其它体检项目参照"
+            "《普通高等学校招生体检工作指导意见》（教学〔2003〕3号）"
+            "及有关补充规定执行。新生入学后，将进行体检复查。\n"
+            "学校2025年增设临床医学（阜外生活方式医学班，与中国医学"
+            "科学院阜外医院联合培养）。"
+        )
+        base = policy_evidence(
+            evidence_id="evidence-ahmu-101-health",
+            release_id=release_id,
+            school_id="72",
+            title="安徽医科大学2025年普通全日制本科招生章程",
+            section_path="第四章 录取规则 > 第十五条~第十八条",
+            excerpt=excerpt,
+        )
+        evidence = replace(
+            base,
+            document=replace(
+                base.document,
+                issuer="安徽医科大学",
+                issuer_id="school-72",
+            ),
+        )
+        medical_classes = (
+            {
+                "major_name": "妇幼保健医学",
+                "class_code": "1004",
+                "class_name": "公共卫生与预防医学类",
+            },
+            {
+                "major_name": "药学",
+                "class_code": "1007",
+                "class_name": "药学类",
+            },
+            {
+                "major_name": "医学影像技术",
+                "class_code": "1010",
+                "class_name": "医学技术类",
+            },
+            {
+                "major_name": "临床医学",
+                "class_code": "1002",
+                "class_name": "临床医学类",
+            },
+        )
+
+        for catalog_rows in ((), medical_classes):
+            with self.subTest(
+                catalog_available=bool(catalog_rows)
+            ):
+                class Retriever:
+                    def __init__(self):
+                        self.catalog_queries = []
+
+                    async def retrieve(self, query):
+                        return PolicyRetrievalResult(
+                            status="FOUND",
+                            release_id=release_id,
+                            evidence=(evidence,),
+                            diagnostics=(
+                                PolicyRetrievalDiagnostics()
+                            ),
+                        )
+
+                    async def major_catalog_classes(self, **kwargs):
+                        self.catalog_queries.append(kwargs)
+                        return catalog_rows
+
+                retriever = Retriever()
+                outcome = asyncio.run(
+                    ReportExplanationAgent(
+                        None,
+                        policy_retriever=retriever,
+                    ).explain(
+                        result_version=uuid4(),
+                        parent_result_version=uuid4(),
+                        principal_id="principal",
+                        session_id=uuid4(),
+                        run_id=uuid4(),
+                        release_id=release_id,
+                        question=(
+                            "安徽医科大学 101专业组有哪些体检和"
+                            "色觉限制？"
+                        ),
+                        parent_payload=payload,
+                        scope={
+                            "province": "湖南",
+                            "application_year": "2025",
+                            "category": "物理类",
+                            "batch": "本科批",
+                        },
+                    )
+                )
+                answer = outcome.payload["answer"]
+
+                self.assertEqual(
+                    outcome.payload["status"],
+                    "ANSWERED",
+                )
+                self.assertIn("同时包含硬性资格要求和资格风险提醒", answer)
+                self.assertIn(
+                    "其余专业均不接收色盲色弱考生就读",
+                    answer,
+                )
+                self.assertIn(
+                    "听力受限、斜视、嗅觉迟钝、口吃等需慎报医学类专业",
+                    answer,
+                )
+                self.assertIn("新生入学后，将进行体检复查", answer)
+                self.assertNotIn("不限外语应试语种", answer)
+                self.assertNotIn("阜外生活方式医学班", answer)
+                self.assertEqual(len(retriever.catalog_queries), 1)
+                self.assertEqual(
+                    retriever.catalog_queries[0][
+                        "application_year"
+                    ],
+                    2025,
+                )
+
     def test_policy_answer_recovers_grounded_fact_copy_with_digits(
         self,
     ):
