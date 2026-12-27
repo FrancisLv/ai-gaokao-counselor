@@ -366,6 +366,55 @@ class PolicyRetrievalTests(unittest.TestCase):
         self.assertEqual(result.release_id, "rel-test")
         self.assertEqual(result.evidence, ())
 
+    def test_explicit_evaluation_release_can_read_staging_snapshot(self):
+        row = self.evidence_row("chunk-staging")
+        result = RetrievePolicy(
+            FakeConnection(
+                {"status": "STAGING", "revoked_at": None},
+                [row],
+            ),
+            today=lambda: date(2025, 11, 19),
+            evaluation_release_id="rel-test",
+        ).retrieve(self.query(mode="keyword"))
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(result.release_id, "rel-test")
+        self.assertEqual(
+            result.evidence[0].document.chunk_id,
+            "chunk-staging",
+        )
+
+    def test_staging_allowance_does_not_apply_to_other_releases(self):
+        result = RetrievePolicy(
+            FakeConnection({"status": "STAGING", "revoked_at": None}),
+            evaluation_release_id="other-release",
+        ).retrieve(self.query())
+
+        self.assertEqual(result.status, "RELEASE_UNAVAILABLE")
+        self.assertEqual(result.evidence, ())
+
+    def test_strict_evaluation_does_not_degrade_vector_failure_to_keyword(self):
+        with self.assertRaises(PolicyRetrievalError) as raised:
+            RetrievePolicy(
+                FakeConnection(
+                    {"status": "PUBLISHED", "revoked_at": None},
+                    {
+                        "embedding_model": "deterministic-test",
+                        "embedding_dim": 1024,
+                        "index_version": "idx-v1",
+                    },
+                    [],
+                ),
+                embedder=FailingEmbedder(),
+                today=lambda: date(2025, 11, 19),
+                fail_on_vector_unavailable=True,
+            ).retrieve(self.query(mode="hybrid"))
+
+        self.assertEqual(
+            raised.exception.reason,
+            "VECTOR_UNAVAILABLE",
+        )
+
     def test_database_failure_before_release_validation_is_a_technical_failure(self):
         with self.assertRaises(PolicyRetrievalError) as raised:
             RetrievePolicy(
@@ -1712,6 +1761,112 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             raised.exception.reason,
             "RETRIEVAL_CONFIG_MISMATCH",
         )
+
+    def test_explicit_evaluation_release_reads_staging_snapshot(self):
+        release_id = self._seed_release("rel-eval-staging")
+        self._seed_policy_document(
+            release_id,
+            "doc-eval-staging",
+            text="北京工业大学外语单科不得低于110分。",
+            school_id="30",
+        )
+        self.conn.execute(
+            """
+            UPDATE release
+            SET status = 'STAGING', published_at = NULL
+            WHERE release_id = %s
+            """,
+            (release_id,),
+        )
+
+        result = RetrievePolicy(
+            self.conn,
+            today=lambda: date(2025, 11, 19),
+            evaluation_release_id=release_id,
+        ).retrieve(
+            PolicyRetrievalQuery(
+                principal_id="principal-eval",
+                query_text="外语单科",
+                scope=ApplicabilityScope(
+                    "湖南", 2025, "物理类", "本科批"
+                ),
+                release_id=release_id,
+                mode="keyword",
+                school_ids=("30",),
+                document_types=("charter",),
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        self.assertEqual(result.release_id, release_id)
+        self.assertEqual(
+            result.evidence[0].document.school_id,
+            "30",
+        )
+
+    def test_evaluation_preflight_verifies_real_staging_snapshot(self):
+        from unittest.mock import patch
+
+        from app.run_lifecycle.policy import (
+            PostgresPolicyRetriever,
+        )
+
+        release_id = self._seed_release(
+            "rel-eval-preflight-staging"
+        )
+        self._seed_policy_document(
+            release_id,
+            "doc-eval-preflight",
+            text="北京工业大学外语单科不得低于110分。",
+            school_id="30",
+        )
+        self.conn.execute(
+            """
+            UPDATE release
+            SET status = 'STAGING', published_at = NULL
+            WHERE release_id = %s
+            """,
+            (release_id,),
+        )
+        scoped_dsn = psycopg.conninfo.make_conninfo(
+            self.dsn,
+            options=f"-c search_path={self.schema},public",
+        )
+        retriever = PostgresPolicyRetriever(
+            scoped_dsn,
+            evaluation_release_id=release_id,
+            strict_embedding=True,
+        )
+        with patch(
+            "rag.embedder.Embedder",
+            return_value=DeterministicEmbedder(),
+        ):
+            snapshot = retriever.preflight_evaluation(
+                release_id
+            )
+
+        self.assertEqual(
+            snapshot["embedding_model"],
+            "deterministic-test",
+        )
+        self.assertEqual(
+            [item["doc_id"] for item in snapshot["documents"]],
+            ["doc-eval-preflight"],
+        )
+        result = retriever._retrieve_sync(
+            PolicyRetrievalQuery(
+                principal_id="principal-eval",
+                query_text="外语单科",
+                scope=ApplicabilityScope(
+                    "湖南", 2025, "物理类", "本科批"
+                ),
+                release_id=release_id,
+                mode="keyword",
+                school_ids=("30",),
+                document_types=("charter",),
+            )
+        )
+        self.assertEqual(result.status, "FOUND")
 
     def test_policy_snapshot_time_overrides_runtime_clock(self):
         release_id = self._seed_release("rel-snapshot-time")

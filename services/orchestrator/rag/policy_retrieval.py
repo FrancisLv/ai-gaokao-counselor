@@ -257,12 +257,32 @@ class RetrievePolicy:
     _SUPPORTED_CATEGORIES = frozenset({"物理类", "历史类", "不限"})
     _SUPPORTED_BATCHES = frozenset({"本科批", "不限"})
 
-    def __init__(self, conn, embedder=None, today=None, reranker=None) -> None:
+    def __init__(
+        self,
+        conn,
+        embedder=None,
+        today=None,
+        reranker=None,
+        *,
+        evaluation_release_id: str | None = None,
+        fail_on_vector_unavailable: bool = False,
+    ) -> None:
         self._conn = conn
         self._embedder = embedder
         self._reranker = reranker
         self._today = today or (
             lambda: datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        )
+        cleaned_evaluation_release_id = str(
+            evaluation_release_id or ""
+        ).strip()
+        self._evaluation_release_id = (
+            cleaned_evaluation_release_id
+            if cleaned_evaluation_release_id
+            else None
+        )
+        self._fail_on_vector_unavailable = bool(
+            fail_on_vector_unavailable
         )
 
     def retrieve(self, query: PolicyRetrievalQuery) -> PolicyRetrievalResult:
@@ -274,6 +294,19 @@ class RetrievePolicy:
                         "REPEATABLE READ, READ ONLY"
                     )
                 return self._retrieve_in_snapshot(query)
+        except psycopg.Error as exc:
+            raise PolicyRetrievalError(
+                "RETRIEVAL_UNAVAILABLE",
+                "policy retrieval database is unavailable",
+            ) from exc
+
+    def retrieve_in_read_only_transaction(
+        self,
+        query: PolicyRetrievalQuery,
+    ) -> PolicyRetrievalResult:
+        """在调用方已建立的只读快照事务内执行一次完整检索。"""
+        try:
+            return self._retrieve_in_snapshot(query)
         except psycopg.Error as exc:
             raise PolicyRetrievalError(
                 "RETRIEVAL_UNAVAILABLE",
@@ -315,11 +348,19 @@ class RetrievePolicy:
                 "policy retrieval database is unavailable",
             ) from exc
 
-        if (
-            release is None
-            or release["status"] != "PUBLISHED"
-            or release["revoked_at"] is not None
-        ):
+        release_available = (
+            release is not None
+            and release["revoked_at"] is None
+            and (
+                release["status"] == "PUBLISHED"
+                or (
+                    release["status"] == "STAGING"
+                    and query.release_id
+                    == self._evaluation_release_id
+                )
+            )
+        )
+        if not release_available:
             return PolicyRetrievalResult(
                 status="RELEASE_UNAVAILABLE",
                 release_id=query.release_id,
@@ -443,12 +484,20 @@ class RetrievePolicy:
                 )
                 relevance_filtered_count += vector_filtered
             except PolicyRetrievalError as exc:
-                if exc.reason != "VECTOR_UNAVAILABLE":
+                if (
+                    exc.reason != "VECTOR_UNAVAILABLE"
+                    or self._fail_on_vector_unavailable
+                ):
                     raise
                 vector_rows = []
                 vector_available = False
                 degraded_reason = "VECTOR_UNAVAILABLE"
-            except psycopg.Error:
+            except psycopg.Error as exc:
+                if self._fail_on_vector_unavailable:
+                    raise PolicyRetrievalError(
+                        "VECTOR_UNAVAILABLE",
+                        "vector retrieval is required for this evaluation",
+                    ) from exc
                 vector_rows = []
                 vector_available = False
                 degraded_reason = "VECTOR_UNAVAILABLE"

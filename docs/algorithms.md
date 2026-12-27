@@ -191,7 +191,11 @@ provider-backed 执行，不能只凭一条真实调用混入其余 fixture。�
 每次读取都会重建 live 快照并与 manifest 逐项比对，旧 release 无快照时政策
 检索失败关闭，不能退回查询最新向量。真实 2025 验收语料通过
 `scripts/load_real_policy_snapshot.py` 非破坏性装载为独立 STAGING 政策快照，
-再由 `versioned-release-prepare` 绑定到新的业务 release。
+再由 `versioned-release-prepare` 绑定到新的业务 release。正常在线检索只接受
+`PUBLISHED`；仅显式绑定精确评测 release 的授权 STAGING 真实评测可读取
+`STAGING`，且严格模式缺少 embedding 或向量路失败时直接终止，不退化为关键字结果。
+政策样本的正式评测目录通过 `scripts/bind_report_explain_eval_release.py` 绑定到
+目标 STAGING 快照，验证已审阅条款后固化真实 `evidence_id` / `fact_ref`。
 
 ### 输出结果
 

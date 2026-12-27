@@ -3,17 +3,22 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date
+from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
 
 from app.run_lifecycle.historical_demo import parse_historical_demo
 from app.run_lifecycle.models import RunLifecycleError
+from eval.policy_snapshot import PolicySnapshotError
 from rag.policy_retrieval import (
     PolicyRetrievalError,
     PolicyRetrievalQuery,
     PolicyRetrievalResult,
     RetrievePolicy,
+)
+from rag.policy_snapshot_binding import (
+    verify_release_policy_snapshot,
 )
 
 
@@ -26,10 +31,21 @@ class PostgresPolicyRetriever:
         *,
         embedding_model: str | None = None,
         as_of: date | None = None,
+        evaluation_release_id: str | None = None,
+        strict_embedding: bool = False,
     ) -> None:
         self._dsn = dsn
         self._embedding_model = embedding_model
         self._as_of = as_of
+        cleaned_evaluation_release_id = str(
+            evaluation_release_id or ""
+        ).strip()
+        self._evaluation_release_id = (
+            cleaned_evaluation_release_id
+            if cleaned_evaluation_release_id
+            else None
+        )
+        self._strict_embedding = bool(strict_embedding)
         self._embedder = None
 
     async def retrieve(
@@ -47,7 +63,10 @@ class PostgresPolicyRetriever:
         try:
             # manifest 与实际检索共用同一只读快照，不能只保护 manifest 查询。
             with conn.transaction():
-                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute(
+                    "SET TRANSACTION ISOLATION LEVEL "
+                    "REPEATABLE READ, READ ONLY"
+                )
                 return self._retrieve_in_read_only_transaction(conn, query)
         finally:
             conn.close()
@@ -74,21 +93,132 @@ class PostgresPolicyRetriever:
                 if as_of is not None
                 else None
             ),
-        ).retrieve(query)
+            evaluation_release_id=(
+                self._evaluation_release_id
+                if query.release_id == self._evaluation_release_id
+                else None
+            ),
+            fail_on_vector_unavailable=self._strict_embedding,
+        ).retrieve_in_read_only_transaction(query)
+
+    def preflight_evaluation(
+        self,
+        release_id: str,
+    ) -> dict[str, Any]:
+        """在真实模型调用前校验评测 release、快照和 embedding。"""
+        if (
+            not self._strict_embedding
+            or self._evaluation_release_id != release_id
+        ):
+            raise ValueError(
+                "评测预检必须绑定唯一 release 并启用严格 embedding"
+            )
+        conn = psycopg.connect(self._dsn, row_factory=dict_row)
+        try:
+            with conn.transaction():
+                conn.execute(
+                    "SET TRANSACTION ISOLATION LEVEL "
+                    "REPEATABLE READ, READ ONLY"
+                )
+                release = conn.execute(
+                    """
+                    SELECT status, revoked_at, manifest
+                    FROM release
+                    WHERE release_id = %s
+                    """,
+                    (release_id,),
+                ).fetchone()
+                if (
+                    release is None
+                    or release["status"] != "STAGING"
+                    or release["revoked_at"] is not None
+                ):
+                    raise PolicyRetrievalError(
+                        "RELEASE_UNAVAILABLE",
+                        "真实评测只接受未撤销的 STAGING release",
+                    )
+                try:
+                    snapshot = verify_release_policy_snapshot(
+                        conn,
+                        release_id,
+                        release["manifest"],
+                    )
+                except PolicySnapshotError as exc:
+                    raise PolicyRetrievalError(
+                        "RETRIEVAL_CONFIG_MISMATCH",
+                        str(exc),
+                    ) from exc
+                if snapshot is None:
+                    raise PolicyRetrievalError(
+                        "RETRIEVAL_CONFIG_MISMATCH",
+                        "目标 STAGING release 缺少政策快照",
+                    )
+                if not snapshot["documents"]:
+                    raise PolicyRetrievalError(
+                        "RETRIEVAL_CONFIG_MISMATCH",
+                        "目标 STAGING release 的政策快照没有文档",
+                    )
+        except PolicyRetrievalError:
+            raise
+        except psycopg.Error as exc:
+            raise PolicyRetrievalError(
+                "RETRIEVAL_UNAVAILABLE",
+                "真实评测政策快照预检无法连接数据库",
+            ) from exc
+        finally:
+            conn.close()
+
+        snapshot_model = str(snapshot["embedding_model"])
+        if (
+            self._embedding_model is not None
+            and self._embedding_model != snapshot_model
+        ):
+            raise PolicyRetrievalError(
+                "INDEX_MODEL_MISMATCH",
+                "配置的 embedding 模型与 release 快照不一致",
+            )
+        try:
+            embedder = self._create_embedder(snapshot_model)
+        except Exception as exc:
+            raise PolicyRetrievalError(
+                "VECTOR_UNAVAILABLE",
+                "release 绑定的 embedding 模型无法加载",
+            ) from exc
+        if (
+            getattr(embedder, "model_name", None) != snapshot_model
+            or getattr(embedder, "dim", None)
+            != snapshot["embedding_dim"]
+        ):
+            raise PolicyRetrievalError(
+                "INDEX_MODEL_MISMATCH",
+                "已加载的 embedding 模型与 release 快照不一致",
+            )
+        self._embedding_model = snapshot_model
+        self._embedder = embedder
+        return snapshot
+
+    @staticmethod
+    def _create_embedder(model_name: str):
+        from rag.embedder import Embedder
+
+        return Embedder(model_name=model_name)
 
     def _ensure_embedder(self, mode: str) -> None:
-        if (
-            mode not in {"hybrid", "vector"}
-            or self._embedder is not None
-            or not self._embedding_model
-        ):
+        if mode not in {"hybrid", "vector"} or self._embedder is not None:
+            return
+        if not self._embedding_model:
+            if self._strict_embedding:
+                raise PolicyRetrievalError(
+                    "VECTOR_UNAVAILABLE",
+                    "query embedding model is not configured",
+                )
             return
         try:
-            from rag.embedder import Embedder
-
-            self._embedder = Embedder(model_name=self._embedding_model)
+            self._embedder = self._create_embedder(
+                self._embedding_model
+            )
         except Exception as exc:
-            if mode == "vector":
+            if self._strict_embedding or mode == "vector":
                 raise PolicyRetrievalError(
                     "VECTOR_UNAVAILABLE",
                     "query embedding model could not be loaded",
