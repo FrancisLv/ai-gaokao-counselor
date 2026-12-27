@@ -1556,6 +1556,99 @@ class ReportExplanationContractTests(unittest.TestCase):
                     2025,
                 )
 
+    def test_policy_hard_major_list_requires_candidate_match(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        candidate = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:4427|（108）"
+        )
+        candidate["school_id"] = "293"
+        release_id = payload["release_id"]
+        excerpt = (
+            "【第六章 录取体检标准】\n"
+            "学校录取考生的体检标准按照教育部、卫生部、中国残疾人"
+            "联合会颁布的《普通高等学校招生体检工作指导意见》和"
+            "《教育部办公厅卫生部办公厅关于普通高等学校招生学生"
+            "入学身体检查取消乙肝项目检测有关问题的通知》的有关规定"
+            "执行。对于残障考生，若其生活能够自理，符合所报专业要求，"
+            "且高考成绩达到录取标准，予以正常录取。\n"
+            "1.不招色盲的专业：美术学、环境设计、产品设计、数字媒体"
+            "艺术、天文学、地理科学、人文地理与城乡规划、地理信息科学、"
+            "遥感科学与技术、建筑学、城乡规划。\n"
+            "2.不招色盲色弱的专业：化学、化学工程与工艺、生物科学、"
+            "生物制药、应用心理学、学前教育、特殊教育、体育教育、"
+            "环境工程。\n"
+            "3.不招单色识别不全者的专业：人工智能、计算机科学与技术、"
+            "软件工程、网络工程。"
+        )
+        base = policy_evidence(
+            evidence_id="evidence-gzhu-108-color",
+            release_id=release_id,
+            school_id="293",
+            title="广州大学2025年夏季高考招生章程",
+            section_path="第六章 录取体检标准 > 第三十条~第三十一条",
+            excerpt=excerpt,
+        )
+        evidence = replace(
+            base,
+            document=replace(
+                base.document,
+                issuer="广州大学",
+                issuer_id="school-293",
+            ),
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                None,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="广州大学 108专业组对色盲考生有哪些限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        answer = outcome.payload["answer"]
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertIn("1.不招色盲的专业", answer)
+        self.assertIn("建筑学", answer)
+        self.assertNotIn("2.不招色盲色弱的专业", answer)
+        self.assertNotIn("学前教育", answer)
+        self.assertNotIn("环境工程", answer)
+
     def test_policy_answer_recovers_grounded_fact_copy_with_digits(
         self,
     ):

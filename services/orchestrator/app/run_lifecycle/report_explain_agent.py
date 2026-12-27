@@ -298,6 +298,20 @@ _POLICY_GENERAL_SCOPE_RESTRICTION_PATTERN = re.compile(
     r"(?:不得|不能|不予|不接收|不接受|不招|限报|限招|"
     r"须|必须|只招|谨慎|慎重|建议)"
 )
+_POLICY_GENERAL_SCOPE_REFERENCE_PATTERN = re.compile(
+    r"所有专业|全部专业|各专业|任何专业|"
+    r"其他专业|其它专业|其余专业"
+)
+_POLICY_EXCEPTION_SCOPE_PATTERN = re.compile(
+    r"除.{0,120}?外.{0,12}(?:其余|其他|其它)专业"
+)
+_POLICY_MAJOR_LIST_COLON_PATTERN = re.compile(
+    r"专业\s*[：:]"
+)
+_POLICY_SINGLE_MAJOR_RESTRICTION_PATTERN = re.compile(
+    r"([\u4e00-\u9fffA-Za-z]{2,12})专业"
+    r"(?=只招|不招|限报|限招|不得|不能|不予|需慎|建议)"
+)
 _POLICY_MAJOR_CATEGORY_PATTERN = re.compile(
     r"([\u4e00-\u9fffA-Za-z]{2,12})类专业"
 )
@@ -6109,6 +6123,50 @@ def _policy_advisory_scope_indices(
     return tuple(sorted(selected))
 
 
+def _policy_sentence_explicitly_excludes_candidates(
+    unit: str,
+    *,
+    candidate_major_names: Sequence[str],
+    major_catalog_classes: Sequence[Mapping[str, str]],
+) -> bool:
+    if _POLICY_ADVISORY_PATTERN.search(unit):
+        return False
+    if _POLICY_HARD_REQUIREMENT_PATTERN.search(unit) is None:
+        return False
+    if any(
+        major in unit
+        for major in candidate_major_names
+        if isinstance(major, str) and major.strip()
+    ):
+        return False
+    if _POLICY_EXCEPTION_SCOPE_PATTERN.search(unit):
+        return False
+    if _POLICY_GENERAL_SCOPE_REFERENCE_PATTERN.search(unit):
+        return False
+    categories = _policy_major_categories(unit)
+    if categories:
+        states = tuple(
+            _policy_category_match_state(
+                category,
+                major_catalog_classes,
+            )
+            for category in categories
+        )
+        return bool(states) and all(
+            state is False for state in states
+        )
+    if (
+        _POLICY_MAJOR_LIST_COLON_PATTERN.search(unit)
+        or (
+            unit.count("、") >= 2
+            and "专业" in unit
+        )
+        or _POLICY_SINGLE_MAJOR_RESTRICTION_PATTERN.search(unit)
+    ):
+        return True
+    return False
+
+
 def _select_policy_paragraphs(
     paragraphs: Sequence[str],
     relevant: Sequence[int],
@@ -6229,6 +6287,14 @@ def _policy_excerpt_for_question(
         return cleaned, False
     flattened = " ".join(paragraphs)
     required_groups = policy_constraint_groups(query_text)
+    eligible = tuple(
+        not _policy_sentence_explicitly_excludes_candidates(
+            unit,
+            candidate_major_names=candidate_major_names,
+            major_catalog_classes=major_catalog_classes,
+        )
+        for unit in paragraphs
+    )
     advisory_scope = _policy_advisory_scope_indices(
         paragraphs,
         required_groups=required_groups,
@@ -6244,7 +6310,8 @@ def _policy_excerpt_for_question(
         numeric_relevant = [
             index
             for index, paragraph in enumerate(paragraphs)
-            if _policy_paragraph_numbers(paragraph)
+            if eligible[index]
+            and _policy_paragraph_numbers(paragraph)
             & numeric_anchors
         ]
         if numeric_relevant:
@@ -6259,7 +6326,8 @@ def _policy_excerpt_for_question(
         relevant = [
             index
             for index, paragraph in enumerate(paragraphs)
-            if policy_constraint_groups(paragraph)
+            if eligible[index]
+            and policy_constraint_groups(paragraph)
             & required_groups
         ]
         if relevant:
@@ -6274,6 +6342,11 @@ def _policy_excerpt_for_question(
         paragraphs,
         candidate_major_names=candidate_major_names,
         academic_unit_names=academic_unit_names,
+    )
+    scope_relevant = tuple(
+        index
+        for index in scope_relevant
+        if eligible[index]
     )
     scope_relevant = tuple(
         sorted({*scope_relevant, *advisory_scope})
