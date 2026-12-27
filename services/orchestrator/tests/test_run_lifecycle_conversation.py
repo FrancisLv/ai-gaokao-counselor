@@ -538,7 +538,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertIn("本报告仅供决策参考。", explanation.limitations)
         self.assertEqual(
             explanation.suggested_followups,
-            ("这份方案的风险是什么？",),
+            ("这份方案包含哪些院校专业组？",),
         )
         self.assertEqual(len(model.plan_requests), 2)
         self.assertEqual(len(model.answer_requests), 1)
@@ -3758,6 +3758,151 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 and "资格限制" in item["text"]
                 for item in recent
             )
+        )
+
+    async def test_suggested_followups_exclude_questions_already_asked(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name=(
+                                "get_candidate_explanation_bundle"
+                            ),
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:1001|03"
+                                ),
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name=(
+                                "get_candidate_explanation_bundle"
+                            ),
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:1001|03"
+                                ),
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.1001.03.identity]]"
+                                "的招生计划数："
+                                "[[fact:candidate.1001.03.plan_count]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=("不支持的问题？",),
+                ),
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.1001.03.identity]]"
+                                "包含以下专业："
+                                "[[fact:candidate.1001.03.majors]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=("不支持的问题？",),
+                ),
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="followup-asked-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-followup-asked",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-followup-asked",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-followup-asked",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="中南大学03专业组的招生计划数是多少？",
+            idempotency_key="followup-asked-first",
+        )
+        await lifecycle.run_due_work_once()
+        first_view = await lifecycle.GetRun(
+            principal_id="principal-followup-asked",
+            run_id=first.run_id,
+        )
+        self.assertEqual(
+            first_view.report_explanation.status,
+            "ANSWERED",
+        )
+        self.assertNotIn(
+            "不支持的问题？",
+            first_view.report_explanation.suggested_followups,
+        )
+
+        second = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-followup-asked",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="中南大学03专业组怎么样？",
+            idempotency_key="followup-asked-second",
+        )
+        await lifecycle.run_due_work_once()
+        second_view = await lifecycle.GetRun(
+            principal_id="principal-followup-asked",
+            run_id=second.run_id,
+        )
+        self.assertEqual(
+            second_view.report_explanation.status,
+            "ANSWERED",
+        )
+        self.assertNotIn(
+            "中南大学 03专业组的招生计划数是多少？",
+            second_view.report_explanation.suggested_followups,
+        )
+        self.assertIn(
+            "中南大学 03专业组的录取风险是什么？",
+            second_view.report_explanation.suggested_followups,
+        )
+        self.assertNotIn(
+            "不支持的问题？",
+            second_view.report_explanation.suggested_followups,
         )
 
     async def test_follow_up_pronoun_does_not_guess_without_previous_candidate(

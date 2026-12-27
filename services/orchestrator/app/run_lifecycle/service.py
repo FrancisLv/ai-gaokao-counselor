@@ -168,6 +168,7 @@ from app.run_lifecycle.report_explain_agent import (
     ReportExplanationAgent,
     ReportExplanationModel,
     ReportToolTrace,
+    apply_supported_followups,
     question_refers_to_previous_report_context,
     question_requires_policy_evidence,
 )
@@ -8868,6 +8869,15 @@ class RunLifecycle:
                 degraded=True,
                 degradation_reason="REPORT_EXPLAIN_INTERNAL_ERROR",
             )
+            result_payload = await apply_supported_followups(
+                result_payload,
+                parent_payload=parent_payload,
+                question=question,
+                conversation_context=conversation_context,
+                release_id=row["release_id"],
+                scope=scope,
+                policy_retriever=self._policy_retriever,
+            )
         result_payload = {
             **result_payload,
             "report_explain_contract_version": (
@@ -9234,12 +9244,46 @@ class RunLifecycle:
                     "text": text,
                 }
             )
+        asked_rows = await (
+            await conn.execute(
+                """
+                SELECT message.content
+                FROM chat_message message
+                JOIN run message_run
+                  ON message_run.run_id = message.run_id
+                WHERE message.session_id = %s
+                  AND message_run.principal_id = %s
+                  AND message_run.parent_result_version = %s
+                  AND message_run.task_kind = 'EXPLAIN_RESULT'
+                  AND message_run.state = 'SUCCEEDED'
+                  AND message_run.run_id <> %s
+                  AND message_run.created_at <= %s
+                  AND message.role = 'USER'
+                  AND message.kind = 'TEXT'
+                ORDER BY message.message_seq DESC
+                LIMIT 50
+                """,
+                (
+                    session_id,
+                    principal_id,
+                    parent_result_version,
+                    current_run_id,
+                    before,
+                ),
+            )
+        ).fetchall()
+        asked_questions: list[str] = []
+        for message in asked_rows:
+            text = str(message["content"] or "").strip()
+            if text and text not in asked_questions:
+                asked_questions.append(text)
         return {
             "recent_messages": recent_messages,
             "previous_explanation": {
                 "candidate_refs": candidate_refs,
                 "evidence_ids": evidence_ids,
             },
+            "asked_questions": asked_questions,
         }
 
     async def _report_explanation_scope(

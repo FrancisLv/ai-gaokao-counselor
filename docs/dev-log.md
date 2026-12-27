@@ -18140,3 +18140,49 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
 - 验收前端 `com.francis.ai-gaokao-spec135.frontend` 已切换到
   `/private/tmp/ai-gaokao-spec-141-integration/frontend` 的 Vite 服务，监听 `5173`，
   首页返回 HTTP 200；在线模块确认已不包含“安全降级内容”和内部降级标识。
+
+## 546. 轻量服务端推荐追问
+
+**日期与范围**：2026-12-27。Francis 确认采用“轻量保留”方案：保留推荐追问入口，
+但由服务端按当前上下文和能力白名单生成，不投入完整的推荐意图注册表或动态模型
+推荐框架。本轮不修改 Prompt、Schema、Release 和真实评测集。
+
+### 背景
+
+- 现状中 `suggested_followups` 由回答模型和确定性骨架直接生成，前端原样展示；
+  “是否可以回答”没有和服务端能力绑定。
+- 验收库实际记录中出现过 `如何降低滑档风险？`，点击后返回
+  `ANSWERED degraded=true CANDIDATE_NOT_RESOLVED` 或 `INSUFFICIENT_EVIDENCE`；
+  还出现过推荐同一问题、方案修改建议和“提供更多历史录取数据”等超出当前只读报告
+  解释能力的内容。
+- 当前报告解释只支持报告概览、候选事实、绑定政策证据和证据详情四类只读能力；
+  方案修改是独立的“调整当前方案”操作。
+
+### 实现
+
+- `report_explain_agent.py` 新增服务端推荐追问生成与覆盖：
+  - 只有 `status=ANSWERED` 且 `degraded=false` 才生成；
+  - 候选级回答从录取风险、资格限制、组内专业、招生计划数、历史录取数据中选择
+    2–3 个，使用完整“学校 专业组”标签；
+  - 资格限制仅在目标 release 的政策快照存在该学校当前适用域章程时出现；
+  - 方案级回答只使用方案风险、待核验数据和院校专业组清单；
+  - 排除当前问题、本会话已问问题和重复项，无合格项时返回空列表；
+  - 模型返回的 `suggested_followups` 会被服务端结果覆盖，不作为用户可见推荐。
+- `app/run_lifecycle/policy.py` 增加只读
+  `has_bound_policy_document(release_id, school_id, scope)`，基于 release manifest
+  的已签核政策快照检查章程覆盖，不触发模型调用。
+- `app/run_lifecycle/service.py` 的最近解释上下文增加 `asked_questions`（仅用于
+  服务端推荐去重，不发送给模型），异常兜底路径也统一经过推荐追问生成器。
+- `GLOSSARY.md` 明确“推荐追问”和“推荐操作”的区别；`run-lifecycle` 和
+  `report-policy-qa` 契约补充服务端生成规则。
+
+### 验证
+
+- `test_report_explanation_contract`：41/41 通过；
+- `test_run_lifecycle_conversation`（隔离测试库）：71/71 通过；
+- `make py-check py-test` 通过：orchestrator 705 项、scripts 804 项通过（数据库相关
+  按未配置跳过）；
+- 验收库真实报告的只读验证结果：
+  - 稳档问题：`录取风险`、`资格限制`、`组内专业`；
+  - 资格限制问题：`录取风险`、`组内专业`、`招生计划数`；
+  - 不再返回“如何降低滑档风险？”等未注册能力问题。

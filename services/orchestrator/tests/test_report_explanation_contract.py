@@ -2474,7 +2474,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                     outcome.payload["answer"],
                 )
 
-    def test_policy_answer_allows_question_form_followups(self):
+    def test_policy_answer_ignores_model_followups_for_supported_templates(
+        self,
+    ):
         from app.run_lifecycle.report_explain_agent import (
             ReportAnswerBlockDraft,
             ReportAnswerDraft,
@@ -2568,9 +2570,227 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(
             outcome.payload["suggested_followups"],
             [
-                "有没有资格限制？",
-                "我可以报考吗？",
+                "北京工业大学 203专业组的录取风险是什么？",
+                "北京工业大学 203专业组的招生计划数是多少？",
+                "北京工业大学 203专业组的历史录取数据如何？",
             ],
+        )
+
+    def test_supported_followups_use_whitelist_and_policy_coverage(self):
+        from app.run_lifecycle.report_explain_agent import (
+            apply_supported_followups,
+        )
+
+        payload = _load_v026_bound_parent_payload()
+        release_id = payload["release_id"]
+        scope = {
+            "province": "湖南",
+            "application_year": "2025",
+            "category": "物理类",
+            "batch": "本科批",
+        }
+        base = {
+            "status": "ANSWERED",
+            "degraded": False,
+            "candidate_refs": ["candidate:5001|（203）"],
+            "fact_refs": [],
+        }
+
+        class Retriever:
+            def __init__(self, available: bool):
+                self.available = available
+                self.calls = []
+
+            async def has_bound_policy_document(self, **kwargs):
+                self.calls.append(kwargs)
+                return self.available
+
+        covered = Retriever(True)
+        output = asyncio.run(
+            apply_supported_followups(
+                base,
+                parent_payload=payload,
+                question="为什么北京工业大学 203专业组属于稳档？",
+                conversation_context=None,
+                release_id=release_id,
+                scope=scope,
+                policy_retriever=covered,
+            )
+        )
+        self.assertEqual(
+            output["suggested_followups"],
+            [
+                "北京工业大学 203专业组的录取风险是什么？",
+                "北京工业大学 203专业组有哪些资格限制？",
+                "北京工业大学 203专业组包含哪些专业？",
+            ],
+        )
+        self.assertEqual(covered.calls[0]["school_id"], "30")
+
+        uncovered = Retriever(False)
+        output = asyncio.run(
+            apply_supported_followups(
+                base,
+                parent_payload=payload,
+                question="为什么北京工业大学 203专业组属于稳档？",
+                conversation_context=None,
+                release_id=release_id,
+                scope=scope,
+                policy_retriever=uncovered,
+            )
+        )
+        self.assertEqual(
+            output["suggested_followups"],
+            [
+                "北京工业大学 203专业组的录取风险是什么？",
+                "北京工业大学 203专业组包含哪些专业？",
+                "北京工业大学 203专业组的招生计划数是多少？",
+            ],
+        )
+
+    def test_supported_followups_dedupe_and_hide_when_unsafe(self):
+        from app.run_lifecycle.report_explain_agent import (
+            apply_supported_followups,
+        )
+
+        payload = _load_v026_bound_parent_payload()
+        release_id = payload["release_id"]
+        scope = {
+            "province": "湖南",
+            "application_year": "2025",
+            "category": "物理类",
+            "batch": "本科批",
+        }
+
+        class Retriever:
+            async def has_bound_policy_document(self, **kwargs):
+                return True
+
+        output = asyncio.run(
+            apply_supported_followups(
+                {
+                    "status": "ANSWERED",
+                    "degraded": False,
+                    "candidate_refs": [
+                        "candidate:5001|（203）",
+                    ],
+                    "fact_refs": [],
+                },
+                parent_payload=payload,
+                question="北京工业大学 203专业组的录取风险是什么？",
+                conversation_context={
+                    "asked_questions": [
+                        "北京工业大学 203专业组包含哪些专业？",
+                    ],
+                },
+                release_id=release_id,
+                scope=scope,
+                policy_retriever=Retriever(),
+            )
+        )
+        self.assertEqual(
+            output["suggested_followups"],
+            [
+                "北京工业大学 203专业组有哪些资格限制？",
+                "北京工业大学 203专业组的招生计划数是多少？",
+                "北京工业大学 203专业组的历史录取数据如何？",
+            ],
+        )
+
+        for result in (
+            {
+                "status": "INSUFFICIENT_EVIDENCE",
+                "degraded": False,
+                "candidate_refs": [
+                    "candidate:5001|（203）",
+                ],
+                "fact_refs": [],
+            },
+            {
+                "status": "ANSWERED",
+                "degraded": True,
+                "candidate_refs": [
+                    "candidate:5001|（203）",
+                ],
+                "fact_refs": [],
+            },
+        ):
+            hidden = asyncio.run(
+                apply_supported_followups(
+                    result,
+                    parent_payload=payload,
+                    question="北京工业大学 203专业组有哪些资格限制？",
+                    conversation_context=None,
+                    release_id=release_id,
+                    scope=scope,
+                    policy_retriever=Retriever(),
+                )
+            )
+            self.assertEqual(
+                hidden["suggested_followups"],
+                [],
+            )
+
+    def test_plan_followups_are_contextual_and_not_repeating(self):
+        from app.run_lifecycle.report_explain_agent import (
+            apply_supported_followups,
+        )
+
+        payload = _load_v026_bound_parent_payload()
+
+        output = asyncio.run(
+            apply_supported_followups(
+                {
+                    "status": "ANSWERED",
+                    "degraded": False,
+                    "candidate_refs": [],
+                    "fact_refs": [],
+                },
+                parent_payload=payload,
+                question="这份方案怎么看？",
+                conversation_context=None,
+                release_id=payload["release_id"],
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+                policy_retriever=None,
+            )
+        )
+        self.assertEqual(
+            output["suggested_followups"],
+            [
+                "这份方案最重要的风险提示是什么？",
+                "这份方案包含哪些院校专业组？",
+            ],
+        )
+
+        repeated = asyncio.run(
+            apply_supported_followups(
+                {
+                    "status": "ANSWERED",
+                    "degraded": False,
+                    "candidate_refs": [],
+                    "fact_refs": [],
+                },
+                parent_payload=payload,
+                question="这份方案最重要的风险提示是什么？",
+                conversation_context=None,
+                release_id=payload["release_id"],
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+                policy_retriever=None,
+            )
+        )
+        self.assertEqual(
+            repeated["suggested_followups"],
+            ["这份方案包含哪些院校专业组？"],
         )
 
     def test_policy_terms_force_retrieval_with_stable_school_identity(self):

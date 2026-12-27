@@ -12,7 +12,10 @@ from psycopg.rows import dict_row
 
 from app.run_lifecycle.historical_demo import parse_historical_demo
 from app.run_lifecycle.models import RunLifecycleError
-from eval.policy_snapshot import PolicySnapshotError
+from eval.policy_snapshot import (
+    PolicySnapshotError,
+    parse_release_policy_snapshot,
+)
 from rag.policy_retrieval import (
     ApplicabilityScope,
     PolicyRetrievalError,
@@ -59,6 +62,132 @@ class PostgresPolicyRetriever:
         query: PolicyRetrievalQuery,
     ) -> PolicyRetrievalResult:
         return await asyncio.to_thread(self._retrieve_sync, query)
+
+    async def has_bound_policy_document(
+        self,
+        *,
+        release_id: str,
+        school_id: str,
+        scope: ApplicabilityScope,
+    ) -> bool:
+        """只读判断目标 release 是否有该学校当前范围内的章程快照。"""
+        return await asyncio.to_thread(
+            self._has_bound_policy_document_sync,
+            release_id,
+            school_id,
+            scope,
+        )
+
+    def _has_bound_policy_document_sync(
+        self,
+        release_id: str,
+        school_id: str,
+        scope: ApplicabilityScope,
+    ) -> bool:
+        school = str(school_id or "").strip()
+        application_year = scope.application_year
+        if not school or application_year is None:
+            return False
+        conn = psycopg.connect(self._dsn, row_factory=dict_row)
+        try:
+            with open_read_only_snapshot(conn):
+                row = conn.execute(
+                    """
+                    SELECT manifest, revoked_at
+                    FROM release
+                    WHERE release_id = %s
+                    """,
+                    (release_id,),
+                ).fetchone()
+                if row is None or row["revoked_at"] is not None:
+                    return False
+                try:
+                    snapshot = parse_release_policy_snapshot(
+                        row["manifest"]
+                    )
+                except ValueError:
+                    return False
+                if snapshot is None:
+                    return False
+                try:
+                    policy_as_of = date.fromisoformat(
+                        str(snapshot["policy_as_of"])
+                    )
+                except (KeyError, TypeError, ValueError):
+                    return False
+                for document in snapshot.get("documents", ()):
+                    if (
+                        document.get("school_id") != school
+                        or document.get("document_type")
+                        != "charter"
+                        or int(document.get("chunk_count") or 0) < 1
+                    ):
+                        continue
+                    for applicability in document.get(
+                        "applicability", ()
+                    ):
+                        regions = set(
+                            applicability.get("regions") or ()
+                        )
+                        categories = set(
+                            applicability.get("categories") or ()
+                        )
+                        batches = set(
+                            applicability.get("batches") or ()
+                        )
+                        if (
+                            "全国" not in regions
+                            and scope.province not in regions
+                        ):
+                            continue
+                        if (
+                            scope.category != "不限"
+                            and "不限" not in categories
+                            and scope.category not in categories
+                        ):
+                            continue
+                        if (
+                            scope.batch != "不限"
+                            and "不限" not in batches
+                            and scope.batch not in batches
+                        ):
+                            continue
+                        try:
+                            valid_from = date.fromisoformat(
+                                str(applicability["valid_from"])
+                            )
+                            raw_valid_to = applicability.get(
+                                "valid_to"
+                            )
+                            valid_to = (
+                                date.fromisoformat(
+                                    str(raw_valid_to)
+                                )
+                                if raw_valid_to
+                                else None
+                            )
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        if (
+                            valid_from.year > application_year
+                            or (
+                                valid_to is not None
+                                and valid_to.year
+                                < application_year
+                            )
+                        ):
+                            continue
+                        if valid_from > policy_as_of or (
+                            valid_to is not None
+                            and policy_as_of > valid_to
+                        ):
+                            continue
+                        return True
+                return False
+        except (psycopg.Error, OSError):
+            return False
+        finally:
+            conn.close()
 
     async def academic_unit_names(
         self,

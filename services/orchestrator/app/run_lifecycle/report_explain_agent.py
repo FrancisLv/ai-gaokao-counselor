@@ -1531,6 +1531,57 @@ class ReportExplanationAgent:
             CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
         ),
     ) -> ReportExplanationOutcome:
+        outcome = await self._explain(
+            result_version=result_version,
+            parent_result_version=parent_result_version,
+            principal_id=principal_id,
+            session_id=session_id,
+            run_id=run_id,
+            release_id=release_id,
+            question=question,
+            parent_payload=parent_payload,
+            scope=scope,
+            eligibility_artifact=eligibility_artifact,
+            applicable_as_of=applicable_as_of,
+            conversation_context=conversation_context,
+            report_explain_contract_version=(
+                report_explain_contract_version
+            ),
+        )
+        return ReportExplanationOutcome(
+            payload=await apply_supported_followups(
+                outcome.payload,
+                parent_payload=parent_payload,
+                question=question,
+                conversation_context=conversation_context,
+                release_id=release_id,
+                scope=scope,
+                policy_retriever=self._policy_retriever,
+            ),
+            decision_rounds=outcome.decision_rounds,
+            tool_calls_used=outcome.tool_calls_used,
+            tool_trace=outcome.tool_trace,
+        )
+
+    async def _explain(
+        self,
+        *,
+        result_version: UUID,
+        parent_result_version: UUID,
+        principal_id: str,
+        session_id: UUID,
+        run_id: UUID,
+        release_id: str,
+        question: str,
+        parent_payload: Mapping[str, Any],
+        scope: Mapping[str, str],
+        eligibility_artifact: Mapping[str, Any] | None = None,
+        applicable_as_of: date | None = None,
+        conversation_context: Mapping[str, Any] | None = None,
+        report_explain_contract_version: str = (
+            CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
+        ),
+    ) -> ReportExplanationOutcome:
         contract = report_explain_prompt_contract(
             report_explain_contract_version
         )
@@ -6742,6 +6793,320 @@ def _normalize_conversation_context(
 
 def question_requires_policy_evidence(question: str) -> bool:
     return _POLICY_QUESTION_PATTERN.search(question) is not None
+
+
+_FOLLOWUP_MAX_COUNT = 3
+_FOLLOWUP_MAJOR_PATTERN = re.compile(
+    r"(?:包含|开设|设有哪些|有哪些).{0,6}专业|"
+    r"专业(?:有哪些|包含哪些)"
+)
+_FOLLOWUP_PLAN_COUNT_PATTERN = re.compile(r"招生计划|计划数")
+_FOLLOWUP_HISTORY_PATTERN = re.compile(
+    r"历史(?:录取)?数据|历年录取|往年录取|历史录取"
+)
+_FOLLOWUP_PLAN_DATA_GAP_PATTERN = re.compile(
+    r"待核验|未核验|数据缺口"
+)
+_FOLLOWUP_PLAN_GROUPS_PATTERN = re.compile(
+    r"哪些院校|哪些专业组|包含哪些院校"
+)
+_FOLLOWUP_PUNCTUATION_PATTERN = re.compile(
+    r"[\s，。；：,.!?！？、（）()\[\]【】“”\"'—\-…]+"
+)
+
+
+async def apply_supported_followups(
+    payload: Mapping[str, Any],
+    *,
+    parent_payload: Mapping[str, Any],
+    question: str,
+    conversation_context: Mapping[str, Any] | None,
+    release_id: str,
+    scope: Mapping[str, str],
+    policy_retriever: ReportPolicyRetriever | None,
+) -> dict[str, Any]:
+    """用服务端能力白名单生成回答后的推荐追问。"""
+    updated = dict(payload)
+    if (
+        str(updated.get("status") or "") != "ANSWERED"
+        or bool(updated.get("degraded"))
+    ):
+        updated["suggested_followups"] = []
+        return updated
+
+    report = _mapping(parent_payload.get("report"))
+    sections = _mapping_sequence(report.get("sections"))
+    conversation_memory = _normalize_conversation_context(
+        conversation_context
+    )
+    resolution = _resolve_candidate_question(
+        question,
+        parent_payload,
+        previous_candidate_refs=(
+            conversation_memory.previous_candidate_refs
+        ),
+    )
+    candidate_section = None
+    if resolution.status == "RESOLVED":
+        candidate_section = next(
+            (
+                section
+                for section in sections
+                if str(section.get("section_key") or "").strip()
+                == resolution.candidate_ref
+            ),
+            None,
+        )
+
+    asked_keys = _asked_followup_keys(
+        question,
+        conversation_context,
+    )
+    if candidate_section is not None:
+        candidates = await _candidate_followup_candidates(
+            candidate_section,
+            current_keys=_candidate_followup_keys(question),
+            asked_keys=asked_keys,
+            payload=updated,
+            release_id=release_id,
+            scope=scope,
+            policy_retriever=policy_retriever,
+        )
+    else:
+        candidates = _plan_followup_candidates(
+            report=report,
+            sections=sections,
+            current_keys=_plan_followup_keys(question),
+            asked_keys=asked_keys,
+        )
+
+    selected: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        key = _followup_key(item)
+        if not key or key in seen or key in asked_keys:
+            continue
+        seen.add(key)
+        selected.append(item)
+        if len(selected) >= _FOLLOWUP_MAX_COUNT:
+            break
+    updated["suggested_followups"] = selected
+    return updated
+
+
+def _followup_key(text: str) -> str:
+    return _FOLLOWUP_PUNCTUATION_PATTERN.sub(
+        "",
+        str(text or ""),
+    ).casefold()
+
+
+def _asked_followup_keys(
+    question: str,
+    conversation_context: Mapping[str, Any] | None,
+) -> set[str]:
+    raw_questions: list[str] = [str(question or "")]
+    if isinstance(conversation_context, Mapping):
+        asked = conversation_context.get("asked_questions")
+        if isinstance(asked, Sequence) and not isinstance(
+            asked,
+            (str, bytes, bytearray),
+        ):
+            raw_questions.extend(
+                item
+                for item in asked
+                if isinstance(item, str)
+            )
+        for item in _mapping_sequence(
+            conversation_context.get("recent_messages")
+        ):
+            if str(item.get("role") or "").upper() == "USER":
+                text = item.get("text")
+                if isinstance(text, str):
+                    raw_questions.append(text)
+        previous_question = conversation_context.get(
+            "previous_question"
+        )
+        if isinstance(previous_question, str):
+            raw_questions.append(previous_question)
+    return {
+        key
+        for key in (
+            _followup_key(item) for item in raw_questions
+        )
+        if key
+    }
+
+
+def _candidate_followup_keys(question: str) -> set[str]:
+    keys: set[str] = set()
+    if _CANDIDATE_RISK_QUESTION_PATTERN.search(question):
+        keys.add("risk")
+    if question_requires_policy_evidence(question):
+        keys.add("policy")
+    if _FOLLOWUP_MAJOR_PATTERN.search(question):
+        keys.add("majors")
+    if _FOLLOWUP_PLAN_COUNT_PATTERN.search(question):
+        keys.add("plan_count")
+    if _FOLLOWUP_HISTORY_PATTERN.search(question):
+        keys.add("history")
+    return keys
+
+
+def _plan_followup_keys(question: str) -> set[str]:
+    keys: set[str] = set()
+    if "风险" in question:
+        keys.add("plan_risk")
+    if _FOLLOWUP_PLAN_DATA_GAP_PATTERN.search(question):
+        keys.add("plan_data_gaps")
+    if _FOLLOWUP_PLAN_GROUPS_PATTERN.search(question):
+        keys.add("plan_groups")
+    return keys
+
+
+def _candidate_has_majors(
+    section: Mapping[str, Any],
+) -> bool:
+    return any(
+        str(item.get("major_name") or "").strip()
+        for item in _mapping_sequence(section.get("majors"))
+    )
+
+
+def _candidate_has_plan_count(
+    section: Mapping[str, Any],
+) -> bool:
+    value = _number_or_none(section.get("plan_count"))
+    return value is not None and value > 0
+
+
+def _candidate_has_history(
+    section: Mapping[str, Any],
+) -> bool:
+    return bool(_mapping_sequence(section.get("history")))
+
+
+async def _bound_policy_available(
+    *,
+    section: Mapping[str, Any],
+    payload: Mapping[str, Any],
+    release_id: str,
+    scope: Mapping[str, str],
+    policy_retriever: ReportPolicyRetriever | None,
+) -> bool:
+    if any(
+        str(ref).startswith("policy.evidence.")
+        for ref in _string_tuple(payload.get("fact_refs"))
+    ):
+        return True
+    school_id = str(section.get("school_id") or "").strip()
+    if not school_id or policy_retriever is None:
+        return False
+    checker = getattr(
+        policy_retriever,
+        "has_bound_policy_document",
+        None,
+    )
+    if not callable(checker):
+        return False
+    validated_scope = _validated_policy_scope(scope)
+    if validated_scope is None:
+        return False
+    try:
+        return bool(
+            await checker(
+                release_id=release_id,
+                school_id=school_id,
+                scope=validated_scope,
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _candidate_followup_candidates(
+    section: Mapping[str, Any],
+    *,
+    current_keys: set[str],
+    asked_keys: set[str],
+    payload: Mapping[str, Any],
+    release_id: str,
+    scope: Mapping[str, str],
+    policy_retriever: ReportPolicyRetriever | None,
+) -> list[str]:
+    label = _candidate_label(section)
+    if not label:
+        return []
+    candidates: list[str] = []
+
+    def add(key: str, text: str) -> None:
+        if key in current_keys or _followup_key(text) in asked_keys:
+            return
+        candidates.append(text)
+
+    add("risk", f"{label}的录取风险是什么？")
+    if (
+        "policy" not in current_keys
+        and await _bound_policy_available(
+            section=section,
+            payload=payload,
+            release_id=release_id,
+            scope=scope,
+            policy_retriever=policy_retriever,
+        )
+    ):
+        add("policy", f"{label}有哪些资格限制？")
+    if _candidate_has_majors(section):
+        add("majors", f"{label}包含哪些专业？")
+    if _candidate_has_plan_count(section):
+        add(
+            "plan_count",
+            f"{label}的招生计划数是多少？",
+        )
+    if _candidate_has_history(section):
+        add(
+            "history",
+            f"{label}的历史录取数据如何？",
+        )
+    return candidates
+
+
+def _plan_followup_candidates(
+    *,
+    report: Mapping[str, Any],
+    sections: Sequence[Mapping[str, Any]],
+    current_keys: set[str],
+    asked_keys: set[str],
+) -> list[str]:
+    has_candidates = any(
+        str(section.get("section_key") or "").startswith(
+            "candidate:"
+        )
+        for section in sections
+    )
+    if not has_candidates:
+        return []
+    candidates: list[str] = []
+
+    def add(key: str, text: str) -> None:
+        if key in current_keys or _followup_key(text) in asked_keys:
+            return
+        candidates.append(text)
+
+    add(
+        "plan_risk",
+        "这份方案最重要的风险提示是什么？",
+    )
+    if _string_tuple(report.get("unverified_facts")):
+        add(
+            "plan_data_gaps",
+            "这份方案有哪些待核验数据？",
+        )
+    add(
+        "plan_groups",
+        "这份方案包含哪些院校专业组？",
+    )
+    return candidates
 
 
 def _policy_insufficient_evidence_payload(
