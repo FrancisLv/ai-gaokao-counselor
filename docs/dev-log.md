@@ -17190,3 +17190,45 @@ attempts 执行目标 STAGING release 的真实模型评测，并逐条审阅后
   `candidate_major_names`，并减少 `_validate_policy_model_claims` 的参数团。
 - 同步 `docs/gap-analysis.md` 的 FR-08、FR-09、P2-02 与证据索引，反映 #142/#143
   当前代码现状。
+
+## 525. Ticket #144：v0.2.5 政策评测集与契约回归
+
+**日期与范围**：2026-12-27。从前置签核目录派生报告内招生章程政策问答评测草稿，
+只做确定性 fixture、契约回放和离线回归；不调用真实模型、不修改 active release、
+不修改 `v0.2.4` / 历史目录，也不修改 `report-explain-v3` Prompt/Schema。
+
+### 实现
+
+- 新增 `data/golden/report-explain-hunan-2025-v0.2.5-draft/`：
+  原 `v0.2.4` 的 12 条 `cases.jsonl` 逐字节保持不变，追加 `rex-213`～`rex-220`
+  共 8 条 `policy_evidence` 样本，覆盖北京工业大学、安徽医科大学、湖南农业大学、
+  广州大学的真实 2025 招生章程片段，以及硬性要求/风险提醒、个人资格边界、无证据、
+  2026 年越界和同校多专业组澄清。
+- 新 parent report 为四个真实院校候选固化 `university_id` / `school_id`，保留原
+  6 个候选并新增北京工业大学 102 专业组、安徽医科大学 101 专业组、湖南农业大学
+  112 专业组与广州大学 108 专业组；release 绑定为
+  `rel_report_explain_eval_fixture_v5`。
+- 每条政策样本增加 `scope` 与 `policy_contract`，固定来源条款、证据范围、
+  允许/禁止模式和通过标准；loader 对 v2 `policy_evidence` 样本强制校验 contract
+  结构，并核验 fixture 的 schema、release、案例覆盖、证据身份、来源定位与哈希。
+- 新增 `fixtures/policy-evidence.json`，逐例固定 `FOUND` / `NO_EVIDENCE` 证据；
+  `CONTRACT_STUB` 将 fixture 转换为真实 `PolicyRetrievalResult` 后回放
+  `ReportExplanationAgent`，并传入每例 `scope` 与政策历史时点，不把 golden
+  `reference_answer` 直接当结果。
+- EvalRun 数据集身份新增可选的 `policy_evidence_sha256`，并保留旧 v0.1/v0.2
+  数据集身份，不改变历史 50 条 v1 政策样例的装载行为。
+- 中文审阅稿扩展到 20 条；新增 `report-explain-v025-eval` Makefile 入口；
+  `real-model-baseline-status.json` 明确为 `NOT_RUN`，release gate 为
+  `BLOCKED_CONTRACT_ONLY`。
+
+### 验证
+
+- `make report-explain-v025-eval`：20/20 通过、16 条可回答样本答案质量全部通过，
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`、
+  `authoritative_quality=false`；安全不变量通过率与拒答覆盖率均为 `1.0`。
+- `test_report_explain_eval`：24 项通过（1 项 PostgreSQL 存储用例因未配置 DSN
+  跳过）；`test_run_report_explain_eval` 6 项 CLI 回归全部通过。
+- `make py-check py-test` 通过：orchestrator 666 项、scripts 785 项；数据库集成
+  用例按未配置 DSN 跳过。
+- 确认 `v0.2.4` 与所有历史 golden 目录无改动，新增数据目录的 review / fixture /
+  dataset 哈希均由 manifest 锁定。

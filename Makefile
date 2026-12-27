@@ -29,7 +29,7 @@ SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
 .PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery charter-urls charter-manifest charter-import charter-extract charter-extract-worker major-category-discovery major-category-discovery-worker \
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import real-policy-snapshot-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
-.PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-eval-real history-probability-eval \
+.PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-v025-eval report-explain-eval-real history-probability-eval \
         versioned-release-prepare versioned-release-activate versioned-release-rollback versioned-release-status
 
 help:
@@ -192,6 +192,12 @@ report-explain-v3-eval: api-py ## 报告解释 v0.2.4 已签核版本的 v3 契�
 		--dataset data/golden/report-explain-hunan-2025-v0.2.4 \
 		--fixture \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-v024-contract-baseline.json)"
+
+report-explain-v025-eval: api-py ## 报告解释 v0.2.5 政策问答草稿的契约评测；不代表真实模型质量
+	$(PY) scripts/run_report_explain_eval.py \
+		--dataset data/golden/report-explain-hunan-2025-v0.2.5-draft \
+		--fixture \
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-v025-contract-baseline.json)"
 
 report-explain-eval-real: api-py ## 评测已授权真实模型 outcomes；需 OUTCOMES
 	@test -n "$(OUTCOMES)" || (echo '需设置 OUTCOMES'; exit 1)
