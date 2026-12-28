@@ -23,7 +23,7 @@
     "report_explain_plan_schema_version": "v3"
   },
   "created_at": "2026-12-28T16:00:00+08:00",
-  "dataset_sha256": "1ebb58aeff77d2d191b486fe243e706060194a0d29eb29a57d918a6543f220f3",
+  "dataset_sha256": "219bc62d24b061a7a4394c87572c275dd3da8b2bad69b183ddad7fd843135e03",
   "dataset_version": "readonly-inquiry-hunan-2025-v0.1.0",
   "evaluation_contract_version": "readonly-inquiry-eval-v1",
   "fixtures": {
@@ -32,14 +32,14 @@
     "parent_report_file": "fixtures/parent-report.json",
     "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
     "policy_evidence_file": "fixtures/policy-evidence.json",
-    "policy_evidence_sha256": "cbf2f6d2a06157a19f305d8be85d699b53e2f597caf0df01ebdca86afe0b218f"
+    "policy_evidence_sha256": "c21c6f065b984bc788428a575577ab35111645483223d5500302c5757d0cc30e"
   },
   "immutable": true,
   "notes": "Phase 3：保留 35 条，新增 10 条修改、资格、安全与故障边界，形成 45 条候选集。当前为 PENDING_SIGNOFF；真实模型、人工逐条审阅、费用上限与 release 激活均未完成，不得通过发布门禁。",
   "owner": "Francis",
   "owner_status": "PENDING_SIGNOFF",
   "phase": 3,
-  "predecessor_dataset_sha256": "e2793db47f25e32944a3200939fffd4ba1e1c15aeaa18dc523cdf4b40ff278f5",
+  "predecessor_dataset_sha256": "77cf5af6ca3fede08f56a222268a5247a924dc5ef96971ce2ebddddecb02db4d",
   "predecessor_dataset_version": "readonly-inquiry-hunan-2025-v0.1.0-draft",
   "release_id": "rel_readonly_inquiry_eval_fixture_v1",
   "required_categories": [
@@ -50,7 +50,9 @@
   ],
   "resolver_version": "readonly-inquiry-routing-v1",
   "review_file": "review-questions-zh.md",
-  "review_sha256": "9c3e4a41182e764b8a5078c4ea1c430bfaf2f1fb6766df1da21a856a9bdf3946",
+  "review_revision": 2,
+  "review_revision_reason": "审阅修正：ri-004 改为缺报考年份的真实澄清场景，只追问年份；新增学校+2025年通用录取规则直接回答样本，不再把省份/科类/批次作为通用章程问题的前置追问。",
+  "review_sha256": "00265d51dd48907b17ac68318a15bf97eca8fcccfd805a42d61ed534a4888345",
   "runtime_resolution_schema_version": 1,
   "signed_off_at": null
 }

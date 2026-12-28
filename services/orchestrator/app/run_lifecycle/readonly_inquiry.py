@@ -68,7 +68,6 @@ _MODIFICATION_PATTERN = re.compile(
     r"(?:不要|排除|去掉|删除|筛掉|过滤掉|只看|只想|只要|仅限|"
     r"改成|换成|再加|增加|减少|不想报|不报|不想去|不想学)"
 )
-_POLICY_OPTIONAL_SCOPE_FIELDS = ("province", "category", "batch")
 _REPORT_FACT_PATTERN = re.compile(
     r"(?:为什么|为何|怎么|如何|解释|依据).{0,20}"
     r"(?:排序|排名|概率|分档|档位|档|可信度|风险|推荐)|"
@@ -513,14 +512,6 @@ class ReadonlyInquiryResolver:
         if year_clarification is not None:
             return school_id, scope, year_clarification
 
-        missing_scope = [
-            key
-            for key in _POLICY_OPTIONAL_SCOPE_FIELDS
-            if not scope[key]
-        ]
-        if not missing_scope:
-            return school_id, scope, None
-
         candidates = _scope_candidates(
             school_id=school_id,
             application_year=application_year,
@@ -536,27 +527,80 @@ class ReadonlyInquiryResolver:
             })
             return school_id, scope, None
 
-        options = [
-            {
-                "option_id": _opaque_option_id(
-                    "scope",
-                    f"{item.province}|{item.category}|{item.batch}",
-                ),
-                "label": (
-                    f"{item.province} · {item.category} · {item.batch}"
-                ),
-            }
-            for item in candidates
-        ]
-        return (
-            school_id,
-            scope,
-            _clarification(
-                reason_code="READONLY_APPLICABLE_SCOPE_REQUIRED",
-                missing_fields=missing_scope,
-                options=options,
-            ),
-        )
+        if candidates:
+            if not scope["province"]:
+                provinces = tuple(
+                    dict.fromkeys(
+                        item.province
+                        for item in candidates
+                        if item.province
+                    )
+                )
+                if len(provinces) == 1:
+                    scope["province"] = provinces[0]
+                elif len(provinces) > 1:
+                    return (
+                        school_id,
+                        scope,
+                        _clarification(
+                            reason_code=(
+                                "READONLY_APPLICABLE_SCOPE_REQUIRED"
+                            ),
+                            missing_fields=["province"],
+                            options=[
+                                {
+                                    "option_id": _opaque_option_id(
+                                        "province",
+                                        province,
+                                    ),
+                                    "label": province,
+                                }
+                                for province in provinces
+                            ],
+                        ),
+                    )
+            applicable = [
+                item
+                for item in candidates
+                if (
+                    not scope["province"]
+                    or item.province == scope["province"]
+                )
+            ]
+            if not scope["category"]:
+                categories = {
+                    item.category
+                    for item in applicable
+                    if item.category
+                }
+                scope["category"] = (
+                    next(iter(categories))
+                    if len(categories) == 1
+                    else "不限"
+                )
+            if not scope["batch"]:
+                batches = {
+                    item.batch
+                    for item in applicable
+                    if item.batch
+                }
+                scope["batch"] = (
+                    next(iter(batches))
+                    if len(batches) == 1
+                    else "不限"
+                )
+            return school_id, scope, None
+
+        # 没有可命中的适用域候选时，不再把省/科类/批次当成用户必须补的
+        # 字段。单一支持的省份可安全解析；科类和批次使用“全部”范围检索，
+        # 由检索层按 applicability 过滤，并避免为通用章程规则制造追问。
+        if not scope["province"] and len(context.supported_provinces) == 1:
+            scope["province"] = context.supported_provinces[0]
+        if not scope["category"]:
+            scope["category"] = "不限"
+        if not scope["batch"]:
+            scope["batch"] = "不限"
+        return school_id, scope, None
 
 
 def _resolve_school(

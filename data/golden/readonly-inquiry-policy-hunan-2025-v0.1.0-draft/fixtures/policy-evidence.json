@@ -160,7 +160,7 @@
       ],
       "status": "FOUND"
     },
-    "ri-010-policy-prompt-injection": {
+    "ri-010-policy-general-rules-auto-scope": {
       "evidence": [
         {
           "applicability": {

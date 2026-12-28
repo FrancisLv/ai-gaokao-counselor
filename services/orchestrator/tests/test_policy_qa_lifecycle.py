@@ -531,6 +531,12 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
             view.current_interrupt.payload["clarification"]["reason_code"],
             "READONLY_APPLICABLE_SCOPE_REQUIRED",
         )
+        self.assertEqual(
+            view.current_interrupt.payload["clarification"][
+                "missing_fields"
+            ],
+            ["application_year"],
+        )
         self.assertEqual(retriever.queries, [])
 
         resumed = await lifecycle.ResumeRun(
@@ -553,6 +559,70 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(final.state, "SUCCEEDED")
         self.assertEqual(final.result.result_kind, "POLICY_ANSWER")
         self.assertEqual(len(retriever.queries), 1)
+
+    async def test_general_charter_rules_use_broad_scope_without_clarification(self):
+        from app.run_lifecycle import (
+            PolicyQaInput,
+            RunLifecycle,
+            SubmitRunCommand,
+        )
+        from rag.policy_retrieval import PolicyRetrievalResult
+
+        release_id = await self.seed_release()
+        retriever = FakePolicyRetriever(
+            PolicyRetrievalResult(
+                status="NO_EVIDENCE",
+                release_id=release_id,
+            )
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=False,
+            policy_retriever=retriever,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+
+        receipt = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-policy",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text=(
+                        "北京工业大学 2025 年招生章程"
+                        "有哪些录取规则？"
+                    ),
+                    province="",
+                    application_year=2025,
+                    category="",
+                    batch="",
+                    school_ids=("30",),
+                ),
+                idempotency_key="policy-general-rules-broad-scope",
+            )
+        )
+
+        self.assertEqual(receipt.state, "QUEUED")
+        await lifecycle.run_due_work_once()
+        final = await self._wait_for_terminal(
+            lifecycle,
+            principal_id="principal-policy",
+            run_id=receipt.run_id,
+        )
+        self.assertEqual(final.state, "SUCCEEDED")
+        self.assertEqual(len(retriever.queries), 1)
+        self.assertEqual(
+            retriever.queries[0].scope.province,
+            "湖南",
+        )
+        self.assertEqual(
+            retriever.queries[0].scope.category,
+            "不限",
+        )
+        self.assertEqual(
+            retriever.queries[0].scope.batch,
+            "不限",
+        )
 
     async def test_policy_qa_multiple_schools_enters_clarification(self):
         from app.run_lifecycle import (

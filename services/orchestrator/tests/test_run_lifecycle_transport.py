@@ -212,9 +212,9 @@ class RunLifecycleGrpcTests(RunLifecyclePostgresTest):
             clarification.reason_code,
             "READONLY_APPLICABLE_SCOPE_REQUIRED",
         )
-        self.assertIn(
-            "application_year",
+        self.assertEqual(
             list(clarification.missing_fields),
+            ["application_year"],
         )
         self.assertIn("报考年份", clarification.question)
 

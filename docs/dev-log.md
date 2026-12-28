@@ -18673,7 +18673,7 @@ STAGING release，#150 保持未关闭。
 - `scripts/tests/test_run_readonly_inquiry_eval.py` 3 项通过，三阶段 CLI 均输出
   `BLOCKED_CONTRACT_ONLY`，重复生成幂等且拒绝覆盖已篡改产物；
 - `make readonly-inquiry-datasets`、三个阶段 `CONTRACT_STUB` Make 目标通过；
-- `make py-check py-test` 通过（services 814 项、scripts 774 项，按离线规则跳过
+- `make py-check py-test` 通过（services 774 项、scripts 814 项，按离线规则跳过
   外部库用例）；Go 全仓 `make build check test` 通过；
 - `test_eval_run_store` 与 `test_run_lifecycle_migration` 13 项 PostgreSQL 回归
   通过，确认迁移 156 与 `BLOCKED_CONTRACT_ONLY` 不可变持久化。
@@ -18685,3 +18685,37 @@ STAGING release，#150 保持未关闭。
 - 真实模型执行前需单独确认费用上限（与前序 `report-explain` 预算不复用）；
 - 需确定目标 STAGING release，随后完成 Phase 1～3 真实 EvalRun、人工逐条审阅、
   基线对比和 `ACTIVATE`；在这些完成前 #150 不得关闭。
+
+## 561. 审阅修正：只读查询只收集必要适用域
+
+**日期与范围**：2026-12-28。根据审阅意见修正受控只读查询评测与适用域裁决：
+招生章程通用规则不因省份、科类或批次为空就机械追问；禁止为了覆盖测试场景制造
+真实用户不会提出的跨科类对比问题。
+
+### 修正
+
+- 数据集审阅修订为 `review_revision=2`，仍保持 `PENDING_SIGNOFF`：
+  - `ri-004` 改为真实缺年份问题“北京工业大学招生章程对录取体检标准有什么规定？”，
+    预期只澄清报考年份，不得追问省份、科类或选科；
+  - `ri-010` 改为“北京工业大学 2025 年招生章程对录取体检标准有什么规定？”，
+    预期直接检索并回答通用章程规则，不触发可选适用域澄清；
+  - Phase 2/3 继续逐条继承修正后的 Phase 1 与 Phase 2 数据。
+- `ReadonlyInquiryResolver._resolve_policy_scope`：
+  - 学校与报考年仍是必要绑定信息；
+  - 单一省份或适用域唯一时自动解析；
+  - 科类、批次存在多个候选时使用 `不限` 作为宽检索范围，保留规则适用条件；
+  - 仅当省份存在多个且无法合并时追问省份，不再同时追问其他可合并维度。
+- 更新 ADR-0130 与只读查询实施契约，明确通用章程规则不要求省份、科类、选科；
+  “选科”属于规则内容而非适用域字段。
+
+### 验证
+
+- `test_readonly_inquiry_resolver` 14 项通过，新增通用录取规则不追问可选适用域、
+  多省份只追问缺失省份的回归；
+- `test_policy_qa_lifecycle` 16 项与 `test_run_lifecycle_transport` 11 项通过，
+  验证缺年份仅返回 `application_year`，通用章程问题以湖南 / 不限 / 不限检索且
+  不进入澄清；
+- `test_readonly_inquiry_eval` 15 项、脚本评测 3 项及三阶段
+  `CONTRACT_STUB=BLOCKED_CONTRACT_ONLY` 通过。
+- `make py-check py-test` 通过（services 778 项、scripts 814 项，外部库按离线规则
+  跳过）；Go 全仓 `make build check test` 通过。

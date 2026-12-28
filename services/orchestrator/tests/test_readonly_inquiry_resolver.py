@@ -142,6 +142,118 @@ class ReadonlyInquiryResolverTests(unittest.TestCase):
             "application_year",
             resolution.clarification["missing_fields"],
         )
+        self.assertEqual(
+            resolution.clarification["missing_fields"],
+            ["application_year"],
+        )
+        self.assertEqual(resolution.authorized_tools, ())
+
+    def test_general_policy_rules_do_not_ask_optional_scope(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+            ReadonlyScopeOption,
+        )
+
+        context = self._context(
+            policy_scope_options_by_school={
+                "30": (
+                    ReadonlyScopeOption(
+                        province="湖南",
+                        category="物理类",
+                        batch="本科批",
+                        application_year=2025,
+                    ),
+                    ReadonlyScopeOption(
+                        province="湖南",
+                        category="历史类",
+                        batch="本科批",
+                        application_year=2025,
+                    ),
+                ),
+            },
+        )
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text=(
+                        "北京工业大学 2025 年招生章程"
+                        "有哪些录取规则？"
+                    ),
+                    province="",
+                    application_year=2025,
+                    category="",
+                    batch="",
+                ),
+                idempotency_key="readonly-general-rules",
+            ),
+            context,
+        )
+
+        self.assertIsNone(resolution.clarification)
+        self.assertEqual(resolution.scope["province"], "湖南")
+        self.assertEqual(resolution.scope["category"], "不限")
+        self.assertEqual(resolution.scope["batch"], "本科批")
+        self.assertEqual(
+            resolution.authorized_tools,
+            ("search_bound_policy", "get_evidence_detail"),
+        )
+
+    def test_multiple_provinces_ask_only_the_missing_province(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+            ReadonlyScopeOption,
+        )
+
+        context = self._context(
+            supported_provinces=("湖南", "湖北"),
+            policy_scope_options_by_school={
+                "30": (
+                    ReadonlyScopeOption(
+                        province="湖南",
+                        category="不限",
+                        batch="本科批",
+                        application_year=2025,
+                    ),
+                    ReadonlyScopeOption(
+                        province="湖北",
+                        category="不限",
+                        batch="本科批",
+                        application_year=2025,
+                    ),
+                ),
+            },
+        )
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text=(
+                        "北京工业大学 2025 年招生章程"
+                        "有哪些录取规则？"
+                    ),
+                    province="",
+                    application_year=2025,
+                    category="",
+                    batch="",
+                ),
+                idempotency_key="readonly-province-only-clarify",
+            ),
+            context,
+        )
+
+        self.assertIsNotNone(resolution.clarification)
+        self.assertEqual(
+            resolution.clarification["missing_fields"],
+            ["province"],
+        )
+        self.assertEqual(len(resolution.clarification["options"]), 2)
         self.assertEqual(resolution.authorized_tools, ())
 
     def test_multiple_schools_are_not_silently_combined(self):
