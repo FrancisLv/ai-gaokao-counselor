@@ -18766,3 +18766,7 @@ STAGING release，#150 保持未关闭。
 - Go gateway 单测、全仓 `make build check test` 与账号迁移集成测试通过；
 - 前端 298 项测试、`vue-tsc` 与 Vite 生产构建通过；
 - 三阶段只读评测数据集 `--check` 通过，当前的 hash/继承关系保持一致。
+- 本地验收 gateway 在代码更新后必须重启 launchd 进程；旧进程继续使用更新前的二进制，
+  会导致 `PUT /v1/account/exam-context` 返回 404。执行
+  `launchctl kickstart -k gui/$(id -u)/com.francis.ai-gaokao-release.gateway` 后，
+  同一路径恢复为预期的未登录 `401 PRINCIPAL_REQUIRED`。
