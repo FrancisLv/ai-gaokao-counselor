@@ -19,9 +19,14 @@ const emit = defineEmits<{
 
 const statusLabels: Record<ReportExplanationStatus, string> = {
   ANSWERED: "报告解释",
+  PARTIAL_ANSWERED: "部分回答",
   INSUFFICIENT_EVIDENCE: "证据不足",
   CLARIFICATION_REQUIRED: "需要澄清",
   DECLINED: "暂不回答",
+  HANDOFF_REQUIRED: "需要确认操作",
+  OUT_OF_SCOPE: "超出当前范围",
+  REFUSED: "暂不回答",
+  FAILED: "暂无法回答",
 };
 
 const statusLabel = computed(
@@ -110,6 +115,14 @@ function blockLabel(kind: ReportExplanationBlock["kind"]): string {
       return "事实";
     case "LIMITATION":
       return "限制";
+    case "REPORT_EXPLANATION":
+      return "报告说明";
+    case "POLICY_EXPLANATION":
+      return "政策依据";
+    case "STRUCTURED_FACT":
+      return "已核对信息";
+    case "BOUNDARY_NOTICE":
+      return "边界提示";
     default:
       return "说明";
   }

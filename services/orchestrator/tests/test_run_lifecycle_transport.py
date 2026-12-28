@@ -781,6 +781,14 @@ class RunLifecycleGrpcTests(RunLifecyclePostgresTest):
         )
         self.assertEqual(view.report_explanation.status, "ANSWERED")
         self.assertEqual(
+            view.report_explanation.effective_mode,
+            "REPORT_EXPLANATION",
+        )
+        self.assertEqual(
+            view.report_explanation.schema_version,
+            "readonly-inquiry-answer-v1",
+        )
+        self.assertEqual(
             view.report_explanation.answer,
             view.conversation_answer,
         )

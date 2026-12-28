@@ -77,9 +77,9 @@ REPORT_SCHEMA_KEY = "m5b_report_narrative_v1"
 REPORT_SCHEMA_VERSION = "v3"
 
 INTENT_PROMPT_KEY = "m5b_conversation_intent"
-INTENT_PROMPT_VERSION = "v5"
+INTENT_PROMPT_VERSION = "v6"
 INTENT_SCHEMA_KEY = "m5b_conversation_intent_v1"
-INTENT_SCHEMA_VERSION = "v4"
+INTENT_SCHEMA_VERSION = "v5"
 
 REPORT_EXPLAIN_ROUTE_VERSION = "report-explain-deepseek-v1"
 
@@ -146,6 +146,11 @@ INTENT_SYSTEM = (
     "REVISE_PLAN、CLARIFY、OFF_TOPIC 或 OUT_OF_SCOPE。"
     "只有明确的画像变更才输出 REVISE_PLAN；"
     "只是询问原因、概率、排序或数据时输出 EXPLAIN_RESULT；"
+    "requires_report_facts 表示回答是否需要读取当前冻结报告的事实；"
+    "requires_policy_evidence 表示回答是否需要检索当前 release 绑定的招生章程。"
+    "两项只是能力提议，最终模式、范围、release 和工具由服务端裁决；"
+    "纯政策问题可以输出 EXPLAIN_RESULT 且 requires_report_facts=false、"
+    "requires_policy_evidence=true；混合问题两项均为 true。"
     "与志愿填报无关的天气、编程、娱乐、医疗等输出 OFF_TOPIC；"
     "属于升学但超出湖南 2025 本科批范围的省份、年份、考研、留学、"
     "艺术体育等输出 OUT_OF_SCOPE；对象或目标不明确时输出 CLARIFY。"
@@ -650,7 +655,12 @@ def intent_schema() -> dict:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["decision", "patch"],
+        "required": [
+            "decision",
+            "patch",
+            "requires_report_facts",
+            "requires_policy_evidence",
+        ],
         "properties": {
             "decision": {
                 "type": "string",
@@ -684,6 +694,12 @@ def intent_schema() -> dict:
                         for key in array_fields
                     },
                 },
+            },
+            "requires_report_facts": {
+                "type": "boolean",
+            },
+            "requires_policy_evidence": {
+                "type": "boolean",
             },
         },
     }

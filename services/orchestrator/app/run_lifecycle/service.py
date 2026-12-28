@@ -170,6 +170,10 @@ from app.run_lifecycle.policy_answer import (
     normalize_policy_answer_view,
 )
 from app.run_lifecycle.readonly_inquiry import (
+    AUTHORIZED_TOOLS_BY_MODE,
+    EFFECTIVE_MODE_MIXED_READONLY,
+    EFFECTIVE_MODE_POLICY_QA,
+    EFFECTIVE_MODE_REPORT_EXPLANATION,
     READONLY_INQUIRY_RESOLVER_VERSION,
     READONLY_INQUIRY_SCHEMA_VERSION,
     ReadonlyInquiryError,
@@ -185,6 +189,8 @@ from app.run_lifecycle.report_explain_agent import (
     ReportToolTrace,
     apply_supported_followups,
     build_initial_report_followups,
+    _project_readonly_explanation_payload,
+    _resolve_candidate_question,
     question_refers_to_previous_report_context,
     question_requires_policy_evidence,
 )
@@ -709,10 +715,7 @@ class RunLifecycle:
                         (f"report-explain:{command.session_id}",),
                     )
                 release = None
-                if (
-                    command.task_kind == "EXPLAIN_RESULT"
-                    and command.parent_result_version is not None
-                ):
+                if command.parent_result_version is not None:
                     parent_release = await (
                         await conn.execute(
                             """
@@ -822,6 +825,7 @@ class RunLifecycle:
                             _EXPLAIN_RESULT_IN_PROGRESS_MESSAGE,
                         )
                 runtime_resolution: dict[str, Any] = {}
+                actual_task_kind = command.task_kind
                 task_input_payload: dict[str, Any] = asdict(
                     command.input
                 )
@@ -853,6 +857,65 @@ class RunLifecycle:
                                 readonly_resolution,
                             )
                         )
+                elif (
+                    command.task_kind == "EXPLAIN_RESULT"
+                    and isinstance(command.input, StructuredProfileInput)
+                ):
+                    readonly_resolution = (
+                        await self._resolve_readonly_explain_query(
+                            conn,
+                            command=command,
+                            session_id=session_id,
+                            release_id=release,
+                        )
+                    )
+                    if (
+                        readonly_resolution.effective_mode
+                        == EFFECTIVE_MODE_POLICY_QA
+                    ):
+                        actual_task_kind = "POLICY_QA"
+                        policy_input = (
+                            self._policy_input_from_profile(
+                                command.input,
+                                command.user_message,
+                            )
+                        )
+                        readonly_resolution = (
+                            await self._resolve_readonly_policy_query(
+                                conn,
+                                command=SubmitRunCommand(
+                                    principal_id=(
+                                        command.principal_id
+                                    ),
+                                    session_id=command.session_id,
+                                    task_kind="POLICY_QA",
+                                    input=policy_input,
+                                    idempotency_key=(
+                                        command.idempotency_key
+                                    ),
+                                    parent_result_version=(
+                                        command.parent_result_version
+                                    ),
+                                    readonly_proposed_capabilities=(
+                                        command.readonly_proposed_capabilities
+                                    ),
+                                    user_message=command.user_message,
+                                ),
+                                session_id=session_id,
+                                release_id=release,
+                                policy_input=policy_input,
+                            )
+                        )
+                        if readonly_resolution.clarification is None:
+                            task_input_payload = (
+                                self._normalized_policy_qa_task_input(
+                                    policy_input,
+                                    readonly_resolution,
+                                )
+                            )
+                    runtime_resolution = (
+                        readonly_resolution.as_dict()
+                    )
                 readonly_clarification = (
                     readonly_resolution is not None
                     and readonly_resolution.clarification is not None
@@ -887,7 +950,7 @@ class RunLifecycle:
                         session_id,
                         command.principal_id,
                         command.parent_result_version,
-                        command.task_kind,
+                        actual_task_kind,
                         Jsonb(task_input_payload),
                         initial_state,
                         initial_stage,
@@ -2810,6 +2873,8 @@ class RunLifecycle:
         more_rush_requested = self._requests_more_rush(text)
         llm_patch: dict[str, Any] | None = None
         intent_degraded_reason: str | None = None
+        intent = None
+        readonly_proposed_capabilities: dict[str, Any] = {}
         if region_answer is not None:
             more_rush_requested = False
         if decision == "REVISE_PLAN":
@@ -2872,6 +2937,19 @@ class RunLifecycle:
                     )
                 if intent is not None:
                     decision = intent.decision
+                    if intent.requires_report_facts:
+                        readonly_proposed_capabilities[
+                            "report_fact_required"
+                        ] = True
+                    if intent.requires_policy_evidence:
+                        readonly_proposed_capabilities[
+                            "policy_required"
+                        ] = True
+                    if (
+                        decision in {"CLARIFY", "EXPLAIN_RESULT"}
+                        and readonly_proposed_capabilities
+                    ):
+                        decision = "EXPLAIN_RESULT"
                     if decision == "REVISE_PLAN":
                         llm_patch = intent.patch
                         try:
@@ -2929,6 +3007,35 @@ class RunLifecycle:
                 intent_decision=decision,
             )
 
+        run_input: StructuredProfileInput | PolicyQaInput = revised_profile
+        readonly_resolution: ReadonlyInquiryResolution | None = None
+        if (
+            decision == "EXPLAIN_RESULT"
+            and region_answer is None
+        ):
+            readonly_resolution = (
+                await self._resolve_conversation_readonly(
+                    principal_id=principal_id,
+                    session_id=session_id,
+                    profile=profile,
+                    parent_result_version=parent_result_version,
+                    message_text=text,
+                    proposed_capabilities=(
+                        readonly_proposed_capabilities
+                        or None
+                    ),
+                )
+            )
+            if (
+                readonly_resolution.effective_mode
+                == EFFECTIVE_MODE_POLICY_QA
+            ):
+                decision = "POLICY_QA"
+                run_input = self._policy_input_from_profile(
+                    profile,
+                    text,
+                )
+
         if (
             decision == "REVISE_PLAN"
             and revised_profile.risk_appetite == "aggressive"
@@ -2941,7 +3048,9 @@ class RunLifecycle:
 
         if decision != "REVISE_PLAN":
             assistant_message = (
-                "正在核对当前报告事实并检索关联证据。"
+                "正在核对学校招生章程。"
+                if decision == "POLICY_QA"
+                else "正在核对当前报告事实并检索关联证据。"
             )
         elif more_rush_requested:
             assistant_message = (
@@ -2958,9 +3067,13 @@ class RunLifecycle:
                     principal_id=principal_id,
                     session_id=session_id,
                     task_kind=decision,
-                    input=revised_profile,
+                    input=run_input,
                     idempotency_key=idempotency_key,
                     parent_result_version=parent_result_version,
+                    readonly_proposed_capabilities=(
+                        readonly_proposed_capabilities
+                        or None
+                    ),
                     messages=(
                         *(
                             (
@@ -2984,7 +3097,11 @@ class RunLifecycle:
                             role="ASSISTANT",
                             kind=(
                                 "PROGRESS"
-                                if decision == "EXPLAIN_RESULT"
+                                if decision
+                                in {
+                                    "EXPLAIN_RESULT",
+                                    "POLICY_QA",
+                                }
                                 else "TEXT"
                             ),
                             content=assistant_message,
@@ -3016,7 +3133,11 @@ class RunLifecycle:
             session_id=receipt.session_id,
             run_id=receipt.run_id,
             task_kind=decision,
-            status="accepted",
+            status=(
+                "interrupted"
+                if receipt.state == "WAITING_HITL"
+                else "accepted"
+            ),
             assistant_message=assistant_message,
         )
 
@@ -5178,9 +5299,11 @@ class RunLifecycle:
                     run = await (
                         await conn.execute(
                             """
-                            SELECT run_id, session_id, state, stage, state_version,
+                            SELECT run_id, session_id, task_kind,
+                                   state, stage, state_version,
                                    release_id, working_profile_version,
-                                   task_input, runtime_resolution
+                                   parent_result_version, task_input,
+                                   runtime_resolution
                             FROM run
                             WHERE run_id = %s AND principal_id = %s
                             FOR UPDATE
@@ -5293,57 +5416,113 @@ class RunLifecycle:
                             raise RunLifecycleError(
                                 "PROFILE_VERSION_CONFLICT"
                             )
-                        existing_input = PolicyQaInput(
-                            **dict(run["task_input"] or {})
-                        )
-                        merged_input = (
-                            await self._merge_readonly_clarification_answer(
-                                conn,
-                                existing=existing_input,
-                                interrupt_payload=dict(
-                                    interrupt["payload"] or {}
-                                ),
-                                answer=command.answer,
-                                release_id=run["release_id"],
-                                session_id=run["session_id"],
-                                principal_id=command.principal_id,
+                        if run["task_kind"] == "POLICY_QA":
+                            existing_input = PolicyQaInput(
+                                **dict(run["task_input"] or {})
                             )
-                        )
-                        resolution = (
-                            await self._resolve_readonly_policy_query(
-                                conn,
-                                command=SubmitRunCommand(
+                            merged_input = (
+                                await self._merge_readonly_clarification_answer(
+                                    conn,
+                                    existing=existing_input,
+                                    interrupt_payload=dict(
+                                        interrupt["payload"] or {}
+                                    ),
+                                    answer=command.answer,
+                                    release_id=run["release_id"],
+                                    session_id=run["session_id"],
+                                    principal_id=command.principal_id,
+                                )
+                            )
+                            resolution = (
+                                await self._resolve_readonly_policy_query(
+                                    conn,
+                                    command=SubmitRunCommand(
+                                        principal_id=command.principal_id,
+                                        session_id=run["session_id"],
+                                        task_kind="POLICY_QA",
+                                        input=merged_input,
+                                        idempotency_key=(
+                                            command.idempotency_key
+                                        ),
+                                        user_message=(
+                                            merged_input.query_text
+                                        ),
+                                    ),
+                                    session_id=run["session_id"],
+                                    release_id=run["release_id"],
+                                    policy_input=merged_input,
+                                )
+                            )
+                            if resolution.clarification is not None:
+                                raise RunLifecycleError(
+                                    str(
+                                        resolution.clarification.get(
+                                            "reason_code"
+                                        )
+                                        or (
+                                            "READONLY_APPLICABLE_"
+                                            "SCOPE_REQUIRED"
+                                        )
+                                    ),
+                                    self._readonly_clarification_question(
+                                        resolution.clarification
+                                    ),
+                                )
+                            readonly_task_input = (
+                                self._normalized_policy_qa_task_input(
+                                    merged_input,
+                                    resolution,
+                                )
+                            )
+                            readonly_runtime_resolution = (
+                                resolution.as_dict()
+                            )
+                        elif run["task_kind"] == "EXPLAIN_RESULT":
+                            candidate_ref, school_id = (
+                                await self._merge_explain_candidate_clarification(
+                                    conn,
+                                    parent_result_version=run[
+                                        "parent_result_version"
+                                    ],
+                                    interrupt_payload=dict(
+                                        interrupt["payload"] or {}
+                                    ),
+                                    answer=command.answer,
                                     principal_id=command.principal_id,
                                     session_id=run["session_id"],
-                                    task_kind="POLICY_QA",
-                                    input=merged_input,
-                                    idempotency_key=command.idempotency_key,
-                                    user_message=merged_input.query_text,
-                                ),
-                                session_id=run["session_id"],
-                                release_id=run["release_id"],
-                                policy_input=merged_input,
+                                )
                             )
-                        )
-                        if resolution.clarification is not None:
-                            raise RunLifecycleError(
-                                str(
-                                    resolution.clarification.get(
-                                        "reason_code"
+                            updated_resolution = dict(
+                                run["runtime_resolution"] or {}
+                            )
+                            updated_resolution[
+                                "clarification"
+                            ] = None
+                            updated_resolution[
+                                "resolved_candidate_ref"
+                            ] = candidate_ref
+                            updated_resolution[
+                                "resolved_school_id"
+                            ] = school_id
+                            updated_resolution[
+                                "authorized_tools"
+                            ] = list(
+                                AUTHORIZED_TOOLS_BY_MODE[
+                                    str(
+                                        updated_resolution.get(
+                                            "effective_mode"
+                                        )
+                                        or ""
                                     )
-                                    or "READONLY_APPLICABLE_SCOPE_REQUIRED"
-                                ),
-                                self._readonly_clarification_question(
-                                    resolution.clarification
-                                ),
+                                ]
                             )
-                        readonly_task_input = (
-                            self._normalized_policy_qa_task_input(
-                                merged_input,
-                                resolution,
+                            readonly_runtime_resolution = (
+                                updated_resolution
                             )
-                        )
-                        readonly_runtime_resolution = resolution.as_dict()
+                        else:
+                            raise RunLifecycleError(
+                                "RUN_STATE_CONFLICT"
+                            )
                     elif interrupt["kind"] == "PROFILE_CONFIRM":
                         if not isinstance(
                             command.answer,
@@ -5394,7 +5573,11 @@ class RunLifecycle:
                     target_stage = run["stage"]
                     terminal_reason = None
                     if is_readonly_clarification:
-                        target_stage = "READONLY_INQUIRY_QUEUED"
+                        target_stage = (
+                            "EXPLAINING"
+                            if run["task_kind"] == "EXPLAIN_RESULT"
+                            else "READONLY_INQUIRY_QUEUED"
+                        )
                     if is_global_health_interrupt:
                         await conn.execute(
                             """
@@ -5536,22 +5719,40 @@ class RunLifecycle:
                         ),
                     )
                     if is_readonly_clarification:
-                        await conn.execute(
-                            """
-                            UPDATE run
-                            SET task_input = %s,
-                                runtime_resolution = %s,
-                                updated_at = NOW()
-                            WHERE run_id = %s
-                            """,
-                            (
-                                Jsonb(readonly_task_input or {}),
-                                Jsonb(
-                                    readonly_runtime_resolution or {}
+                        if run["task_kind"] == "POLICY_QA":
+                            await conn.execute(
+                                """
+                                UPDATE run
+                                SET task_input = %s,
+                                    runtime_resolution = %s,
+                                    updated_at = NOW()
+                                WHERE run_id = %s
+                                """,
+                                (
+                                    Jsonb(readonly_task_input or {}),
+                                    Jsonb(
+                                        readonly_runtime_resolution
+                                        or {}
+                                    ),
+                                    run["run_id"],
                                 ),
-                                run["run_id"],
-                            ),
-                        )
+                            )
+                        else:
+                            await conn.execute(
+                                """
+                                UPDATE run
+                                SET runtime_resolution = %s,
+                                    updated_at = NOW()
+                                WHERE run_id = %s
+                                """,
+                                (
+                                    Jsonb(
+                                        readonly_runtime_resolution
+                                        or {}
+                                    ),
+                                    run["run_id"],
+                                ),
+                            )
                     await conn.execute(
                         """
                         INSERT INTO run_event (
@@ -5618,7 +5819,12 @@ class RunLifecycle:
                                 content=(
                                     command.answer.text
                                     if isinstance(command.answer, NaturalLanguageAnswer)
-                                    else "补充招生章程查询范围"
+                                    else (
+                                        "选择当前报告中的候选专业组"
+                                        if run["task_kind"]
+                                        == "EXPLAIN_RESULT"
+                                        else "补充招生章程查询范围"
+                                    )
                                     if is_readonly_clarification
                                     else "提交健康前置确认"
                                     if isinstance(
@@ -5627,6 +5833,13 @@ class RunLifecycle:
                                     )
                                     else "确认画像" if isinstance(command.answer, ConfirmProfileAnswer)
                                     else "修改或补充画像信息"
+                                ),
+                                metadata=(
+                                    {
+                                        "readonly_inquiry_clarification_answer": True
+                                    }
+                                    if is_readonly_clarification
+                                    else None
                                 ),
                             ),
                             ChatMessageInput(
@@ -5637,7 +5850,12 @@ class RunLifecycle:
                                 role="ASSISTANT",
                                 kind="TEXT",
                                 content=(
-                                    "已补充查询范围，正在核对招生章程。"
+                                    (
+                                        "已明确当前报告中的候选专业组，正在继续核对解释。"
+                                        if run["task_kind"]
+                                        == "EXPLAIN_RESULT"
+                                        else "已补充查询范围，正在核对招生章程。"
+                                    )
                                     if is_readonly_clarification
                                     else (
                                         "健康前置确认处于停止推荐状态，"
@@ -6236,6 +6454,67 @@ class RunLifecycle:
             raise RunLifecycleError(
                 "READONLY_RUNTIME_RESOLUTION_INVALID"
             )
+        return resolution
+
+    @staticmethod
+    def _validated_explain_runtime_resolution(
+        raw: Any,
+    ) -> ReadonlyInquiryResolution:
+        if not isinstance(raw, Mapping) or not raw:
+            raise RunLifecycleError(
+                "READONLY_RUNTIME_RESOLUTION_INVALID"
+            )
+        resolution = ReadonlyInquiryResolution.from_dict(raw)
+        if (
+            resolution.schema_version
+            != READONLY_INQUIRY_SCHEMA_VERSION
+            or resolution.resolver_version
+            != READONLY_INQUIRY_RESOLVER_VERSION
+        ):
+            raise RunLifecycleError(
+                "READONLY_RUNTIME_RESOLUTION_INVALID"
+            )
+        if (
+            resolution.effective_mode
+            not in {
+                EFFECTIVE_MODE_REPORT_EXPLANATION,
+                EFFECTIVE_MODE_MIXED_READONLY,
+            }
+            or resolution.clarification is not None
+        ):
+            raise RunLifecycleError(
+                "READONLY_RUNTIME_RESOLUTION_INVALID"
+            )
+        if (
+            resolution.effective_mode
+            == EFFECTIVE_MODE_REPORT_EXPLANATION
+        ):
+            allowed = {
+                "get_report_overview",
+                "get_candidate_explanation_bundle",
+                "get_evidence_detail",
+            }
+            if resolution.policy_required:
+                raise RunLifecycleError(
+                    "READONLY_RUNTIME_RESOLUTION_INVALID"
+                )
+        else:
+            allowed = {
+                "get_report_overview",
+                "get_candidate_explanation_bundle",
+                "search_bound_policy",
+                "get_evidence_detail",
+            }
+            if (
+                not resolution.policy_required
+                or "search_bound_policy"
+                not in resolution.authorized_tools
+            ):
+                raise RunLifecycleError(
+                    "READONLY_RUNTIME_RESOLUTION_INVALID"
+                )
+        if not set(resolution.authorized_tools).issubset(allowed):
+            raise RunLifecycleError("READONLY_TOOL_NOT_AUTHORIZED")
         return resolution
 
     async def _readonly_school_name(
@@ -9275,6 +9554,13 @@ class RunLifecycle:
                 SELECT content
                 FROM chat_message
                 WHERE run_id = %s AND role = 'USER'
+                  AND NOT COALESCE(
+                      (
+                          metadata
+                          ->> 'readonly_inquiry_clarification_answer'
+                      )::boolean,
+                      FALSE
+                  )
                 ORDER BY created_at DESC, message_id DESC
                 LIMIT 1
                 """,
@@ -9284,6 +9570,26 @@ class RunLifecycle:
         question = str(
             question_row["content"] if question_row is not None else ""
         ).strip()
+        runtime_raw = dict(row.get("runtime_resolution") or {})
+        if runtime_raw:
+            explain_resolution = (
+                self._validated_explain_runtime_resolution(
+                    runtime_raw
+                )
+            )
+            explain_effective_mode = (
+                explain_resolution.effective_mode
+            )
+            resolved_candidate_ref = (
+                explain_resolution.resolved_candidate_ref
+            )
+        else:
+            explain_effective_mode = (
+                EFFECTIVE_MODE_MIXED_READONLY
+                if question_requires_policy_evidence(question)
+                else EFFECTIVE_MODE_REPORT_EXPLANATION
+            )
+            resolved_candidate_ref = ""
         conversation_context = (
             await self._report_explanation_conversation_context(
                 conn,
@@ -9358,6 +9664,8 @@ class RunLifecycle:
                 report_explain_contract_version=(
                     release_runtime.report_explain_contract_version
                 ),
+                effective_mode=explain_effective_mode,
+                resolved_candidate_ref=resolved_candidate_ref,
             )
             await self._record_report_explanation_tool_traces(
                 conn,
@@ -9378,6 +9686,14 @@ class RunLifecycle:
                 payload=parent_payload,
                 degraded=True,
                 degradation_reason="REPORT_EXPLAIN_INTERNAL_ERROR",
+            )
+            result_payload = _project_readonly_explanation_payload(
+                result_payload,
+                effective_mode=explain_effective_mode,
+                parent_payload=parent_payload,
+                question=question,
+                result_version=result_version,
+                parent_result_version=parent_result_version,
             )
             result_payload = await apply_supported_followups(
                 result_payload,
@@ -9708,6 +10024,13 @@ class RunLifecycle:
                   AND message_run.run_id <> %s
                   AND message_run.created_at <= %s
                   AND message.kind = 'TEXT'
+                  AND NOT COALESCE(
+                      (
+                          message.metadata
+                          ->> 'readonly_inquiry_clarification_answer'
+                      )::boolean,
+                      FALSE
+                  )
                   AND (
                       message.role = 'USER'
                       OR (
@@ -9770,6 +10093,13 @@ class RunLifecycle:
                   AND message_run.created_at <= %s
                   AND message.role = 'USER'
                   AND message.kind = 'TEXT'
+                  AND NOT COALESCE(
+                      (
+                          message.metadata
+                          ->> 'readonly_inquiry_clarification_answer'
+                      )::boolean,
+                      FALSE
+                  )
                 ORDER BY message.message_seq DESC
                 LIMIT 50
                 """,
@@ -10797,6 +11127,35 @@ class RunLifecycle:
             session_id=session_id,
             release_id=release_id,
         )
+        if command.parent_result_version is not None:
+            candidate_resolution = (
+                await self._readonly_parent_candidate_resolution(
+                    conn,
+                    principal_id=command.principal_id,
+                    session_id=session_id,
+                    parent_result_version=(
+                        command.parent_result_version
+                    ),
+                    query_text=policy_input.query_text,
+                    policy_only=True,
+                )
+            )
+            context = replace(
+                context,
+                candidate_resolution=candidate_resolution,
+            )
+        proposed = (
+            dict(command.readonly_proposed_capabilities)
+            if isinstance(
+                command.readonly_proposed_capabilities,
+                Mapping,
+            )
+            else {}
+        )
+        context = replace(
+            context,
+            proposed_capabilities=proposed,
+        )
         if policy_input.school_ids:
             defaults = dict(
                 context.policy_scope_default_by_school
@@ -10832,6 +11191,184 @@ class RunLifecycle:
             )
         except ReadonlyInquiryError as exc:
             raise RunLifecycleError(exc.reason, str(exc)) from exc
+
+    async def _resolve_readonly_explain_query(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        command: SubmitRunCommand,
+        session_id: UUID,
+        release_id: str,
+    ) -> ReadonlyInquiryResolution:
+        context = await self._readonly_trusted_context(
+            conn,
+            principal_id=command.principal_id,
+            session_id=session_id,
+            release_id=release_id,
+        )
+        proposed = (
+            dict(command.readonly_proposed_capabilities)
+            if isinstance(
+                command.readonly_proposed_capabilities,
+                Mapping,
+            )
+            else {}
+        )
+        candidate_resolution = {}
+        if (
+            command.parent_result_version is not None
+            and (
+                question_requires_policy_evidence(
+                    command.user_message
+                )
+                or proposed.get("policy_required") is True
+            )
+        ):
+            candidate_resolution = (
+                await self._readonly_parent_candidate_resolution(
+                    conn,
+                    principal_id=command.principal_id,
+                    session_id=session_id,
+                    parent_result_version=(
+                        command.parent_result_version
+                    ),
+                    query_text=command.user_message,
+                    policy_only=False,
+                )
+            )
+        context = replace(
+            context,
+            candidate_resolution=candidate_resolution,
+            proposed_capabilities=proposed,
+        )
+        try:
+            return ReadonlyInquiryResolver().resolve(
+                command,
+                context,
+            )
+        except ReadonlyInquiryError as exc:
+            raise RunLifecycleError(exc.reason, str(exc)) from exc
+
+    async def _readonly_parent_candidate_resolution(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        principal_id: str,
+        session_id: UUID,
+        parent_result_version: UUID,
+        query_text: str,
+        policy_only: bool,
+    ) -> dict[str, Any]:
+        explicit_candidate_context = (
+            "专业组" in query_text
+            or question_refers_to_previous_report_context(
+                query_text
+            )
+        )
+        parent = await (
+            await conn.execute(
+                """
+                SELECT result.payload
+                FROM run_result result
+                JOIN run result_run
+                  ON result_run.run_id = result.run_id
+                WHERE result.result_version = %s
+                  AND result_run.principal_id = %s
+                  AND result_run.session_id = %s
+                  AND result.result_kind = 'V1_FORMAL'
+                LIMIT 1
+                """,
+                (
+                    parent_result_version,
+                    principal_id,
+                    session_id,
+                ),
+            )
+        ).fetchone()
+        if parent is None:
+            return {}
+        conversation_context = (
+            await self._report_explanation_conversation_context(
+                conn,
+                principal_id=principal_id,
+                session_id=session_id,
+                parent_result_version=parent_result_version,
+                current_run_id=UUID(int=0),
+                before=self._clock() + timedelta(seconds=1),
+            )
+        )
+        previous = conversation_context.get(
+            "previous_explanation"
+        ) or {}
+        previous_refs = tuple(
+            item
+            for item in previous.get("candidate_refs", ())
+            if isinstance(item, str) and item
+        )
+        resolution = _resolve_candidate_question(
+            query_text,
+            dict(parent["payload"] or {}),
+            previous_candidate_refs=previous_refs,
+        )
+        if (
+            policy_only
+            and not explicit_candidate_context
+            and resolution.status
+            in {"NOT_FOUND", "CONTEXT_UNRESOLVED"}
+        ):
+            return {"status": "NOT_REQUIRED"}
+        return {
+            "status": resolution.status,
+            "candidate_ref": resolution.candidate_ref,
+            "candidate_refs": list(resolution.candidate_refs),
+            "candidate_labels": list(resolution.candidate_labels),
+            "university_code": resolution.university_code,
+            "school_id": resolution.school_id,
+            "reason_code": resolution.reason_code,
+        }
+
+    async def _resolve_conversation_readonly(
+        self,
+        *,
+        principal_id: str,
+        session_id: UUID,
+        profile: StructuredProfileInput,
+        parent_result_version: UUID,
+        message_text: str,
+        proposed_capabilities: Mapping[str, Any] | None = None,
+    ) -> ReadonlyInquiryResolution:
+        parent_context = await self._parent_result_context(
+            principal_id=principal_id,
+            session_id=session_id,
+            parent_result_version=parent_result_version,
+        )
+        if parent_context is None:
+            raise RunLifecycleError("PARENT_RESULT_NOT_FOUND")
+        release_id = parent_context[0]
+        command = SubmitRunCommand(
+            principal_id=principal_id,
+            session_id=session_id,
+            task_kind="EXPLAIN_RESULT",
+            input=profile,
+            idempotency_key="conversation-readonly-resolution",
+            parent_result_version=parent_result_version,
+            user_message=message_text,
+            readonly_proposed_capabilities=(
+                dict(proposed_capabilities)
+                if proposed_capabilities
+                else None
+            ),
+        )
+        conn = await self._connect()
+        try:
+            return await self._resolve_readonly_explain_query(
+                conn,
+                command=command,
+                session_id=session_id,
+                release_id=release_id,
+            )
+        finally:
+            await conn.close()
 
     async def _readonly_trusted_context(
         self,
@@ -11056,6 +11593,26 @@ class RunLifecycle:
             "mode": policy_input.mode or "hybrid",
         }
 
+    @staticmethod
+    def _policy_input_from_profile(
+        profile: StructuredProfileInput,
+        query_text: str,
+    ) -> PolicyQaInput:
+        return PolicyQaInput(
+            query_text=query_text.strip(),
+            province=profile.province.strip(),
+            application_year=(
+                profile.application_year
+                if profile.application_year not in (None, 0)
+                else None
+            ),
+            category=profile.category.strip(),
+            batch=(profile.batch or "").strip(),
+            school_ids=(),
+            document_types=("charter",),
+            mode="hybrid",
+        )
+
     async def _store_readonly_clarification(
         self,
         conn: psycopg.AsyncConnection,
@@ -11190,6 +11747,8 @@ class RunLifecycle:
             return "当前一次只支持查询一个学校的招生章程，请明确你要查询哪一所学校。"
         if reason_code == "READONLY_SCHOOL_AMBIGUOUS":
             return "找到了多个同名学校，请选择你要查询的学校或补充院校代码。"
+        if reason_code == "READONLY_CANDIDATE_AMBIGUOUS":
+            return "当前报告中有多个匹配的院校专业组，请明确学校、院校代码或专业组。"
         if reason_code == "READONLY_SCHOOL_NOT_FOUND":
             return "暂时无法确认你提到的学校，请补充学校全称或院校代码。"
         missing = [
@@ -11391,6 +11950,88 @@ class RunLifecycle:
             batch=batch,
             school_ids=school_ids,
         )
+
+    async def _merge_explain_candidate_clarification(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        parent_result_version: UUID | None,
+        interrupt_payload: Mapping[str, Any],
+        answer: NaturalLanguageAnswer | AnswerFields,
+        principal_id: str,
+        session_id: UUID,
+    ) -> tuple[str, str]:
+        if parent_result_version is None:
+            raise RunLifecycleError("PARENT_RESULT_REQUIRED")
+        if isinstance(answer, NaturalLanguageAnswer):
+            text = answer.text.strip()
+        else:
+            text = " ".join(
+                str(
+                    raw.get("value")
+                    if isinstance(raw, Mapping)
+                    else raw
+                ).strip()
+                for raw in answer.fields.values()
+                if (
+                    raw is not None
+                    and str(
+                        raw.get("value")
+                        if isinstance(raw, Mapping)
+                        else raw
+                    ).strip()
+                )
+            ).strip()
+        if not text:
+            raise RunLifecycleError("READONLY_QUERY_INVALID")
+
+        raw_options = interrupt_payload.get("options")
+        if isinstance(raw_options, Sequence) and not isinstance(
+            raw_options,
+            (str, bytes, bytearray),
+        ):
+            for raw in raw_options:
+                if not isinstance(raw, Mapping):
+                    continue
+                option_id = str(
+                    raw.get("option_id") or ""
+                ).strip()
+                label = str(raw.get("label") or "").strip()
+                if option_id and label and option_id in text:
+                    text = text.replace(option_id, label)
+
+        parent = await (
+            await conn.execute(
+                """
+                SELECT result.payload
+                FROM run_result result
+                JOIN run result_run
+                  ON result_run.run_id = result.run_id
+                WHERE result.result_version = %s
+                  AND result_run.principal_id = %s
+                  AND result_run.session_id = %s
+                  AND result.result_kind = 'V1_FORMAL'
+                LIMIT 1
+                """,
+                (
+                    parent_result_version,
+                    principal_id,
+                    session_id,
+                ),
+            )
+        ).fetchone()
+        if parent is None:
+            raise RunLifecycleError("PARENT_RESULT_NOT_FOUND")
+        resolution = _resolve_candidate_question(
+            text,
+            dict(parent["payload"] or {}),
+        )
+        if resolution.status != "RESOLVED":
+            raise RunLifecycleError(
+                "READONLY_CANDIDATE_AMBIGUOUS",
+                "当前报告中有多个匹配的院校专业组，请明确学校、院校代码或专业组。",
+            )
+        return resolution.candidate_ref, resolution.school_id
 
     async def _ensure_run_admission_revision(
         self,
@@ -12010,7 +12651,7 @@ class RunLifecycle:
 
     @staticmethod
     def _submit_request_payload(command: SubmitRunCommand) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "session_id": str(command.session_id) if command.session_id else None,
             "task_kind": command.task_kind,
             "input": asdict(command.input),
@@ -12022,6 +12663,11 @@ class RunLifecycle:
             "messages": [asdict(message) for message in command.messages],
             "user_message": command.user_message,
         }
+        if command.readonly_proposed_capabilities is not None:
+            payload["readonly_proposed_capabilities"] = dict(
+                command.readonly_proposed_capabilities
+            )
+        return payload
 
     @staticmethod
     def _request_hash(payload: dict[str, Any]) -> str:

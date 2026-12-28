@@ -18,18 +18,32 @@ EXPLANATION_STATUS_ANSWERED = "ANSWERED"
 EXPLANATION_STATUS_INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
 EXPLANATION_STATUS_CLARIFICATION_REQUIRED = "CLARIFICATION_REQUIRED"
 EXPLANATION_STATUS_DECLINED = "DECLINED"
+EXPLANATION_STATUS_PARTIAL_ANSWERED = "PARTIAL_ANSWERED"
+EXPLANATION_STATUS_HANDOFF_REQUIRED = "HANDOFF_REQUIRED"
+EXPLANATION_STATUS_OUT_OF_SCOPE = "OUT_OF_SCOPE"
+EXPLANATION_STATUS_REFUSED = "REFUSED"
+EXPLANATION_STATUS_FAILED = "FAILED"
 
 REPORT_EXPLANATION_STATUSES = frozenset({
     EXPLANATION_STATUS_ANSWERED,
     EXPLANATION_STATUS_INSUFFICIENT_EVIDENCE,
     EXPLANATION_STATUS_CLARIFICATION_REQUIRED,
     EXPLANATION_STATUS_DECLINED,
+    EXPLANATION_STATUS_PARTIAL_ANSWERED,
+    EXPLANATION_STATUS_HANDOFF_REQUIRED,
+    EXPLANATION_STATUS_OUT_OF_SCOPE,
+    EXPLANATION_STATUS_REFUSED,
+    EXPLANATION_STATUS_FAILED,
 })
 REPORT_EXPLANATION_BLOCK_KINDS = frozenset({
     "SUMMARY",
     "REASON",
     "FACT",
     "LIMITATION",
+    "REPORT_EXPLANATION",
+    "POLICY_EXPLANATION",
+    "STRUCTURED_FACT",
+    "BOUNDARY_NOTICE",
 })
 
 _UNIVERSITY_PATTERN = re.compile(
@@ -244,6 +258,12 @@ def normalize_report_explanation_view(
             degraded=False,
             degradation_reason="",
             answer=answer,
+            effective_mode=str(
+                raw.get("effective_mode") or ""
+            ),
+            schema_version=str(
+                raw.get("schema_version") or ""
+            ),
         )
 
     status = str(raw.get("status") or "").strip()
@@ -321,6 +341,8 @@ def normalize_report_explanation_view(
         degraded=degraded,
         degradation_reason=degradation_reason,
         answer=answer,
+        effective_mode=str(raw.get("effective_mode") or ""),
+        schema_version=str(raw.get("schema_version") or ""),
     )
 
 

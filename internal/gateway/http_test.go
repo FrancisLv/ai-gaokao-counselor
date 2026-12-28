@@ -616,6 +616,79 @@ func TestGetRunReturnsPolicyAnswerThroughHTTP(t *testing.T) {
 	}
 }
 
+func TestGetRunReturnsMixedReportExplanationThroughHTTP(t *testing.T) {
+	client := &fakeRunClient{
+		getReply: &orchestratorv1.RunViewReply{
+			RunId:        "00000000-0000-0000-0000-000000000001",
+			SessionId:    "00000000-0000-0000-0000-000000000002",
+			TaskKind:     orchestratorv1.TaskKind_EXPLAIN_RESULT,
+			State:        orchestratorv1.RunState_SUCCEEDED,
+			Stage:        "EXPLAIN_READY",
+			StateVersion: 4,
+			ReleaseId:    "rel-policy",
+			ReportExplanation: &orchestratorv1.ReportExplanation{
+				ResultVersion: "00000000-0000-0000-0000-000000000004",
+				Status:        "PARTIAL_ANSWERED",
+				EffectiveMode: "MIXED_READONLY",
+				SchemaVersion: "readonly-inquiry-answer-v1",
+				Blocks: []*orchestratorv1.ReportExplanationBlock{
+					{
+						Kind: "REPORT_EXPLANATION",
+						Text: "当前报告显示该专业组属于冲档。",
+					},
+					{
+						Kind: "POLICY_EXPLANATION",
+						Text: "招生章程暂未找到直接相关条款。",
+					},
+				},
+				Answer: "当前报告显示该专业组属于冲档。",
+			},
+		},
+	}
+	ts := newGatewayHTTPServer(t, client)
+	req, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/runs/00000000-0000-0000-0000-000000000001",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateRequest(req, "principal-report")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var got map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	explanation, ok := got["reportExplanation"].(map[string]any)
+	if !ok {
+		t.Fatalf("reportExplanation = %#v", got["reportExplanation"])
+	}
+	if explanation["effectiveMode"] != "MIXED_READONLY" ||
+		explanation["schemaVersion"] != "readonly-inquiry-answer-v1" ||
+		explanation["status"] != "PARTIAL_ANSWERED" {
+		t.Fatalf("reportExplanation = %#v", explanation)
+	}
+	blocks, _ := explanation["blocks"].([]any)
+	if len(blocks) != 2 {
+		t.Fatalf("blocks = %#v", explanation["blocks"])
+	}
+	first, _ := blocks[0].(map[string]any)
+	second, _ := blocks[1].(map[string]any)
+	if first["kind"] != "REPORT_EXPLANATION" ||
+		second["kind"] != "POLICY_EXPLANATION" {
+		t.Fatalf("blocks = %#v", blocks)
+	}
+}
+
 func TestCancelRunReturnsReceiptThroughHTTP(t *testing.T) {
 	client := &fakeRunClient{}
 	ts := newGatewayHTTPServer(t, client)

@@ -78,11 +78,21 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
             degraded=False,
             degradation_reason="",
             answer="北京工业大学 203专业组的策略分档：稳。",
+            effective_mode="MIXED_READONLY",
+            schema_version="readonly-inquiry-answer-v1",
         )
 
         message = OrchestratorServicer._report_explanation_message(view)
 
         self.assertEqual(message.answer, view.answer)
+        self.assertEqual(
+            message.effective_mode,
+            "MIXED_READONLY",
+        )
+        self.assertEqual(
+            message.schema_version,
+            "readonly-inquiry-answer-v1",
+        )
         self.assertEqual(
             list(message.candidate_refs),
             ["candidate:5001|（203）"],

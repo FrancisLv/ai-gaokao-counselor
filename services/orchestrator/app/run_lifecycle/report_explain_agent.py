@@ -52,6 +52,16 @@ from rag.policy_retrieval import (
     policy_constraint_groups,
 )
 
+READONLY_EXPLANATION_SCHEMA_VERSION = "readonly-inquiry-answer-v1"
+REPORT_EXPLANATION_EFFECTIVE_MODE = "REPORT_EXPLANATION"
+MIXED_READONLY_EFFECTIVE_MODE = "MIXED_READONLY"
+_REPORT_EXPLANATION_ALLOWED_TOOLS = (
+    OVERVIEW_TOOL_NAME,
+    CANDIDATE_TOOL_NAME,
+    EVIDENCE_DETAIL_TOOL_NAME,
+)
+_MIXED_READONLY_ALLOWED_TOOLS = ALLOWED_TOOL_NAMES
+
 
 _FACT_PLACEHOLDER = re.compile(r"\[\[fact:([A-Za-z0-9_.:-]+)\]\]")
 _DIGIT = re.compile(r"[0-9０-９]")
@@ -1548,6 +1558,8 @@ class ReportExplanationAgent:
         report_explain_contract_version: str = (
             CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
         ),
+        effective_mode: str | None = None,
+        resolved_candidate_ref: str = "",
     ) -> ReportExplanationOutcome:
         outcome = await self._explain(
             result_version=result_version,
@@ -1565,10 +1577,22 @@ class ReportExplanationAgent:
             report_explain_contract_version=(
                 report_explain_contract_version
             ),
+            effective_mode=effective_mode,
+            resolved_candidate_ref=resolved_candidate_ref,
         )
+        payload = outcome.payload
+        if effective_mode is not None:
+            payload = _project_readonly_explanation_payload(
+                payload,
+                effective_mode=effective_mode,
+                parent_payload=parent_payload,
+                question=question,
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+            )
         return ReportExplanationOutcome(
             payload=await apply_supported_followups(
-                outcome.payload,
+                payload,
                 parent_payload=parent_payload,
                 question=question,
                 conversation_context=conversation_context,
@@ -1599,7 +1623,17 @@ class ReportExplanationAgent:
         report_explain_contract_version: str = (
             CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
         ),
+        effective_mode: str | None = None,
+        resolved_candidate_ref: str = "",
     ) -> ReportExplanationOutcome:
+        if effective_mode not in {
+            None,
+            REPORT_EXPLANATION_EFFECTIVE_MODE,
+            MIXED_READONLY_EFFECTIVE_MODE,
+        }:
+            raise ReportExplainRejected(
+                "READONLY_EXPLANATION_MODE_INVALID"
+            )
         contract = report_explain_prompt_contract(
             report_explain_contract_version
         )
@@ -1625,9 +1659,21 @@ class ReportExplanationAgent:
             conversation_context
         )
         conversation_context_json = conversation_memory.to_json()
-        policy_question_required = question_requires_policy_evidence(
-            question
-        )
+        if effective_mode is None:
+            policy_question_required = (
+                question_requires_policy_evidence(question)
+            )
+            authorized_tools = ALLOWED_TOOL_NAMES
+        else:
+            policy_question_required = (
+                effective_mode
+                == MIXED_READONLY_EFFECTIVE_MODE
+            )
+            authorized_tools = (
+                _MIXED_READONLY_ALLOWED_TOOLS
+                if policy_question_required
+                else _REPORT_EXPLANATION_ALLOWED_TOOLS
+            )
         candidate_resolution = _resolve_candidate_question(
             question,
             parent_payload,
@@ -1635,6 +1681,11 @@ class ReportExplanationAgent:
                 conversation_memory.previous_candidate_refs
             ),
         )
+        if resolved_candidate_ref:
+            candidate_resolution = _candidate_resolution_for_ref(
+                parent_payload,
+                resolved_candidate_ref,
+            )
         if candidate_resolution.status in {
             "AMBIGUOUS",
             "NOT_FOUND",
@@ -1991,6 +2042,9 @@ class ReportExplanationAgent:
                         state.get("seen_tool_calls", ())
                     ),
                     resolution=candidate_resolution,
+                    allowed_tool_names=frozenset(
+                        authorized_tools
+                    ),
                 )
                 (
                     candidate_bundle_used,
@@ -2776,6 +2830,25 @@ def _candidate_entries(
             }
         )
     return entries
+
+
+def _candidate_resolution_for_ref(
+    payload: Mapping[str, Any],
+    candidate_ref: str,
+) -> CandidateResolution:
+    cleaned = str(candidate_ref or "").strip()
+    for entry in _candidate_entries(payload):
+        if entry["candidate_ref"] != cleaned:
+            continue
+        return CandidateResolution(
+            status="RESOLVED",
+            candidate_ref=entry["candidate_ref"],
+            candidate_refs=(entry["candidate_ref"],),
+            candidate_labels=(entry["label"],),
+            university_code=entry["university_code"],
+            school_id=entry["school_id"],
+        )
+    return CandidateResolution(status="NOT_FOUND")
 
 
 def _candidate_major_names(
@@ -5249,6 +5322,9 @@ def _validate_plan(
     used_calls: int,
     seen_calls: tuple[str, ...],
     resolution: CandidateResolution,
+    allowed_tool_names: frozenset[str] = frozenset(
+        ALLOWED_TOOL_NAMES
+    ),
 ) -> tuple[ReportToolCall, ...]:
     if not isinstance(plan.action, str) or plan.action not in {
         "CALL_TOOL",
@@ -5273,6 +5349,8 @@ def _validate_plan(
     for call in calls:
         if not isinstance(call, ReportToolCall):
             raise ReportExplainRejected("TOOL_PLAN_INVALID")
+        if call.name not in allowed_tool_names:
+            raise ReportExplainRejected("TOOL_NOT_ALLOWED")
         if not isinstance(call.arguments, Mapping):
             raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
         if call.name == OVERVIEW_TOOL_NAME:
@@ -7535,6 +7613,229 @@ def _policy_clarification_payload(
         "degraded": False,
         "degradation_reason": "",
     }
+
+
+def _project_readonly_explanation_payload(
+    payload: Mapping[str, Any],
+    *,
+    effective_mode: str,
+    parent_payload: Mapping[str, Any],
+    question: str,
+    result_version: UUID,
+    parent_result_version: UUID,
+) -> dict[str, Any]:
+    projected = dict(payload)
+    projected["effective_mode"] = effective_mode
+    projected["schema_version"] = (
+        READONLY_EXPLANATION_SCHEMA_VERSION
+    )
+    raw_blocks = _mapping_sequence(projected.get("blocks"))
+    citations = _mapping_sequence(projected.get("citations"))
+    limitations = _string_tuple(projected.get("limitations"))
+    report_skeleton: Mapping[str, Any] | None = None
+
+    blocks: list[dict[str, Any]] = []
+    for raw in raw_blocks:
+        text = str(raw.get("text") or "").strip()
+        if not text:
+            continue
+        raw_kind = str(raw.get("kind") or "").strip()
+        fact_refs = _string_tuple(raw.get("fact_refs"))
+        evidence_ids = _string_tuple(raw.get("evidence_ids"))
+        if effective_mode == REPORT_EXPLANATION_EFFECTIVE_MODE:
+            if raw_kind in {"SUMMARY", "REASON", "FACT"}:
+                kind = "REPORT_EXPLANATION"
+            elif raw_kind == "LIMITATION":
+                kind = "BOUNDARY_NOTICE"
+            elif raw_kind in {
+                "REPORT_EXPLANATION",
+                "POLICY_EXPLANATION",
+                "STRUCTURED_FACT",
+                "BOUNDARY_NOTICE",
+            }:
+                kind = raw_kind
+            else:
+                kind = "REPORT_EXPLANATION"
+        else:
+            if raw_kind in {
+                "REPORT_EXPLANATION",
+                "POLICY_EXPLANATION",
+                "STRUCTURED_FACT",
+                "BOUNDARY_NOTICE",
+            }:
+                kind = raw_kind
+            elif raw_kind == "LIMITATION":
+                kind = "BOUNDARY_NOTICE"
+            else:
+                has_policy_ref = any(
+                    ref.startswith("policy.evidence.")
+                    for ref in fact_refs
+                )
+                has_report_ref = any(
+                    not ref.startswith("policy.evidence.")
+                    for ref in fact_refs
+                )
+                if has_policy_ref and not has_report_ref:
+                    kind = "POLICY_EXPLANATION"
+                elif (
+                    not fact_refs
+                    and (
+                        str(projected.get("status") or "")
+                        == "INSUFFICIENT_EVIDENCE"
+                        or "招生章程" in text
+                        or "章程" in text
+                    )
+                ):
+                    kind = "POLICY_EXPLANATION"
+                else:
+                    kind = "REPORT_EXPLANATION"
+        blocks.append({
+            "kind": kind,
+            "text": text,
+            "fact_refs": list(fact_refs),
+            "evidence_ids": list(evidence_ids),
+        })
+
+    if effective_mode == MIXED_READONLY_EFFECTIVE_MODE:
+        has_report = any(
+            block["kind"] == "REPORT_EXPLANATION"
+            for block in blocks
+        )
+        if not has_report:
+            report_payload = build_deterministic_report_explanation(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                question=question,
+                payload=parent_payload,
+                degraded=False,
+            )
+            report_skeleton = report_payload
+            existing_texts = {
+                str(block["text"])
+                for block in blocks
+            }
+            report_blocks: list[dict[str, Any]] = []
+            for raw in _mapping_sequence(
+                report_payload.get("blocks")
+            ):
+                text = str(raw.get("text") or "").strip()
+                if not text or text in existing_texts:
+                    continue
+                existing_texts.add(text)
+                report_blocks.append({
+                    "kind": "REPORT_EXPLANATION",
+                    "text": text,
+                    "fact_refs": _string_tuple(
+                        raw.get("fact_refs")
+                    ),
+                    "evidence_ids": _string_tuple(
+                        raw.get("evidence_ids")
+                    ),
+                })
+            blocks = [*report_blocks, *blocks]
+
+        if report_skeleton is not None:
+            projected["candidate_refs"] = list(dict.fromkeys(
+                [
+                    *_string_tuple(
+                        report_skeleton.get("candidate_refs")
+                    ),
+                    *_string_tuple(
+                        projected.get("candidate_refs")
+                    ),
+                ]
+            ))
+            projected["fact_refs"] = list(dict.fromkeys(
+                [
+                    *_string_tuple(
+                        report_skeleton.get("fact_refs")
+                    ),
+                    *_string_tuple(
+                        projected.get("fact_refs")
+                    ),
+                ]
+            ))
+
+        has_policy = any(
+            block["kind"] == "POLICY_EXPLANATION"
+            for block in blocks
+        )
+        if not has_policy:
+            policy_citations = [
+                item
+                for item in citations
+                if str(
+                    item.get("evidence_type") or ""
+                ).upper() == "DOCUMENT"
+            ]
+            excerpt = (
+                str(
+                    policy_citations[0].get("excerpt")
+                    or ""
+                ).strip()
+                if policy_citations
+                else ""
+            )
+            if excerpt:
+                policy_text = f"招生章程相关条款：{excerpt}"
+                citation_evidence_id = str(
+                    policy_citations[0].get("evidence_id")
+                    or ""
+                ).strip()
+                evidence_ids = (
+                    (citation_evidence_id,)
+                    if citation_evidence_id
+                    else ()
+                )
+            else:
+                policy_text = _POLICY_NO_EVIDENCE_SUMMARY
+                evidence_ids = ()
+            if policy_text not in {
+                block["text"] for block in blocks
+            }:
+                blocks.append({
+                    "kind": "POLICY_EXPLANATION",
+                    "text": policy_text,
+                    "fact_refs": [],
+                    "evidence_ids": list(evidence_ids),
+                })
+
+        if not any(
+            block["kind"] == "BOUNDARY_NOTICE"
+            for block in blocks
+        ):
+            boundary = next(
+                (
+                    item
+                    for item in limitations
+                    if "招生章程" in item
+                    and (
+                        "不代表" in item
+                        or "不代替" in item
+                    )
+                ),
+                _POLICY_CHARTER_SCOPE_LIMITATION,
+            )
+            blocks.append({
+                "kind": "BOUNDARY_NOTICE",
+                "text": boundary,
+                "fact_refs": [],
+                "evidence_ids": [],
+            })
+
+    projected["blocks"] = blocks
+    if effective_mode == MIXED_READONLY_EFFECTIVE_MODE:
+        answer_lines: list[str] = []
+        for block in blocks:
+            text = str(block.get("text") or "").strip()
+            if text and text not in answer_lines:
+                answer_lines.append(text)
+        for limitation in limitations:
+            if limitation not in answer_lines:
+                answer_lines.append(limitation)
+        if answer_lines:
+            projected["answer"] = "\n".join(answer_lines)
+    return projected
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:

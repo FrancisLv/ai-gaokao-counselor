@@ -568,12 +568,25 @@ export interface RejectedCandidate {
 
 export type ReportExplanationStatus =
   | "ANSWERED"
+  | "PARTIAL_ANSWERED"
   | "INSUFFICIENT_EVIDENCE"
   | "CLARIFICATION_REQUIRED"
-  | "DECLINED";
+  | "DECLINED"
+  | "HANDOFF_REQUIRED"
+  | "OUT_OF_SCOPE"
+  | "REFUSED"
+  | "FAILED";
 
 export interface ReportExplanationBlock {
-  kind: "SUMMARY" | "REASON" | "FACT" | "LIMITATION";
+  kind:
+    | "SUMMARY"
+    | "REASON"
+    | "FACT"
+    | "LIMITATION"
+    | "REPORT_EXPLANATION"
+    | "POLICY_EXPLANATION"
+    | "STRUCTURED_FACT"
+    | "BOUNDARY_NOTICE";
   text: string;
   factRefs?: string[];
   evidenceIds?: string[];
@@ -612,6 +625,8 @@ export interface ReportExplanation {
   degraded: boolean;
   degradationReason?: string;
   answer: string;
+  effectiveMode?: string;
+  schemaVersion?: string;
 }
 
 export type PolicyAnswerStatus =

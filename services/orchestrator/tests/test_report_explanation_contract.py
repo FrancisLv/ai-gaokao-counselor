@@ -3781,6 +3781,51 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(view.blocks[0].text, "升级前的纯文本解释。")
         self.assertEqual(view.answer, "升级前的纯文本解释。")
 
+    def test_normalizes_mixed_readonly_blocks_and_mode_identity(self):
+        from app.run_lifecycle.report_explanation import (
+            normalize_report_explanation_view,
+        )
+
+        view = normalize_report_explanation_view(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            payload={
+                "effective_mode": "MIXED_READONLY",
+                "schema_version": "readonly-inquiry-answer-v1",
+                "status": "PARTIAL_ANSWERED",
+                "blocks": [
+                    {
+                        "kind": "REPORT_EXPLANATION",
+                        "text": "当前报告显示该专业组属于冲档。",
+                    },
+                    {
+                        "kind": "POLICY_EXPLANATION",
+                        "text": "招生章程没有找到直接相关条款。",
+                    },
+                    {
+                        "kind": "BOUNDARY_NOTICE",
+                        "text": "不能据此认为没有限制。",
+                    },
+                ],
+                "answer": "当前报告显示该专业组属于冲档。",
+            },
+        )
+
+        self.assertEqual(view.status, "PARTIAL_ANSWERED")
+        self.assertEqual(view.effective_mode, "MIXED_READONLY")
+        self.assertEqual(
+            view.schema_version,
+            "readonly-inquiry-answer-v1",
+        )
+        self.assertEqual(
+            [block.kind for block in view.blocks],
+            [
+                "REPORT_EXPLANATION",
+                "POLICY_EXPLANATION",
+                "BOUNDARY_NOTICE",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

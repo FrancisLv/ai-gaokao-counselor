@@ -69,6 +69,16 @@ _MODIFICATION_PATTERN = re.compile(
     r"改成|换成|再加|增加|减少|不想报|不报|不想去|不想学)"
 )
 _POLICY_OPTIONAL_SCOPE_FIELDS = ("province", "category", "batch")
+_REPORT_FACT_PATTERN = re.compile(
+    r"(?:为什么|为何|怎么|如何|解释|依据).{0,20}"
+    r"(?:排序|排名|概率|分档|档位|档|可信度|风险|推荐)|"
+    r"为什么.{0,20}排在|"
+    r"排序|排名|概率|分档|档位|冲档|稳档|保档|冲稳保|"
+    r"可信度|数据质量|待核验|未核验|数据缺口|"
+    r"录取风险|历史(?:录取)?数据|往年录取|招生计划|计划数|"
+    r"包含哪些专业|有哪些专业|包含哪些院校|哪些院校专业组|"
+    r"(?:这份|当前|这个)(?:方案|报告)"
+)
 
 
 class ReadonlyInquiryError(Exception):
@@ -120,6 +130,9 @@ class TrustedReadonlyContext:
     budget_available: bool = True
     cancelled: bool = False
     parent_result_version: str = ""
+    candidate_resolution: Mapping[str, Any] = field(
+        default_factory=dict
+    )
     conversation_context: Mapping[str, Any] = field(default_factory=dict)
     proposed_capabilities: Mapping[str, Any] = field(default_factory=dict)
 
@@ -241,16 +254,18 @@ class ReadonlyInquiryResolver:
         if not cleaned_query or len(cleaned_query) > 500:
             raise ReadonlyInquiryError("READONLY_QUERY_INVALID")
 
-        deterministic_policy = (
+        policy_required = (
             task_kind == "POLICY_QA"
             or question_requires_policy_evidence(cleaned_query)
         )
-        report_fact_required = task_kind == "EXPLAIN_RESULT"
+        report_fact_required = question_requires_report_facts(
+            cleaned_query
+        )
         proposals = context.proposed_capabilities
         model_used = False
         if isinstance(proposals, Mapping):
             if proposals.get("policy_required") is True:
-                deterministic_policy = True
+                policy_required = True
                 model_used = True
             if (
                 proposals.get("report_fact_required") is True
@@ -263,20 +278,19 @@ class ReadonlyInquiryResolver:
             effective_mode = EFFECTIVE_MODE_POLICY_QA
             policy_required = True
             report_fact_required = False
-        elif task_kind == "EXPLAIN_RESULT":
-            policy_required = deterministic_policy
-            effective_mode = (
-                EFFECTIVE_MODE_MIXED_READONLY
-                if policy_required
-                else EFFECTIVE_MODE_REPORT_EXPLANATION
-            )
-        elif deterministic_policy:
-            effective_mode = EFFECTIVE_MODE_POLICY_QA
-            policy_required = True
-            report_fact_required = False
         else:
-            effective_mode = EFFECTIVE_MODE_REPORT_EXPLANATION
-            policy_required = False
+            if (
+                task_kind == "EXPLAIN_RESULT"
+                and not policy_required
+                and not report_fact_required
+            ):
+                report_fact_required = True
+            if policy_required and not report_fact_required:
+                effective_mode = EFFECTIVE_MODE_POLICY_QA
+            elif policy_required and report_fact_required:
+                effective_mode = EFFECTIVE_MODE_MIXED_READONLY
+            else:
+                effective_mode = EFFECTIVE_MODE_REPORT_EXPLANATION
 
         personal_eligibility = (
             _PERSONAL_ELIGIBILITY_PATTERN.search(cleaned_query) is not None
@@ -290,15 +304,53 @@ class ReadonlyInquiryResolver:
         )
 
         resolved_school_id = ""
+        resolved_candidate_ref = ""
+        raw_scope_year = _read(input_value, "application_year")
+        try:
+            base_year = int(raw_scope_year or 0)
+        except (TypeError, ValueError):
+            base_year = 0
         scope: dict[str, Any] = {
-            "application_year": 0,
-            "province": "",
-            "category": "",
-            "batch": "",
+            "application_year": base_year,
+            "province": str(
+                _read(input_value, "province") or ""
+            ).strip(),
+            "category": str(
+                _read(input_value, "category") or ""
+            ).strip(),
+            "batch": str(
+                _read(input_value, "batch") or ""
+            ).strip(),
         }
         clarification: dict[str, Any] | None = None
+        candidate_resolution = (
+            dict(context.candidate_resolution)
+            if isinstance(context.candidate_resolution, Mapping)
+            else {}
+        )
+        candidate_status = str(
+            candidate_resolution.get("status") or ""
+        ).upper()
+        if candidate_status == "RESOLVED":
+            resolved_candidate_ref = str(
+                candidate_resolution.get("candidate_ref") or ""
+            )
+            resolved_school_id = str(
+                candidate_resolution.get("school_id") or ""
+            )
+        elif candidate_status in {
+            "AMBIGUOUS",
+            "NOT_FOUND",
+            "CONTEXT_UNRESOLVED",
+        }:
+            clarification = _candidate_clarification(
+                candidate_resolution
+            )
 
-        if task_kind == "POLICY_QA":
+        if (
+            clarification is None
+            and effective_mode == EFFECTIVE_MODE_POLICY_QA
+        ):
             (
                 resolved_school_id,
                 scope,
@@ -308,6 +360,7 @@ class ReadonlyInquiryResolver:
                 input_value=input_value,
                 query_text=cleaned_query,
                 context=context,
+                preferred_school_id=resolved_school_id,
             )
 
         tools: tuple[str, ...] = ()
@@ -333,7 +386,7 @@ class ReadonlyInquiryResolver:
             personal_eligibility_requested=personal_eligibility,
             modification_requested=modification_requested,
             parent_result_version=parent_result_version,
-            resolved_candidate_ref="",
+            resolved_candidate_ref=resolved_candidate_ref,
             resolved_school_id=resolved_school_id,
             scope=scope,
             clarification=clarification,
@@ -350,6 +403,7 @@ class ReadonlyInquiryResolver:
         input_value: Any,
         query_text: str,
         context: TrustedReadonlyContext,
+        preferred_school_id: str = "",
     ) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
         raw_school_ids = _sequence(
             _read(input_value, "school_ids")
@@ -361,11 +415,15 @@ class ReadonlyInquiryResolver:
             for item in raw_school_ids
             if isinstance(item, str) and item.strip()
         )
-        school_id, school_clarification = _resolve_school(
-            school_ids=school_ids,
-            query_text=query_text,
-            context=context,
-        )
+        if preferred_school_id:
+            school_id = preferred_school_id
+            school_clarification = None
+        else:
+            school_id, school_clarification = _resolve_school(
+                school_ids=school_ids,
+                query_text=query_text,
+                context=context,
+            )
 
         raw_year = _read(input_value, "application_year")
         year_clarification: dict[str, Any] | None = None
@@ -696,6 +754,37 @@ def _school_options(
     return options
 
 
+def _candidate_clarification(
+    candidate_resolution: Mapping[str, Any],
+) -> dict[str, Any]:
+    raw_refs = candidate_resolution.get("candidate_refs")
+    raw_labels = candidate_resolution.get("candidate_labels")
+    refs = list(_sequence(raw_refs))
+    labels = list(_sequence(raw_labels))
+    options: list[dict[str, str]] = []
+    for index, ref in enumerate(refs):
+        ref_text = str(ref or "").strip()
+        label = (
+            str(labels[index]).strip()
+            if index < len(labels)
+            else ""
+        )
+        if not ref_text or not label:
+            continue
+        options.append({
+            "option_id": _opaque_option_id(
+                "candidate",
+                ref_text,
+            ),
+            "label": label,
+        })
+    return _clarification(
+        reason_code="READONLY_CANDIDATE_AMBIGUOUS",
+        missing_fields=["candidate"],
+        options=options,
+    )
+
+
 def _clarification(
     *,
     reason_code: str,
@@ -748,3 +837,9 @@ def _query_text(command: Any, input_value: Any) -> str:
             if isinstance(value, str) and value.strip():
                 return value
     return ""
+
+
+def question_requires_report_facts(question: str) -> bool:
+    """确定性识别问题是否必须读取冻结报告事实。"""
+
+    return _REPORT_FACT_PATTERN.search(str(question or "")) is not None

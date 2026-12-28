@@ -59,6 +59,37 @@ function explanation(
 }
 
 describe("ReportExplanationCard", () => {
+  it("renders mixed readonly blocks and partial status", () => {
+    const wrapper = mount(ReportExplanationCard, {
+      props: {
+        explanation: explanation({
+          status: "PARTIAL_ANSWERED",
+          effectiveMode: "MIXED_READONLY",
+          schemaVersion: "readonly-inquiry-answer-v1",
+          blocks: [
+            {
+              kind: "REPORT_EXPLANATION",
+              text: "当前报告显示该专业组属于冲档。",
+            },
+            {
+              kind: "POLICY_EXPLANATION",
+              text: "招生章程暂未找到直接相关条款。",
+            },
+            {
+              kind: "BOUNDARY_NOTICE",
+              text: "不能据此认为没有限制。",
+            },
+          ],
+        }),
+      },
+    });
+
+    expect(wrapper.text()).toContain("部分回答");
+    expect(wrapper.text()).toContain("报告说明");
+    expect(wrapper.text()).toContain("政策依据");
+    expect(wrapper.text()).toContain("边界提示");
+  });
+
   it("展示结构化解释、限制和后续追问，不展示证据来源清单", async () => {
     const wrapper = mount(ReportExplanationCard, {
       props: { explanation: explanation() },

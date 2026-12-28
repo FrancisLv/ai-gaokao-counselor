@@ -27,6 +27,28 @@ class ConversationRoutingTests(unittest.TestCase):
             "CLARIFY",
         )
 
+    def test_conversation_intent_schema_outputs_capability_proposals(self):
+        from app.run_lifecycle.conversation_intent import _response_schema
+
+        schema = _response_schema()
+        self.assertEqual(
+            set(schema["required"]),
+            {
+                "decision",
+                "patch",
+                "requires_report_facts",
+                "requires_policy_evidence",
+            },
+        )
+        self.assertEqual(
+            schema["properties"]["requires_report_facts"]["type"],
+            "boolean",
+        )
+        self.assertEqual(
+            schema["properties"]["requires_policy_evidence"]["type"],
+            "boolean",
+        )
+
     def test_policy_terms_without_question_words_explain_report(self):
         from app.run_lifecycle.service import RunLifecycle
 

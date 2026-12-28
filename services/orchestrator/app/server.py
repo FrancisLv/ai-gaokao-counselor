@@ -1045,6 +1045,8 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             degraded=view.degraded,
             degradation_reason=view.degradation_reason,
             answer=view.answer,
+            effective_mode=view.effective_mode,
+            schema_version=view.schema_version,
         )
         message.candidate_refs.extend(view.candidate_refs)
         message.limitations.extend(view.limitations)

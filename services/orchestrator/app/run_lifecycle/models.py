@@ -294,6 +294,8 @@ class SubmitRunCommand:
     parent_result_version: UUID | None = None
     messages: tuple[ChatMessageInput, ...] = ()
     user_message: str = ""
+    # 仅由服务端会话适配器传入的受限模型能力提议；不来自 proto。
+    readonly_proposed_capabilities: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,6 +440,8 @@ class ReportExplanationView:
     degraded: bool
     degradation_reason: str
     answer: str
+    effective_mode: str = ""
+    schema_version: str = ""
 
 
 @dataclass(frozen=True, slots=True)

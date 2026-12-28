@@ -271,10 +271,15 @@ class ReadonlyInquiryResolverTests(unittest.TestCase):
                 principal_id="principal-readonly",
                 session_id=None,
                 task_kind="EXPLAIN_RESULT",
-                input=StructuredProfileInput(),
+                input=StructuredProfileInput(
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                ),
                 idempotency_key="readonly-forced-policy",
                 parent_result_version=None,
-                user_message="北京工业大学203专业组的体检要求是什么？",
+                user_message="北京工业大学203专业组为什么属于稳档，体检要求是什么？",
             ),
             self._context(
                 proposed_capabilities={
@@ -290,6 +295,122 @@ class ReadonlyInquiryResolverTests(unittest.TestCase):
             "get_candidate_explanation_bundle",
             resolution.authorized_tools,
         )
+
+    def test_report_session_policy_only_question_routes_to_policy_qa(self):
+        from app.run_lifecycle import StructuredProfileInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="EXPLAIN_RESULT",
+                input=StructuredProfileInput(
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                ),
+                idempotency_key="readonly-policy-only-after-report",
+                user_message="中南大学03专业组有哪些资格限制？",
+            ),
+            self._context(
+                candidate_resolution={
+                    "status": "RESOLVED",
+                    "candidate_ref": "candidate:1001|03",
+                    "school_id": "1001",
+                    "candidate_labels": ("中南大学 03专业组",),
+                },
+            ),
+        )
+
+        self.assertEqual(resolution.effective_mode, "POLICY_QA")
+        self.assertEqual(resolution.resolved_school_id, "1001")
+        self.assertEqual(
+            resolution.resolved_candidate_ref,
+            "candidate:1001|03",
+        )
+        self.assertEqual(
+            resolution.authorized_tools,
+            ("search_bound_policy", "get_evidence_detail"),
+        )
+
+    def test_report_question_with_policy_requirement_is_mixed(self):
+        from app.run_lifecycle import StructuredProfileInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="EXPLAIN_RESULT",
+                input=StructuredProfileInput(),
+                idempotency_key="readonly-mixed",
+                user_message=(
+                    "为什么北京工业大学203专业组属于稳档，"
+                    "同时有哪些资格限制？"
+                ),
+            ),
+            self._context(
+                candidate_resolution={
+                    "status": "RESOLVED",
+                    "candidate_ref": "candidate:30|203",
+                    "school_id": "30",
+                },
+            ),
+        )
+
+        self.assertEqual(resolution.effective_mode, "MIXED_READONLY")
+        self.assertEqual(
+            resolution.authorized_tools,
+            (
+                "get_report_overview",
+                "get_candidate_explanation_bundle",
+                "search_bound_policy",
+                "get_evidence_detail",
+            ),
+        )
+
+    def test_ambiguous_candidate_returns_clarification_but_no_tools(self):
+        from app.run_lifecycle import StructuredProfileInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="EXPLAIN_RESULT",
+                input=StructuredProfileInput(),
+                idempotency_key="readonly-ambiguous-candidate",
+                user_message="这个专业组为什么属于稳档，有哪些资格限制？",
+            ),
+            self._context(
+                candidate_resolution={
+                    "status": "AMBIGUOUS",
+                    "candidate_refs": (
+                        "candidate:30|101",
+                        "candidate:30|203",
+                    ),
+                    "candidate_labels": (
+                        "北京工业大学 101专业组",
+                        "北京工业大学 203专业组",
+                    ),
+                },
+            ),
+        )
+
+        self.assertEqual(
+            resolution.clarification["reason_code"],
+            "READONLY_CANDIDATE_AMBIGUOUS",
+        )
+        self.assertEqual(len(resolution.clarification["options"]), 2)
+        self.assertEqual(resolution.authorized_tools, ())
 
     def test_personal_eligibility_wording_is_detected_without_granting_tools(self):
         from app.run_lifecycle import PolicyQaInput, SubmitRunCommand

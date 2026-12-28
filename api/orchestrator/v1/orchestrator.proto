@@ -248,6 +248,8 @@ message ReportExplanation {
   bool degraded = 11;
   string degradation_reason = 12;
   string answer = 13;
+  string effective_mode = 14;
+  string schema_version = 15;
 }
 
 message PolicyAnswer {

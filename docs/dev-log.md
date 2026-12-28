@@ -18554,3 +18554,41 @@ ADR、实施契约、评测契约和四张 GitHub tickets。本轮只完成文�
 - 前端全量 292 项测试与 `vue-tsc --noEmit` 通过；
 - 额外验证了真实模型约束下的硬性要求回答、模型不可用/非法输出回退、无证据不调用模型、
   跨主体/跨 session/跨 release 拒绝和历史 `POLICY_EVIDENCE` 回放。
+
+## 558. 实施 #148：报告会话中的混合只读查询
+
+**日期与范围**：2026-12-28。在已有正式报告的会话中增加 `REPORT_EXPLANATION`、
+`MIXED_READONLY` 和报告后 `POLICY_QA` 三路受控路由；只读查询不得修改报告、草稿、
+概率或资格结论。
+
+### 实现
+
+- `ReadonlyInquiryResolver` 增加报告事实需求判断：纯政策问题在报告会话中转为
+  `POLICY_QA`，同时询问报告事实与政策时转为 `MIXED_READONLY`，纯报告问题保持
+  `REPORT_EXPLANATION`；模型只能通过 `conversation_intent` 提议能力，无法撤销确定性
+  要求或扩大工具集合。
+- `conversation_intent` Prompt/Schema 升级为 `m5b_conversation_intent@v6` /
+  `m5b_conversation_intent_v1@v5`，一次输出 `requires_report_facts` 与
+  `requires_policy_evidence`；模型能力提议与确定性判断取并集后由服务端裁决。
+- `RunLifecycle` 为 `EXPLAIN_RESULT` 持久化 `runtime_resolution`；报告后候选指代
+  使用冻结父报告解析，同校多专业组、多候选或无法唯一绑定指代时进入
+  `READONLY_INQUIRY_CLARIFY`，回答后恢复同一 run，不猜测候选身份。
+- `ReportExplanationAgent` 增加显式 `effective_mode` 与可信候选引用入口；报告模式只
+  授权报告工具，混合模式授权报告与政策工具闭集，政策关键词强制先执行绑定检索；政策
+  无证据时保留报告事实块并返回安全的不完整回答，不遗漏任一子问题。
+- 结果新增 `effective_mode` / `schema_version` 与
+  `REPORT_EXPLANATION`、`POLICY_EXPLANATION`、`STRUCTURED_FACT`、
+  `BOUNDARY_NOTICE` 块；历史 `SUMMARY / REASON / FACT / LIMITATION` 与旧状态继续
+  可读。Gateway proto 仅追加字段，前端报告解释卡片兼容新旧块类型。
+
+### 验证
+
+- `test_readonly_inquiry_resolver` 11 项通过，覆盖纯报告、混合、报告后纯政策、
+  模型能力提议、候选歧义与工具闭集；
+- `test_run_lifecycle_conversation` 78 项 PostgreSQL 回归全部通过，覆盖双块输出、
+  强制检索、政策无证据保留报告块、候选歧义中断恢复、报告模式拒绝政策工具和既有
+  排序/分档/风险/历史恢复；
+- `test_run_lifecycle_transport` 11 项、`test_global_health_prerequisite_gate`
+  12 项通过；
+- `make py-check py-test` 通过，前端全量 293 项、`vue-tsc` 与 Vite 生产构建通过，
+  Go 全仓 `make build check test` 通过。

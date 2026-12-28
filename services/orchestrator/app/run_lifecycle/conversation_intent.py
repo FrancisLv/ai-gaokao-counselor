@@ -21,9 +21,9 @@ ConversationIntentDecision = Literal[
 ]
 
 CONVERSATION_INTENT_PROMPT_KEY = "m5b_conversation_intent"
-CONVERSATION_INTENT_PROMPT_VERSION = "v5"
+CONVERSATION_INTENT_PROMPT_VERSION = "v6"
 CONVERSATION_INTENT_SCHEMA_KEY = "m5b_conversation_intent_v1"
-CONVERSATION_INTENT_SCHEMA_VERSION = "v4"
+CONVERSATION_INTENT_SCHEMA_VERSION = "v5"
 
 _PATCH_FIELDS = frozenset({
     "score",
@@ -51,6 +51,8 @@ class ConversationIntentUnavailable(RuntimeError):
 class ConversationIntent:
     decision: ConversationIntentDecision
     patch: dict[str, Any] = field(default_factory=dict)
+    requires_report_facts: bool = False
+    requires_policy_evidence: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +146,12 @@ def _response_schema() -> dict[str, Any]:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["decision", "patch"],
+        "required": [
+            "decision",
+            "patch",
+            "requires_report_facts",
+            "requires_policy_evidence",
+        ],
         "properties": {
             "decision": {
                 "type": "string",
@@ -182,6 +189,12 @@ def _response_schema() -> dict[str, Any]:
                     },
                 },
             },
+            "requires_report_facts": {
+                "type": "boolean",
+            },
+            "requires_policy_evidence": {
+                "type": "boolean",
+            },
         },
     }
 
@@ -195,13 +208,25 @@ def _parse_response(response: Any) -> ConversationIntent:
     )
     decision = payload.get("decision")
     patch = payload.get("patch")
+    requires_report_facts = payload.get(
+        "requires_report_facts"
+    )
+    requires_policy_evidence = payload.get(
+        "requires_policy_evidence"
+    )
     if decision not in {
         "EXPLAIN_RESULT",
         "REVISE_PLAN",
         "CLARIFY",
         "OFF_TOPIC",
         "OUT_OF_SCOPE",
-    } or not isinstance(patch, dict):
+    } or not isinstance(patch, dict) or not isinstance(
+        requires_report_facts,
+        bool,
+    ) or not isinstance(
+        requires_policy_evidence,
+        bool,
+    ):
         raise ConversationIntentUnavailable("SCHEMA_VALIDATION_FAILED")
     if set(patch) - _PATCH_FIELDS:
         raise ConversationIntentUnavailable("PATCH_FIELD_REJECTED")
@@ -210,4 +235,6 @@ def _parse_response(response: Any) -> ConversationIntent:
     return ConversationIntent(
         decision=decision,
         patch=patch,
+        requires_report_facts=requires_report_facts,
+        requires_policy_evidence=requires_policy_evidence,
     )
