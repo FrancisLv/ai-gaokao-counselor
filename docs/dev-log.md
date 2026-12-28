@@ -18770,3 +18770,8 @@ STAGING release，#150 保持未关闭。
   会导致 `PUT /v1/account/exam-context` 返回 404。执行
   `launchctl kickstart -k gui/$(id -u)/com.francis.ai-gaokao-release.gateway` 后，
   同一路径恢复为预期的未登录 `401 PRINCIPAL_REQUIRED`。
+- 切换到包含账号高考信息的新 gateway 前，必须先对验收库执行
+  `migrations/157_account_exam_context.sql`；否则 `GET /v1/account` 会因缺少
+  `application_year` / `subjects` 列而返回 `ACCOUNT_STORE_UNAVAILABLE`，前端表现为
+  “加载账号信息失败”。已在 `ai_gaokao_spec135_acceptance_20261225` 补执行迁移，
+  并以账号会话、高考信息更新、重新加载集成回归验证。
