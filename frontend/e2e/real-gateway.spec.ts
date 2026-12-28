@@ -77,6 +77,14 @@ test("completes the profile-to-report flow through the real gateway", async ({
   });
   await expect(page.locator(".history-table").first()).toContainText("2022");
   await expect(page.locator(".history-table").first()).toContainText("2024");
+  await expect(
+    page.getByRole("heading", { name: "已发布数据身份" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText(
+      "本报告为个人面试项目演示结果。正式填报前必须以湖南省教育考试院和学校当年招生章程为准。",
+    ),
+  ).toHaveCount(0);
 });
 
 test("explains a below-control-line score instead of reporting a dependency outage", async ({

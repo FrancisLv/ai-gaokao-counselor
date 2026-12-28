@@ -2547,25 +2547,6 @@ button {
   line-height: 1.8;
 }
 
-.risk-note {
-  margin-top: 22px;
-  padding: 16px;
-  border: 1px solid #efd59a;
-  border-radius: 12px;
-  background: #fff9e9;
-  color: #745522;
-  font-size: 12px;
-  line-height: 1.75;
-}
-
-.risk-note p {
-  margin: 0;
-}
-
-.risk-note p + p {
-  margin-top: 8px;
-}
-
 .loading-page,
 .report-error {
   width: min(760px, calc(100% - 60px));
@@ -3085,10 +3066,6 @@ button {
 
   .print-major-subject strong {
     font-size: 7.8pt;
-  }
-
-  .risk-note {
-    break-inside: avoid;
   }
 
   .print-footer {

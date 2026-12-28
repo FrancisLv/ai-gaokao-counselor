@@ -165,14 +165,7 @@ function renderSchool(
                 : '<p class="muted">该旧版报告未包含历年专业组录取参考。</p>'
             }
           </section>
-          <section class="detail-block">
-            <h2>已发布数据身份</h2>
-            <p>本详情只读取同一 result_version、同一 release 的已通过门禁报告。学校身份、专业组、概率和各引用不会在页面内改写。</p>
-          </section>
         </div>
-      </div>
-      <div class="risk-note">
-        本报告为个人面试项目演示结果。正式填报前必须以湖南省教育考试院和学校当年招生章程为准。
       </div>
     </main>
   `;
