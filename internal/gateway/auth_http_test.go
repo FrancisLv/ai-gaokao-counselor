@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,16 +72,29 @@ func (testIdentity) Logout(context.Context, string) error {
 }
 
 func (testIdentity) GetAccount(
-	context.Context,
-	string,
+	_ context.Context,
+	accountID string,
 ) (AuthenticatedAccount, error) {
-	return AuthenticatedAccount{}, ErrUnauthenticated
+	return AuthenticatedAccount{
+		AccountID:       accountID,
+		ApplicationYear: 2025,
+		Subjects:        []string{"物理", "化学", "生物"},
+	}, nil
 }
 
 func (testIdentity) UpdateNickname(
 	context.Context,
 	string,
 	string,
+) (AuthenticatedAccount, error) {
+	return AuthenticatedAccount{}, ErrUnauthenticated
+}
+
+func (testIdentity) UpdateExamContext(
+	context.Context,
+	string,
+	int,
+	[]string,
 ) (AuthenticatedAccount, error) {
 	return AuthenticatedAccount{}, ErrUnauthenticated
 }
@@ -181,6 +195,27 @@ func (f *fakeIdentity) UpdateNickname(
 	}
 	f.nickname = nickname
 	f.account.Nickname = nickname
+	return f.account, nil
+}
+
+func (f *fakeIdentity) UpdateExamContext(
+	_ context.Context,
+	accountID string,
+	applicationYear int,
+	subjects []string,
+) (AuthenticatedAccount, error) {
+	if f.account.AccountID == "" || f.account.AccountID != accountID {
+		return AuthenticatedAccount{}, ErrUnauthenticated
+	}
+	normalized, _, err := normalizeExamContext(
+		applicationYear,
+		subjects,
+	)
+	if err != nil {
+		return AuthenticatedAccount{}, err
+	}
+	f.account.ApplicationYear = applicationYear
+	f.account.Subjects = normalized
 	return f.account, nil
 }
 
@@ -500,9 +535,11 @@ func TestAccountProfileCanBeReadAndNicknameUpdated(t *testing.T) {
 	identity := &fakeIdentity{
 		resolved: AuthenticatedAccount{AccountID: accountID, Username: "candidate"},
 		account: AuthenticatedAccount{
-			AccountID: accountID,
-			Username:  "candidate",
-			Nickname:  "考生",
+			AccountID:       accountID,
+			Username:        "candidate",
+			Nickname:        "考生",
+			ApplicationYear: 2025,
+			Subjects:        []string{"物理", "化学", "生物"},
 		},
 	}
 	ts := newGatewayHTTPServerWithIdentity(t, identity)
@@ -524,8 +561,10 @@ func TestAccountProfileCanBeReadAndNicknameUpdated(t *testing.T) {
 	}
 	var account struct {
 		Account struct {
-			Username string `json:"username"`
-			Nickname string `json:"nickname"`
+			Username        string   `json:"username"`
+			Nickname        string   `json:"nickname"`
+			ApplicationYear int      `json:"applicationYear"`
+			Subjects        []string `json:"subjects"`
 		} `json:"account"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&account); err != nil {
@@ -533,6 +572,10 @@ func TestAccountProfileCanBeReadAndNicknameUpdated(t *testing.T) {
 	}
 	if account.Account.Nickname != "考生" {
 		t.Fatalf("account = %#v", account)
+	}
+	if account.Account.ApplicationYear != 2025 ||
+		strings.Join(account.Account.Subjects, "、") != "物理、化学、生物" {
+		t.Fatalf("exam context = %#v", account.Account)
 	}
 
 	update, err := http.NewRequest(
@@ -557,6 +600,55 @@ func TestAccountProfileCanBeReadAndNicknameUpdated(t *testing.T) {
 	}
 	if identity.nickname != "湖南考生" {
 		t.Fatalf("nickname = %q", identity.nickname)
+	}
+}
+
+func TestAccountExamContextCanBeUpdated(t *testing.T) {
+	accountID := "00000000-0000-0000-0000-000000000101"
+	identity := &fakeIdentity{
+		resolved: AuthenticatedAccount{
+			AccountID: accountID,
+		},
+		account: AuthenticatedAccount{
+			AccountID: accountID,
+			Username:  "candidate",
+			Nickname:  "考生",
+		},
+	}
+	ts := newGatewayHTTPServerWithIdentity(t, identity)
+	req, err := http.NewRequest(
+		http.MethodPut,
+		ts.URL+"/v1/account/exam-context",
+		bytes.NewBufferString(
+			`{"application_year":2025,"subjects":["物理","化学","生物"]}`,
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{
+		Name:  sessionCookieName,
+		Value: "exam-context-session",
+	})
+	req.AddCookie(&http.Cookie{
+		Name:  csrfCookieName,
+		Value: "csrf-token",
+	})
+	req.Header.Set("X-CSRF-Token", "csrf-token")
+
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(response.Body)
+		t.Fatalf("status=%d body=%s", response.StatusCode, raw)
+	}
+	if identity.account.ApplicationYear != 2025 ||
+		strings.Join(identity.account.Subjects, "、") != "物理、化学、生物" {
+		t.Fatalf("exam context = %#v", identity.account)
 	}
 }
 

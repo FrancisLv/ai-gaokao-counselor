@@ -309,6 +309,14 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 	if err := validateCSRF(ctx); err != nil {
 		return nil, err
 	}
+	account, examYear, category, err := s.requireExamAccount(ctx, principal)
+	if err != nil {
+		return nil, err
+	}
+	examContext := &orchestratorv1.AccountExamContext{
+		ApplicationYear: int32(examYear),
+		Subjects:        append([]string(nil), account.Subjects...),
+	}
 	if req.GetNaturalLanguageInput() != nil {
 		if req.GetUserText() != "" {
 			return nil, status.Error(codes.InvalidArgument, "RUN_INPUT_CONFLICT")
@@ -321,6 +329,7 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 			SessionId: req.GetSessionId(), TaskKind: orchestratorv1.TaskKind_GENERATE_PLAN,
 			NaturalLanguageInput: req.GetNaturalLanguageInput(), IdempotencyKey: req.GetIdempotencyKey(),
 			Messages: req.GetMessages(), UserMessage: req.GetNaturalLanguageInput().GetText(),
+			AccountExamContext: examContext,
 		})
 		if err != nil {
 			return nil, err
@@ -337,6 +346,9 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 	if payload.IdempotencyKey == "" {
 		return nil, status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
 	}
+	payload.ProfileInput.ApplicationYear = int32(examYear)
+	payload.ProfileInput.Category = category
+	payload.ProfileInput.Subjects = append([]string(nil), account.Subjects...)
 	taskKind := orchestratorv1.TaskKind(orchestratorv1.TaskKind_value[payload.TaskKind])
 	if taskKind == orchestratorv1.TaskKind_TASK_KIND_UNSPECIFIED {
 		taskKind = orchestratorv1.TaskKind_GENERATE_PLAN
@@ -372,6 +384,7 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 			ParentResultVersion: payload.ParentResultVersion,
 			UserMessage:         payload.UserMessage,
 			Messages:            chatMessages(payload.Messages),
+			AccountExamContext:  examContext,
 		},
 	)
 	if err != nil {
@@ -418,7 +431,7 @@ func (s *Service) ConfirmRunHandoff(
 	reply, err := s.client.ConfirmRunHandoff(
 		outgoingPrincipal(ctx, principal),
 		&orchestratorv1.ConfirmRunHandoffRequest{
-			HandoffId:     req.GetHandoffId(),
+			HandoffId:      req.GetHandoffId(),
 			IdempotencyKey: req.GetIdempotencyKey(),
 		},
 	)
@@ -465,6 +478,10 @@ func (s *Service) CreatePolicyQuery(
 	if strings.TrimSpace(req.GetIdempotencyKey()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
 	}
+	account, examYear, category, err := s.requireExamAccount(ctx, principal)
+	if err != nil {
+		return nil, err
+	}
 	reply, err := s.client.SubmitRun(
 		outgoingPrincipal(ctx, principal),
 		&orchestratorv1.SubmitRunRequest{
@@ -474,14 +491,18 @@ func (s *Service) CreatePolicyQuery(
 			PolicyInput: &orchestratorv1.PolicyQaInput{
 				QueryText:       req.GetQueryText(),
 				Province:        req.GetProvince(),
-				ApplicationYear: req.GetApplicationYear(),
-				Category:        req.GetCategory(),
+				ApplicationYear: int32(examYear),
+				Category:        category,
 				Batch:           req.GetBatch(),
 				SchoolIds:       req.GetSchoolIds(),
 				DocumentTypes:   req.GetDocumentTypes(),
 				Mode:            req.GetMode(),
 			},
 			IdempotencyKey: req.GetIdempotencyKey(),
+			AccountExamContext: &orchestratorv1.AccountExamContext{
+				ApplicationYear: int32(examYear),
+				Subjects:        append([]string(nil), account.Subjects...),
+			},
 		},
 	)
 	if err != nil {

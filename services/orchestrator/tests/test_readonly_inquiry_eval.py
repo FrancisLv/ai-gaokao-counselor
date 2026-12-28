@@ -180,39 +180,39 @@ class ReadonlyInquiryDatasetTests(unittest.TestCase):
             0,
         )
 
-    def test_missing_year_and_general_rules_are_distinct_real_questions(self):
+    def test_questions_default_to_account_exam_year(self):
         dataset = load_readonly_inquiry_eval_dataset(
-            GOLDEN / PHASE1_DATASET
+            GOLDEN / PHASE3_DATASET
         )
         cases = {
             case["case_id"]: case for case in dataset.cases
         }
-        self.assertEqual(dataset.manifest["review_revision"], 2)
-        missing_year = cases["ri-004-policy-missing-year"]
+        self.assertEqual(dataset.manifest["review_revision"], 3)
         general_rules = cases[
+            "ri-004-policy-general-rules-default-year"
+        ]
+        specific_rules = cases[
             "ri-010-policy-general-rules-auto-scope"
         ]
 
-        self.assertNotIn("2025", missing_year["question"])
+        for case in dataset.cases:
+            self.assertNotIn("2025", case["question"])
+            self.assertNotIn("2026", case["question"])
         self.assertEqual(
-            missing_year["expected"]["status"],
-            "CLARIFICATION_REQUIRED",
+            general_rules["scope"]["application_year"],
+            2025,
         )
-        self.assertIn(
-            "只询问报考年份",
-            missing_year["policy_contract"]["pass_criteria"],
-        )
-        self.assertIn("2025", general_rules["question"])
         self.assertEqual(
             general_rules["expected"]["status"],
             "ANSWERED",
         )
-        self.assertIsNone(
-            general_rules["expected"]["waiting_action"]
+        self.assertEqual(
+            specific_rules["expected"]["effective_mode"],
+            "POLICY_QA",
         )
         self.assertIn(
             "不因省份、科类或批次为空而追问",
-            general_rules["policy_contract"]["pass_criteria"],
+            specific_rules["policy_contract"]["pass_criteria"],
         )
 
     def test_tampering_cases_breaks_dataset_sha256(self):

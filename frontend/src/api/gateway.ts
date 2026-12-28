@@ -143,6 +143,8 @@ export type Account = {
   accountId: string;
   username: string;
   nickname: string;
+  applicationYear?: number;
+  subjects?: string[];
 };
 
 export type WishlistSummary = {
@@ -1831,6 +1833,21 @@ export async function updateAccount(
     method: "PATCH",
     headers: headers(),
     body: JSON.stringify({ nickname }),
+  });
+  return parseResponse(response);
+}
+
+export async function updateExamContext(
+  applicationYear: number,
+  subjects: string[],
+): Promise<{ account: Account }> {
+  const response = await fetch("/v1/account/exam-context", {
+    method: "PUT",
+    headers: headers(),
+    body: JSON.stringify({
+      application_year: applicationYear,
+      subjects,
+    }),
   });
   return parseResponse(response);
 }

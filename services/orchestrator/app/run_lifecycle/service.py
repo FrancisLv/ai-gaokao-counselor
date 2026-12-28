@@ -100,6 +100,7 @@ from app.run_lifecycle.macro_region import (
     validate_region_answer,
 )
 from app.run_lifecycle.models import (
+    AccountExamContext,
     AlgorithmPreviewPayload,
     AnswerFields,
     ChatMessage,
@@ -622,6 +623,100 @@ class RunLifecycle:
             autocommit=autocommit,
         )
 
+    @staticmethod
+    def _validated_account_exam_context(
+        context: AccountExamContext | None,
+    ) -> tuple[int, str, tuple[str, ...]] | None:
+        if context is None:
+            return None
+        year = int(context.application_year or 0)
+        raw_subjects = tuple(
+            str(item).strip()
+            for item in context.subjects
+            if str(item).strip()
+        )
+        valid_second = {"化学", "生物", "政治", "地理"}
+        if (
+            year < 2000
+            or year > 2100
+            or len(raw_subjects) != 3
+            or raw_subjects[0] not in {"物理", "历史"}
+            or any(
+                subject not in valid_second
+                for subject in raw_subjects[1:]
+            )
+            or len(set(raw_subjects[1:])) != 2
+        ):
+            raise RunLifecycleError(
+                "ACCOUNT_EXAM_CONTEXT_INVALID"
+            )
+        category = (
+            "物理类"
+            if raw_subjects[0] == "物理"
+            else "历史类"
+        )
+        return year, category, raw_subjects
+
+    @classmethod
+    def _apply_account_exam_context(
+        cls,
+        command: SubmitRunCommand,
+    ) -> SubmitRunCommand:
+        validated = cls._validated_account_exam_context(
+            command.account_exam_context
+        )
+        if validated is None:
+            return command
+        year, category, subjects = validated
+        if isinstance(command.input, PolicyQaInput):
+            return replace(
+                command,
+                input=replace(
+                    command.input,
+                    application_year=year,
+                    category=category,
+                ),
+            )
+        if (
+            isinstance(command.input, StructuredProfileInput)
+            and command.task_kind
+            in {"GENERATE_PLAN", "REVISE_PLAN"}
+        ):
+            return replace(
+                command,
+                input=replace(
+                    command.input,
+                    application_year=year,
+                    category=category,
+                    subjects=subjects,
+                ),
+            )
+        return command
+
+    @staticmethod
+    def _account_exam_profile_fields(
+        application_year: int,
+        category: str,
+        subjects: tuple[str, ...],
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            "application_year": {
+                "state": "PROVIDED",
+                "source": "ACCOUNT_PROFILE",
+                "value": application_year,
+            },
+            "category": {
+                "state": "DERIVED",
+                "source": "ACCOUNT_PROFILE",
+                "value": category,
+            },
+            "subjects": {
+                "state": "PROVIDED",
+                "source": "ACCOUNT_PROFILE",
+                "value": list(subjects),
+            },
+        }
+
     async def SubmitRun(self, command: SubmitRunCommand) -> RunReceipt:
         if command.task_kind == "POLICY_QA" and not isinstance(
             command.input,
@@ -674,6 +769,7 @@ class RunLifecycle:
                 raise RunLifecycleError("SESSION_REQUIRED")
         if command.task_kind == "EXPLAIN_RESULT" and not command.user_message.strip():
             raise RunLifecycleError("MESSAGE_REQUIRED")
+        command = self._apply_account_exam_context(command)
         if isinstance(command.input, PolicyQaInput):
             self._validate_policy_qa_input(command.input)
         request_payload = self._submit_request_payload(command)
@@ -832,6 +928,23 @@ class RunLifecycle:
                 task_input_payload: dict[str, Any] = asdict(
                     command.input
                 )
+                if (
+                    isinstance(command.input, NaturalLanguageInput)
+                    and command.account_exam_context is not None
+                ):
+                    validated_exam = (
+                        self._validated_account_exam_context(
+                            command.account_exam_context
+                        )
+                    )
+                    assert validated_exam is not None
+                    exam_year, _, exam_subjects = validated_exam
+                    task_input_payload[
+                        "account_exam_context"
+                    ] = {
+                        "application_year": exam_year,
+                        "subjects": list(exam_subjects),
+                    }
                 readonly_resolution: ReadonlyInquiryResolution | None = None
                 if (
                     command.task_kind == "POLICY_QA"
@@ -9605,11 +9718,49 @@ class RunLifecycle:
             if row["working_profile_version"] is None:
                 input_data = dict(row["task_input"])
                 if input_data.get("input_kind") == "NATURAL_LANGUAGE":
-                    fields = default_fields(self._supported_application_year)
+                    exam_context = (
+                        self._validated_account_exam_context(
+                            AccountExamContext(
+                                application_year=int(
+                                    input_data[
+                                        "account_exam_context"
+                                    ][
+                                        "application_year"
+                                    ]
+                                ),
+                                subjects=tuple(
+                                    input_data[
+                                        "account_exam_context"
+                                    ]["subjects"]
+                                ),
+                            )
+                        )
+                        if input_data.get(
+                            "account_exam_context"
+                        )
+                        else None
+                    )
+                    fields = default_fields(
+                        exam_context[0]
+                        if exam_context is not None
+                        else self._supported_application_year
+                    )
+                    if exam_context is not None:
+                        fields.update(
+                            self._account_exam_profile_fields(
+                                *exam_context
+                            )
+                        )
                     outcome = await self._parse_intake_text(
                         conn, row, text=input_data["text"], fields=fields, call_suffix="initial",
                     )
                     fields.update(outcome.patch)
+                    if exam_context is not None:
+                        fields.update(
+                            self._account_exam_profile_fields(
+                                *exam_context
+                            )
+                        )
                     input_data["_intake"] = outcome.view
                 else:
                     input_data["subjects"] = tuple(input_data.get("subjects") or ())
@@ -13293,6 +13444,10 @@ class RunLifecycle:
             "messages": [asdict(message) for message in command.messages],
             "user_message": command.user_message,
         }
+        if command.account_exam_context is not None:
+            payload["account_exam_context"] = asdict(
+                command.account_exam_context
+            )
         if command.readonly_proposed_capabilities is not None:
             payload["readonly_proposed_capabilities"] = dict(
                 command.readonly_proposed_capabilities

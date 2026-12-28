@@ -179,7 +179,7 @@
 
 | FR | 现状 | 证据（文件:行） | 剩余工作 | 关联 | 里程碑 |
 | --- | --- | --- | --- | --- | --- |
-| FR-25 身份、账户与“我的志愿表”（P0） | ✅ 主流程已接 | `migrations/49_account_authentication.sql` 建立账号、邀请码、恢复码和登录会话；`internal/gateway/identity.go` 实现 Argon2id、邀请码消费、Cookie principal、改密/恢复码/删除及单实例登录失败限流；`cmd/gateway/main.go` 每日执行 24 个月不活跃账号清理；`migrations/50_wishlist_deletion.sql`、`RunLifecycle.ListWishlists/ListWishlistHistory/RestoreWishlistDraftVersion/DeleteWishlist` 提供列表、状态、历史、恢复和删除；保留清理排除已保存草稿及其 run 归属；前端新增 `login.html`、`account.html`、`wishlists.html` | 正式公网多实例前需共享限流；仍需安全/未成年人合规复核 | — | 2026-11-23 已接 |
+| FR-25 身份、账户与“我的志愿表”（P0） | ✅ 主流程已接 | `migrations/49_account_authentication.sql` 建立账号、邀请码、恢复码和登录会话；迁移 157 增加账号级高考年份与 3+1+2 选科，gateway 对未设置账号阻断新建推荐/政策查询并注入权威值；`internal/gateway/identity.go` 实现 Argon2id、邀请码消费、Cookie principal、改密/恢复码/删除及单实例登录失败限流；`cmd/gateway/main.go` 每日执行 24 个月不活跃账号清理；`RunLifecycle.ListWishlists/ListWishlistHistory/RestoreWishlistDraftVersion/DeleteWishlist` 提供列表、状态、历史、恢复和删除；前端新增 `login.html`、`account.html`、`wishlists.html` | 正式公网多实例前需共享限流；仍需安全/未成年人合规复核 | ADR-0131 | 2026-12-28 高考信息已接 |
 
 ### 1.6 管理后台身份与访问控制（FR-26）
 
@@ -187,7 +187,7 @@
 | --- | --- | --- | --- | --- | --- |
 | FR-26 管理后台身份、页面与访问控制（P0） | ✅ 主流程已接 | 迁移 74 新增 `employee_account`、`employee_role`、`employee_session`、`employee_recovery_code` 和 `employee_security_event`；`internal/gateway/employee_identity.go` 实现一次性设置、Argon2id、TOTP、恢复码、2h/12h 会话、90 天休眠停用与安全事件；`ADMIN_MFA_MODE` 正式默认 `totp`，本机演示可显式 `off`；`employee_http.go` 提供 `/v1/admin/auth/*` 独立 Cookie/CSRF 路由；`admin_store.go` 只接受员工角色；`cmd/rule-admin` 提供开通、授权、停用、重签和列表；前端新增 `/admin/login.html`、`/admin/account.html` 并在材料/规则页统一导航 | 多实例部署前需共享员工登录失败限流；正式环境需注入并轮换 `ADMIN_TOTP_ENCRYPTION_KEY` | ADR-0047、ADR-0048、ADR-0049、ADR-0050 | 2026-12-01 已接 |
 | FR-27 规则范围核验（P0） | ✅ 核心闭环已接 | 迁移 75 新增不可变范围核验、成员映射、人工签署和旧规则标记；`rule_scope_verification.go` 实现学校/年、适用域、专业作用对象、计划绑定四层预审，支持全专业默认、代词异常和高风险人工复核；`PASSED` 范围随具名规则批准在同一事务中签署，`NEEDS_REVIEW/BLOCKED/REJECTED` 仍须独立处理；候选批准和发布 readiness 均检查有效签署 | 还需补正式库全量迁移重放、跨省多绑定 UI 压测和自动预审策略运营报表 | ADR-0051、ADR-0052 | 2026-12-02 已接 |
-| FR-28 受控只读信息查询（P1；面试演示 P0） | 🟡 Phase 1～3 与三阶段评测门禁已实施；真实模型、人工签核和激活待完成 | `migrations/155_readonly_inquiry_agent.sql` 增加 `runtime_resolution`、`POLICY_ANSWER`、澄清 interrupt 与 `run_handoff`；`ReadonlyInquiryResolver`、`PolicyAnswerAgent`、`ConfirmRunHandoff` 完成三模式只读、修改交接、幂等/过期/stale 和资格边界；新增三阶段 10/35/45 条不可变数据集、`readonly-inquiry-eval-run-v1`、逐例差异、硬门禁、费用/延迟/人工质量指标及迁移 156 阻断状态；`CONTRACT_STUB` 固定 `BLOCKED_CONTRACT_ONLY` | 45 条人工审阅签核、Phase 1～3 真实模型 EvalRun、费用上限确认、基线对比、目标 STAGING release 绑定与激活 | ADR-0130 | 2026-12-28 离线评测已接 |
+| FR-28 受控只读信息查询（P1；面试演示 P0） | 🟡 Phase 1～3 与三阶段评测门禁已实施；真实模型、人工签核和激活待完成 | `migrations/155_readonly_inquiry_agent.sql` 增加 `runtime_resolution`、`POLICY_ANSWER`、澄清 interrupt 与 `run_handoff`；`ReadonlyInquiryResolver`、`PolicyAnswerAgent`、`ConfirmRunHandoff` 完成三模式只读、修改交接、幂等/过期/stale 和资格边界；政策提问默认使用账号级高考年份与选科，不重复追问可选适用域；新增三阶段 10/35/45 条不可变数据集、`readonly-inquiry-eval-run-v1`、逐例差异、硬门禁、费用/延迟/人工质量指标及迁移 156 阻断状态；`CONTRACT_STUB` 固定 `BLOCKED_CONTRACT_ONLY` | 45 条人工审阅签核、Phase 1～3 真实模型 EvalRun、费用上限确认、基线对比、目标 STAGING release 绑定与激活 | ADR-0130、ADR-0131 | 2026-12-28 离线评测已接 |
 
 ### 1.4 生成、校验与治理（FR-18 ~ FR-24）
 

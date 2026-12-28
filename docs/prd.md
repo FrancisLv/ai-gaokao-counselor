@@ -188,9 +188,9 @@ worker → PG：原子保存结果、SUCCEEDED、result 事件
 | 1 | 接入受理 | gateway → `SubmitRun` | 校验大小/类型/鉴权/限流；核验调用方与会话归属，创建 QUEUED run；持久化**最小化后的可恢复输入**（不能只存 hash） | 未提交无 accepted；响应丢失时同幂等键查询取回原 run，不重复创建 |
 | 2 | 订阅领取 | gateway → `WatchRun`；worker 领取 | 订阅端先补发 `event_seq` 之后事件再等新事件；worker 取执行权，QUEUED→RUNNING/INTAKE；保存租约+状态版本 | 订阅断开只关订阅；worker 失败由租约恢复；排队超载返回可重试，不无限积压 |
 | 3 | 意图/画像解析 | orchestrator →（可选）llm-gateway `Chat(role=profile)` | 提取字段与意图；**发云模型前先脱敏/最小化**（健康信息不原样转发）；输出过运行时 schema，不猜省/年/成绩/健康 | 模型不可用→结构化表单；范围不支持→明确报错，**不静默换年份/省份** |
-| 4 | 全局必要补问 | orchestrator 确定性完整性校验（LLM 仅润色问句） | 校验省·年·科·批·分数·选科；V1 本科批可使用系统默认值但必须展示确认；当前接口只有 score，**rank-only 不强转** | 最多 **6 次**实际补问仍缺→FAILED/INCOMPLETE_PROFILE，不带缺项进算法 |
+| 4 | 全局必要补问 | orchestrator 确定性完整性校验（LLM 仅润色问句） | 报考年和选科从账号级高考信息注入；校验省·批·分数与缺失项，V1 本科批可使用系统默认值但必须展示确认；当前接口只有 score，**rank-only 不强转** | 账号未设置高考年份或选科→拒绝创建新推荐并引导到账户设置；最多 **6 次**实际补问仍缺→FAILED/INCOMPLETE_PROFILE |
 | 5 | 回答/原子恢复 | gateway → `ResumeRun` | 校验所有权/中断未过期未消费/回答类型/状态·画像版本/release 有效性；原子保存回答+消费中断+转 QUEUED；worker 按检查点应用一次 | 旧 interrupt/同键异内容/并发矛盾→冲突；重复命令→原回执；EXPIRED 不恢复，建议派生新 run |
-| 6 | 完整画像确认 | orchestrator PROFILE_CONFIRM 中断 | 展示实际采用的省年科批/分数/选科/软硬偏好/默认项；确认绑定 `profile_version`，修正则生成新版本重展示；可选 `RankConvert` 位次预览 | 确认期间改画像→旧确认失效；**不读 `RankConvertReply` 里不存在的控制线字段** |
+| 6 | 完整画像确认 | orchestrator PROFILE_CONFIRM 中断 | 展示实际采用的省年科批/分数/选科/软硬偏好/默认项；年份、科类和选科以账号高考信息为准，确认绑定 `profile_version`，修正则生成新版本重展示；可选 `RankConvert` 位次预览 | 确认期间改画像→旧确认失效；**不读 `RankConvertReply` 里不存在的控制线字段** |
 | 7 | algo 生成权威候选池 | orchestrator → `algo.EstimateProb` | 传确认后的 province/year/category/batch/score/subjects + 偏好 DTO + **release 约束（由查询执行，不只写 trace）**；候选身份/概率/分档/依据全来自 algo，**Strategy 不得替换** | 缺一分一段/计划/历史、候选空→按明确业务原因处理；仅瞬时传输故障在同输入版本内有限重试，**不用旧年份兜底** |
 | 8 | 当年规则 + 证据检索 | orchestrator → algo 扩展规则（待实现）+ 本地 RAG | 规则给 PASS/FAIL/UNKNOWN + 所需字段；RAG 双路检索做 RRF/Rerank；**SQL 数值结果不与 chunk 混进同一 RRF 排名** | 规则 UNKNOWN 时**不能因 RAG 没搜到就判 PASS**；文档无可靠证据→删非必要陈述或阻断该推荐 |
 | 9 | 按需条件补问/回算 | orchestrator BACKFILL interrupt → `ResumeRun` | 只问当前候选确需的属性、合并同问；健康信息最小粒度；拒绝/不知道≠条件满足，相关候选保持 UNKNOWN | 新补问计入**同一 run 上限**；到上限可排除未知候选后重检，**不绕过未知规则**；无可用候选→明确无法成方案 |
@@ -218,7 +218,7 @@ worker → PG：原子保存结果、SUCCEEDED、result 事件
 
 | 类别 | 字段 | 采集策略 |
 | --- | --- | --- |
-| 全局必需 | 省份 / 年份 / 科类 / 分数（位次为可推导项）/ 选科组合 | 缺任一项不能进入检索；V1 主输入为分数，仅给位次的反向换算当前不支持（见 FR-14） |
+| 全局必需 | 省份 / 分数（位次为可推导项）；年份与 3+1+2 选科来自账号高考信息 | 账号未设置年份或选科时不得创建新推荐；V1 主输入为分数，仅给位次的反向换算当前不支持（见 FR-14） |
 | 系统默认（需确认） | 批次 | V1 固定为本科批；缺失时填入系统默认值并在画像确认卡展示，其他批次明确拒绝 |
 | 条件必需 | 体检（色觉 / 视力）、单科成绩、外语语种、绘画基础、性别、往届应届、户籍学籍（专项计划） | 仅当目标候选确实有该要求时按需补问；绘画基础只使用考生自述，不根据兴趣或美术成绩推断 |
 | 可推导 | 位次（分数 + 省 + 年 + 科类查一分一段表）、批次控制线 | 算法推导，不问用户 |
@@ -659,6 +659,7 @@ run 生命周期状态：
 | `POST /v1/admin/auth/password:change`、`recovery-codes:regenerate`、`totp:rotate` | 员工账户安全 HTTP 路由 | 校验当前密码与 TOTP；改密和轮换撤销全部员工会话 |
 | `POST /v1/admin/rule-review-plans/{plan_id}/scope-verifications/{verification_id}:confirm` | `ConfirmRuleScopeVerification` | 具名员工确认或驳回一组四层范围核验；自动预审不能代替签署 |
 | `GET /v1/account`、`PATCH /v1/account` | `GetAccount/UpdateAccount` | 当前账号资料，禁止客户端指定主体 |
+| `PUT /v1/account/exam-context` | `UpdateExamContext` | 设置账号级高考年份与 3+1+2 选科；推荐与政策问答默认使用 |
 | `POST /v1/account/*` | 账户安全命令 | 密码、恢复码、同意撤销、退出与不可逆账户删除 |
 | `GET /v1/wishlists` | `ListWishlists` | 每份正式结果只返回最新已保存草稿及状态 |
 | `GET /v1/results/{result_version}/wishlist-history` | `ListWishlistHistory` | 当前账号的不可变草稿版本 |

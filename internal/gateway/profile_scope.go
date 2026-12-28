@@ -616,6 +616,15 @@ func RegisterProfileScopeRoutes(server *khttp.Server, service *Service) {
 		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
 			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
 		}
+		_, examYear, category, err := service.requireExamAccount(
+			ctx,
+			principal,
+		)
+		if err != nil {
+			return err
+		}
+		payload.ApplicationYear = examYear
+		payload.Category = category
 		result, err := service.profileScopes.ResolveProfileScope(
 			ctx,
 			principal,

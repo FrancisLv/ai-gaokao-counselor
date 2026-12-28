@@ -209,7 +209,9 @@ func (p *PostgresIdentity) Login(
 	var account AuthenticatedAccount
 	var passwordHash, accountStatus string
 	if err := p.pool.QueryRow(ctx, `
-		SELECT account_id::text, username, nickname, password_hash, status
+		SELECT account_id::text, username, nickname, password_hash, status,
+		       COALESCE(application_year, 0),
+		       COALESCE(subjects, ARRAY[]::text[])
 		FROM user_account
 		WHERE username_normalized = $1
 	`, normalized).Scan(
@@ -218,6 +220,8 @@ func (p *PostgresIdentity) Login(
 		&account.Nickname,
 		&passwordHash,
 		&accountStatus,
+		&account.ApplicationYear,
+		&account.Subjects,
 	); err != nil {
 		if err == pgx.ErrNoRows {
 			p.recordLoginFailure(loginKey)
@@ -335,11 +339,16 @@ func (p *PostgresIdentity) ResolveSession(
 		  AND session.idle_expires_at > $2
 		  AND session.absolute_expires_at > $2
 		  AND account.status = 'ACTIVE'
-		RETURNING account.account_id::text, account.username, account.nickname
+		RETURNING account.account_id::text, account.username,
+		          account.nickname,
+		          COALESCE(account.application_year, 0),
+		          COALESCE(account.subjects, ARRAY[]::text[])
 	`, tokenHash(sessionToken), now, now.Add(defaultSessionIdleTTL)).Scan(
 		&account.AccountID,
 		&account.Username,
 		&account.Nickname,
+		&account.ApplicationYear,
+		&account.Subjects,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -371,7 +380,9 @@ func (p *PostgresIdentity) GetAccount(
 ) (AuthenticatedAccount, error) {
 	var account AuthenticatedAccount
 	err := p.pool.QueryRow(ctx, `
-		SELECT account_id::text, username, nickname
+		SELECT account_id::text, username, nickname,
+		       COALESCE(application_year, 0),
+		       COALESCE(subjects, ARRAY[]::text[])
 		FROM user_account
 		WHERE account_id = $1::uuid
 		  AND status = 'ACTIVE'
@@ -379,6 +390,8 @@ func (p *PostgresIdentity) GetAccount(
 		&account.AccountID,
 		&account.Username,
 		&account.Nickname,
+		&account.ApplicationYear,
+		&account.Subjects,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -404,11 +417,15 @@ func (p *PostgresIdentity) UpdateNickname(
 		SET nickname = $2, updated_at = NOW()
 		WHERE account_id = $1::uuid
 		  AND status = 'ACTIVE'
-		RETURNING account_id::text, username, nickname
+		RETURNING account_id::text, username, nickname,
+		          COALESCE(application_year, 0),
+		          COALESCE(subjects, ARRAY[]::text[])
 	`, accountID, nickname).Scan(
 		&account.AccountID,
 		&account.Username,
 		&account.Nickname,
+		&account.ApplicationYear,
+		&account.Subjects,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -417,6 +434,81 @@ func (p *PostgresIdentity) UpdateNickname(
 		return AuthenticatedAccount{}, status.Error(codes.Internal, "ACCOUNT_STORE_UNAVAILABLE")
 	}
 	return account, nil
+}
+
+func (p *PostgresIdentity) UpdateExamContext(
+	ctx context.Context,
+	accountID string,
+	applicationYear int,
+	subjects []string,
+) (AuthenticatedAccount, error) {
+	normalizedSubjects, _, err := normalizeExamContext(
+		applicationYear,
+		subjects,
+	)
+	if err != nil {
+		return AuthenticatedAccount{}, err
+	}
+	var account AuthenticatedAccount
+	err = p.pool.QueryRow(ctx, `
+		UPDATE user_account
+		SET application_year = $2,
+		    subjects = $3,
+		    updated_at = NOW()
+		WHERE account_id = $1::uuid
+		  AND status = 'ACTIVE'
+		RETURNING account_id::text, username, nickname,
+		          application_year, subjects
+	`, accountID, applicationYear, normalizedSubjects).Scan(
+		&account.AccountID,
+		&account.Username,
+		&account.Nickname,
+		&account.ApplicationYear,
+		&account.Subjects,
+	)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return AuthenticatedAccount{}, ErrUnauthenticated
+		}
+		return AuthenticatedAccount{}, status.Error(codes.Internal, "ACCOUNT_STORE_UNAVAILABLE")
+	}
+	return account, nil
+}
+
+func normalizeExamContext(
+	applicationYear int,
+	subjects []string,
+) ([]string, string, error) {
+	if applicationYear < 2000 || applicationYear > 2100 {
+		return nil, "", status.Error(codes.InvalidArgument, "EXAM_CONTEXT_INVALID")
+	}
+	if len(subjects) != 3 {
+		return nil, "", status.Error(codes.InvalidArgument, "EXAM_CONTEXT_INVALID")
+	}
+	first := strings.TrimSpace(subjects[0])
+	second := make([]string, 0, 2)
+	seen := map[string]bool{}
+	for _, raw := range subjects[1:] {
+		subject := strings.TrimSpace(raw)
+		if subject != "化学" && subject != "生物" && subject != "政治" && subject != "地理" {
+			return nil, "", status.Error(codes.InvalidArgument, "EXAM_CONTEXT_INVALID")
+		}
+		if seen[subject] {
+			return nil, "", status.Error(codes.InvalidArgument, "EXAM_CONTEXT_INVALID")
+		}
+		seen[subject] = true
+		second = append(second, subject)
+	}
+	category := ""
+	switch first {
+	case "物理":
+		category = "物理类"
+	case "历史":
+		category = "历史类"
+	default:
+		return nil, "", status.Error(codes.InvalidArgument, "EXAM_CONTEXT_INVALID")
+	}
+	return []string{first, second[0], second[1]}, category, nil
 }
 
 func (p *PostgresIdentity) ChangePassword(

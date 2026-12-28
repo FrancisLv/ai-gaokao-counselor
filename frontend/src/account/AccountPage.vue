@@ -11,6 +11,7 @@ import {
   revokeSensitiveConsent,
   submitGlobalHealthPrerequisiteAnswer,
   updateAccount,
+  updateExamContext,
 } from "../api/gateway";
 import type {
   Account,
@@ -25,8 +26,17 @@ import {
 } from "../components/operationError";
 import WorkspaceSidebar from "../components/WorkspaceSidebar.vue";
 
+const FIRST_SUBJECTS = ["物理", "历史"];
+const SECOND_SUBJECTS = ["化学", "生物", "政治", "地理"];
+
 const account = ref<Account | null>(null);
 const nickname = ref("");
+const examYear = ref<number | null>(null);
+const firstSubject = ref("");
+const secondSubjects = ref<string[]>([]);
+const examBusy = ref(false);
+const examFeedback = ref("");
+const examFeedbackError = ref(false);
 const currentPassword = ref("");
 const newPassword = ref("");
 const recoveryCodes = ref<string[]>([]);
@@ -54,6 +64,7 @@ onMounted(async () => {
   try {
     account.value = (await getAccount()).account;
     nickname.value = account.value.nickname;
+    applyExamContext(account.value);
   } catch (cause) {
     showOperationError(cause, "加载账号信息失败");
   }
@@ -68,6 +79,68 @@ onMounted(async () => {
         : "加载健康前置状态失败。";
   }
 });
+
+function applyExamContext(value: Account): void {
+  examYear.value =
+    value.applicationYear && value.applicationYear > 0
+      ? value.applicationYear
+      : null;
+  const subjects = value.subjects ?? [];
+  firstSubject.value =
+    subjects[0] === "物理" || subjects[0] === "历史"
+      ? subjects[0]
+      : "";
+  secondSubjects.value = subjects
+    .slice(1)
+    .filter((subject) => SECOND_SUBJECTS.includes(subject));
+}
+
+function toggleSecondSubject(subject: string): void {
+  if (secondSubjects.value.includes(subject)) {
+    secondSubjects.value = secondSubjects.value.filter(
+      (item) => item !== subject,
+    );
+    return;
+  }
+  if (secondSubjects.value.length < 2) {
+    secondSubjects.value = [...secondSubjects.value, subject];
+  }
+}
+
+async function saveExamContext(): Promise<void> {
+  examFeedback.value = "";
+  examFeedbackError.value = false;
+  if (
+    !examYear.value ||
+    examYear.value < 2000 ||
+    examYear.value > 2100
+  ) {
+    examFeedback.value = "请填写有效的高考年份。";
+    examFeedbackError.value = true;
+    return;
+  }
+  if (!firstSubject.value || secondSubjects.value.length !== 2) {
+    examFeedback.value =
+      "请选择一门首选科目和两门不重复的再选科目。";
+    examFeedbackError.value = true;
+    return;
+  }
+  examBusy.value = true;
+  try {
+    account.value = (
+      await updateExamContext(examYear.value, [
+        firstSubject.value,
+        ...secondSubjects.value,
+      ])
+    ).account;
+    applyExamContext(account.value);
+    examFeedback.value = "高考信息已保存，后续推荐和招生章程问答会统一使用。";
+  } catch (cause) {
+    showOperationError(cause, "保存高考信息失败");
+  } finally {
+    examBusy.value = false;
+  }
+}
 
 const globalHealthPolicy = computed(
   () => globalHealth.value?.question?.policy ?? null,
@@ -202,7 +275,7 @@ async function updateGlobalHealth(
     <WorkspaceSidebar
       active="account"
       note-title="账号边界"
-      note-text="账号只保存用户名、昵称和登录安全信息。分数、选科与偏好仍属于具体规划。"
+      note-text="账号保存登录安全信息，以及用于推荐的高考年份和选科组合。分数与志愿偏好仍属于具体规划。"
       foot-text="敏感资格信息使用前单独征得同意
 账号及私有规划数据可随时删除"
     />
@@ -260,6 +333,74 @@ async function updateGlobalHealth(
               </label>
               <button class="primary-button" :disabled="busy" @click="saveNickname">
                 保存昵称
+              </button>
+            </article>
+
+            <article
+              id="exam-context"
+              class="settings-card account-card-wide"
+            >
+              <h2>高考信息</h2>
+              <p class="settings-description">
+                用于生成志愿推荐和回答招生章程问题。未设置时无法生成新推荐；
+                修改后以这里的信息为准。
+              </p>
+              <label>
+                高考年份
+                <input
+                  v-model.number="examYear"
+                  aria-label="高考年份"
+                  min="2000"
+                  max="2100"
+                  type="number"
+                />
+              </label>
+              <div class="exam-subject-group">
+                <span>首选科目</span>
+                <div class="button-row">
+                  <button
+                    v-for="subject in FIRST_SUBJECTS"
+                    :key="subject"
+                    class="secondary-button"
+                    :class="{ selected: firstSubject === subject }"
+                    type="button"
+                    @click="firstSubject = subject"
+                  >
+                    {{ subject }}
+                  </button>
+                </div>
+              </div>
+              <div class="exam-subject-group">
+                <span>再选科目（选择 2 门）</span>
+                <div class="button-row">
+                  <button
+                    v-for="subject in SECOND_SUBJECTS"
+                    :key="subject"
+                    class="secondary-button"
+                    :class="{
+                      selected: secondSubjects.includes(subject),
+                    }"
+                    type="button"
+                    @click="toggleSecondSubject(subject)"
+                  >
+                    {{ subject }}
+                  </button>
+                </div>
+              </div>
+              <p
+                v-if="examFeedback"
+                :class="{ 'form-error': examFeedbackError }"
+                :role="examFeedbackError ? 'alert' : 'status'"
+              >
+                {{ examFeedback }}
+              </p>
+              <button
+                class="primary-button"
+                :disabled="examBusy"
+                type="button"
+                @click="saveExamContext"
+              >
+                {{ examBusy ? "正在保存…" : "保存高考信息" }}
               </button>
             </article>
 
@@ -477,3 +618,22 @@ async function updateGlobalHealth(
     />
   </main>
 </template>
+
+<style scoped>
+.exam-subject-group {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.exam-subject-group > span {
+  color: #526173;
+  font-size: 13px;
+}
+
+.secondary-button.selected {
+  border-color: #2563eb;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+</style>

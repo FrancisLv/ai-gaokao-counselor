@@ -17,6 +17,7 @@ from google.protobuf import json_format
 from api.orchestrator.v1 import orchestrator_pb2, orchestrator_pb2_grpc
 
 from app.run_lifecycle import (
+    AccountExamContext,
     AnswerFields,
     CancelRunCommand,
     ChatMessageInput,
@@ -232,6 +233,18 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             session_id = UUID(request.session_id) if request.session_id else None
         except ValueError:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_SESSION_ID")
+        account_exam_context = (
+            AccountExamContext(
+                application_year=int(
+                    request.account_exam_context.application_year
+                ),
+                subjects=tuple(
+                    request.account_exam_context.subjects
+                ),
+            )
+            if request.HasField("account_exam_context")
+            else None
+        )
         if sum(request.HasField(key) for key in (
             "profile_input", "policy_input", "natural_language_input"
         )) > 1:
@@ -263,6 +276,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                         ),
                         idempotency_key=request.idempotency_key,
                         user_message=policy.query_text,
+                        account_exam_context=account_exam_context,
                     )
                 )
             except RunLifecycleError as exc:
@@ -296,6 +310,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                         for message in request.messages
                     ),
                     user_message=request.user_message,
+                    account_exam_context=account_exam_context,
                 )
             )
         except ValueError:
@@ -912,6 +927,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             "RELEASE_UNAVAILABLE": grpc.StatusCode.FAILED_PRECONDITION,
             "RELEASE_SCOPE_UNAVAILABLE": grpc.StatusCode.FAILED_PRECONDITION,
             "NATURAL_LANGUAGE_INPUT_INVALID": grpc.StatusCode.INVALID_ARGUMENT,
+            "ACCOUNT_EXAM_CONTEXT_INVALID": grpc.StatusCode.INVALID_ARGUMENT,
             "NATURAL_LANGUAGE_ANSWER_NOT_ALLOWED": grpc.StatusCode.FAILED_PRECONDITION,
             "HISTORICAL_DEMO_MANIFEST_INVALID": grpc.StatusCode.FAILED_PRECONDITION,
             "HISTORICAL_DEMO_SCOPE_MISMATCH": grpc.StatusCode.FAILED_PRECONDITION,

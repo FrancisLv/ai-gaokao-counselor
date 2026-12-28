@@ -92,6 +92,18 @@ function profileScopeResponse(init?: RequestInit): Response {
   });
 }
 
+function examAccountResponse(): Response {
+  return jsonResponse({
+    account: {
+      accountId: "account-1",
+      username: "candidate",
+      nickname: "湖南考生",
+      applicationYear: 2025,
+      subjects: ["物理", "化学", "生物"],
+    },
+  });
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -145,10 +157,13 @@ describe("服务端自然语言采集", () => {
   it("发送类型化原文，不在浏览器扩写专业", async () => {
     vi.stubEnv("VITE_PROFILE_INTAKE_ENABLED", "true");
     vi.useFakeTimers();
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) =>
-      String(input) === "/v1/plans"
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/v1/account") return examAccountResponse();
+      return url === "/v1/plans"
         ? jsonResponse({ runId: "run-1", sessionId: "session-1", status: "accepted" })
-        : jsonResponse({ sessions: [] }));
+        : jsonResponse({ sessions: [] });
+    });
     vi.stubGlobal("fetch", fetchMock);
     const wrapper = mount(App);
     await flushPromises();
@@ -317,6 +332,9 @@ describe("conversation-first plan flow", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url === "/v1/account") {
+          return examAccountResponse();
+        }
         if (url === "/v1/profile-scope:resolve") {
           return profileScopeResponse(init);
         }
@@ -345,8 +363,45 @@ describe("conversation-first plan flow", () => {
     wrapper.unmount();
   });
 
+  it("blocks planning until the account exam context is configured", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/account") {
+          return jsonResponse({
+            account: {
+              accountId: "account-1",
+              username: "candidate",
+              nickname: "湖南考生",
+            },
+          });
+        }
+        return jsonResponse({ sessions: [] });
+      }),
+    );
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "请先在账户设置中填写高考年份和选科组合",
+    );
+    expect(
+      wrapper
+        .get(".welcome-exam-context a")
+        .attributes("href"),
+    ).toBe("/account.html#exam-context");
+    expect(
+      wrapper
+        .findAll(".welcome-prompts button")
+        .every((button) => button.attributes("disabled") !== undefined),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
   it("starts from the A welcome page and asks for preferences", async () => {
     const wrapper = mount(App);
+    await flushPromises();
 
     expect(wrapper.text()).toContain("把复杂的志愿填报，聊明白");
     await wrapper.findAll(".welcome-prompts button")[0].trigger("click");
@@ -361,6 +416,7 @@ describe("conversation-first plan flow", () => {
 
   it("opens a direct policy-question entry without starting profile intake", async () => {
     const wrapper = mount(App);
+    await flushPromises();
 
     const policyButton = wrapper
       .findAll(".welcome-prompts button")
@@ -381,13 +437,16 @@ describe("conversation-first plan flow", () => {
   it("interprets wanting to study physics as a major interest, not a category", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
-        String(input) === "/v1/profile-scope:resolve"
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/account") return examAccountResponse();
+        return url === "/v1/profile-scope:resolve"
           ? profileScopeResponse(init)
-          : jsonResponse({ sessions: [] }),
-      ),
+          : jsonResponse({ sessions: [] });
+      }),
     );
     const wrapper = mount(App);
+    await flushPromises();
     const textarea = wrapper.get('textarea[aria-label="输入消息"]');
 
     await textarea.setValue("我想学物理学");
@@ -399,11 +458,11 @@ describe("conversation-first plan flow", () => {
     const category = wrapper
       .findAll(".chat-inspector .inspector-kv")
       .find((item) => item.text().includes("科类"));
-    expect(category?.get("strong").text()).toBe("待补充");
+    expect(category?.get("strong").text()).toBe("物理类");
     const subjects = wrapper
       .findAll(".chat-inspector .inspector-kv")
       .find((item) => item.text().includes("选科"));
-    expect(subjects?.get("strong").text()).toBe("待补充");
+    expect(subjects?.get("strong").text()).toBe("物理 + 化学 + 生物");
     expect(wrapper.text()).toContain("请提供你在哪个省市参加高考");
 
     await textarea.setValue("也接受相关专业");
@@ -418,6 +477,7 @@ describe("conversation-first plan flow", () => {
 
   it("does not preselect computer or electronic information as major interests", async () => {
     const wrapper = mount(App);
+    await flushPromises();
 
     await wrapper.findAll(".welcome-prompts button")[0].trigger("click");
     await flushPromises();
@@ -453,7 +513,11 @@ describe("conversation-first plan flow", () => {
   it("redirects intake off-topic messages and prioritizes crisis support", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => jsonResponse({ sessions: [] })),
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input) === "/v1/account"
+          ? examAccountResponse()
+          : jsonResponse({ sessions: [] }),
+      ),
     );
     const wrapper = mount(App);
 
@@ -479,6 +543,9 @@ describe("conversation-first plan flow", () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input);
+      if (url === "/v1/account") {
+        return examAccountResponse();
+      }
       if (url === "/v1/profile-scope:resolve") {
         return profileScopeResponse(_init);
       }
@@ -498,6 +565,7 @@ describe("conversation-first plan flow", () => {
     vi.stubGlobal("fetch", fetchMock);
     vi.useFakeTimers();
     const wrapper = mount(App);
+    await flushPromises();
 
     await wrapper.findAll(".welcome-prompts button")[0].trigger("click");
     await flushPromises();
@@ -535,6 +603,9 @@ describe("conversation-first plan flow", () => {
   it("reports the exact missing province-year-category-batch scope", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url === "/v1/account") {
+        return examAccountResponse();
+      }
       if (url === "/v1/profile-scope:resolve") {
         return jsonResponse({
           session_id: "00000000-0000-0000-0000-000000000101",
@@ -555,6 +626,7 @@ describe("conversation-first plan flow", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const wrapper = mount(App);
+    await flushPromises();
 
     const textarea = wrapper.get('textarea[aria-label="输入消息"]');
     await textarea.setValue("我是北京考生");
@@ -573,6 +645,9 @@ describe("conversation-first plan flow", () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, _init?: RequestInit) => {
         const url = String(input);
+        if (url === "/v1/account") {
+          return examAccountResponse();
+        }
         if (url === "/v1/profile-scope:resolve") {
           return profileScopeResponse(_init);
         }
@@ -592,23 +667,14 @@ describe("conversation-first plan flow", () => {
     vi.stubGlobal("fetch", fetchMock);
     vi.useFakeTimers();
     const wrapper = mount(App);
+    await flushPromises();
     const textarea = wrapper.get('textarea[aria-label="输入消息"]');
 
     await textarea.setValue("我是湖南考生，我只想看物理学");
     await textarea.trigger("keydown", { key: "Enter" });
     await flushPromises();
-    await wrapper.get(".choice-chip.primary").trigger("click");
-    await flushPromises();
     const scoreInput = wrapper.get('input[type="number"]');
     await scoreInput.setValue("612");
-    await wrapper.get(".inline-card .primary-button").trigger("click");
-    const subjectButton = (label: string) =>
-      wrapper
-        .findAll(".inline-card .choice-chip")
-        .find((button) => button.text() === label)!;
-    await subjectButton("物理").trigger("click");
-    await subjectButton("化学").trigger("click");
-    await subjectButton("生物").trigger("click");
     await wrapper.get(".inline-card .primary-button").trigger("click");
     await wrapper.get(".preference-card .primary-button").trigger("click");
     await flushPromises();
@@ -1973,6 +2039,9 @@ function routeFetch({
 }) {
   return vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
+    if (url === "/v1/account") {
+      return examAccountResponse();
+    }
     if (url === "/v1/sessions?limit=20") {
       return jsonResponse({
         sessions: [

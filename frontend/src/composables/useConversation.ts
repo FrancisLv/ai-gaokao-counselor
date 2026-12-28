@@ -9,6 +9,7 @@ import {
   createPlan,
   createNaturalLanguagePlan,
   createPolicyQuery,
+  getAccount,
   resumeIntake,
   resumeReadonlyInquiryClarification,
   type GlobalHealthAnswer,
@@ -222,6 +223,10 @@ export function useConversation() {
   const prompt = ref("");
   const province = ref("");
   const applicationYear = ref<number | null>(null);
+  const accountExamYear = ref<number | null>(null);
+  const accountSubjects = ref<string[]>([]);
+  const examContextReady = ref(false);
+  const examContextMissing = ref(false);
   const batch = ref("");
   const supportedApplicationYear = ref<number | null>(null);
   const availableScopes = ref<ProfileScopeOption[]>([]);
@@ -424,6 +429,40 @@ export function useConversation() {
     };
   }
 
+  function categoryFromSubjects(values: string[]): Category | "" {
+    if (values[0] === "物理") return "物理类";
+    if (values[0] === "历史") return "历史类";
+    return "";
+  }
+
+  async function loadExamContext(): Promise<void> {
+    try {
+      const account = (await getAccount()).account;
+      const year =
+        account.applicationYear && account.applicationYear > 0
+          ? Number(account.applicationYear)
+          : null;
+      const accountSelection = Array.isArray(account.subjects)
+        ? account.subjects.map((item) => String(item))
+        : [];
+      accountExamYear.value = year;
+      accountSubjects.value = [...accountSelection];
+      applicationYear.value = year;
+      subjects.value = [...accountSelection];
+      category.value = categoryFromSubjects(accountSelection);
+      examContextMissing.value = !(
+        year &&
+        accountSelection.length === 3 &&
+        category.value
+      );
+    } catch (cause) {
+      examContextMissing.value = true;
+      error.value = errorMessage(cause);
+    } finally {
+      examContextReady.value = true;
+    }
+  }
+
   function toChatMessages(items: ChatMessageView[]): ChatMessage[] {
     return items
       .filter((item) => item.role !== "SYSTEM")
@@ -526,12 +565,23 @@ export function useConversation() {
 
   function startPolicyQuery(): void {
     if (stage.value !== "welcome") return;
+    if (!examContextReady.value) {
+      error.value = "正在读取用户信息，请稍候。";
+      return;
+    }
+    if (examContextMissing.value) {
+      addMessage(
+        "assistant",
+        "请先在账户设置中填写高考年份和选科组合，再查询招生章程。",
+      );
+      return;
+    }
     history.replaceState({}, "", location.pathname);
     policyMode.value = true;
     stage.value = "done";
     addMessage(
       "assistant",
-      "请直接输入想查询的招生章程问题，例如：“北京工业大学 2025 年招生章程对色弱有什么限制？”我会按学校和年份查找已发布章程，不会生成或修改志愿方案。",
+      "请直接输入想查询的招生章程问题，例如：“北京工业大学招生章程对色弱有什么限制？”我会默认使用你账户中设置的高考年份查找已发布章程，不会生成或修改志愿方案。",
     );
   }
 
@@ -603,13 +653,24 @@ export function useConversation() {
 
   function startConversation(initialText = ""): void {
     if (stage.value !== "welcome") return;
+    if (!examContextReady.value) {
+      error.value = "正在读取用户信息，请稍候。";
+      return;
+    }
+    if (examContextMissing.value) {
+      addMessage(
+        "assistant",
+        "请先在账户设置中填写高考年份和选科组合，再开始生成志愿推荐。完成后返回本页即可继续。",
+      );
+      return;
+    }
     history.replaceState({}, "", location.pathname);
     stage.value = serverIntakeEnabled ? "intake" : "province";
     addMessage(
       "assistant",
       serverIntakeEnabled
-        ? "请描述分数、科类、选科和偏好。服务端会整理画像并补问，所有信息都需要你确认。请勿输入体检、证件或密钥。"
-        : "你好，我会一步步了解你的报考范围和分数、选科、偏好，再生成一份可查看的志愿报告。先告诉我你在哪个省市参加高考。",
+        ? "请描述你的分数和偏好。服务端会结合账户中的高考年份与选科整理画像并补问。请勿输入体检、证件或密钥。"
+        : "你好，我会结合你账户中的高考年份与选科，继续了解报考范围和分数、偏好，再生成一份可查看的志愿报告。先告诉我你在哪个省市参加高考。",
     );
     if (initialText.trim()) {
       prompt.value = initialText.trim();
@@ -693,9 +754,7 @@ export function useConversation() {
 
   function applyLocalProfileText(text: string): void {
     const parsed = parseProfileText(text);
-    if (parsed.category) category.value = parsed.category;
     if (parsed.score !== null) score.value = parsed.score;
-    if (parsed.subjects.length) subjects.value = parsed.subjects;
     if (parsed.interests.length) {
       majorPreferences.value = parsed.interests;
       const categoryNote = parsed.interests.some((major) =>
@@ -752,8 +811,9 @@ export function useConversation() {
       sessionId: sessionId.value,
       text,
       province: overrides.province ?? "",
-      applicationYear: overrides.applicationYear ?? 0,
-      category: overrides.category ?? "",
+      applicationYear:
+        overrides.applicationYear ?? applicationYear.value ?? 0,
+      category: overrides.category ?? category.value,
       batch: overrides.batch ?? "",
       profile: currentProfile(),
     });
@@ -798,6 +858,11 @@ export function useConversation() {
   }
 
   async function startIntake(text: string): Promise<void> {
+    if (examContextMissing.value) {
+      error.value =
+        "请先在账户设置中填写高考年份和选科组合，再生成志愿推荐。";
+      return;
+    }
     if (receipt.value) {
       error.value = "当前任务尚未结束，请刷新任务状态或等待服务端补问。";
       return;
@@ -1082,9 +1147,13 @@ export function useConversation() {
   }
 
   function advanceCollection(): void {
-    if (!category.value) {
-      stage.value = "category";
-      addMessage("assistant", "先告诉我你是物理类还是历史类。");
+    if (
+      !applicationYear.value ||
+      !category.value ||
+      subjects.value.length !== 3
+    ) {
+      error.value =
+        "请先在账户设置中填写高考年份和选科组合。";
       return;
     }
     if (score.value === null) {
@@ -1093,11 +1162,6 @@ export function useConversation() {
         "assistant",
         `你的高考分数是多少？我会按${province.value} ${applicationYear.value} 年${batch.value}处理。`,
       );
-      return;
-    }
-    if (subjects.value.length !== 3) {
-      stage.value = "subjects";
-      addMessage("assistant", "再选择你的 3+1+2 选科组合，正好选择 3 门。");
       return;
     }
     if (stage.value !== "preferences") {
@@ -1596,13 +1660,13 @@ export function useConversation() {
     messages.value = [];
     prompt.value = "";
     province.value = "";
-    applicationYear.value = null;
+    applicationYear.value = accountExamYear.value;
     batch.value = "";
     supportedApplicationYear.value = null;
     availableScopes.value = [];
-    category.value = "";
+    category.value = categoryFromSubjects(accountSubjects.value);
     score.value = null;
-    subjects.value = [];
+    subjects.value = [...accountSubjects.value];
     cityPreferences.value = serverIntakeEnabled ? [] : ["长沙"];
     intakeFormVisible.value = false;
     intakeAttempt = null;
@@ -2055,7 +2119,10 @@ export function useConversation() {
   }
 
   onMounted(() => {
-    void restore();
+    void (async () => {
+      await loadExamContext();
+      await restore();
+    })();
   });
   onScopeDispose(() => {
     disposed = true;
@@ -2068,6 +2135,8 @@ export function useConversation() {
     prompt,
     province,
     applicationYear,
+    examContextReady,
+    examContextMissing,
     batch,
     supportedApplicationYear,
     availableScopes,
@@ -2224,6 +2293,12 @@ function errorMessage(cause: unknown): string {
     }
     if (cause.message.includes("SPECIAL_PLAN_UNSUPPORTED")) {
       return "当前版本暂不支持艺术类、体育类、定向类招生，以及国家专项、地方专项和高校专项计划。请确认是否改看普通本科计划后重新生成。";
+    }
+    if (cause.message.includes("ACCOUNT_EXAM_CONTEXT_REQUIRED")) {
+      return "请先在账户设置中填写高考年份和选科组合，再开始生成推荐或查询招生章程。";
+    }
+    if (cause.message.includes("EXAM_CONTEXT_INVALID")) {
+      return "高考信息填写不合法，请到账户设置中重新选择高考年份、首选科目和两门再选科目。";
     }
     if (cause.message.includes("RELEASE_SCOPE_UNAVAILABLE")) {
       return "当前选择的省份、年份、科类或批次缺少可用招生计划或规则数据，请核对报考范围后重试。";

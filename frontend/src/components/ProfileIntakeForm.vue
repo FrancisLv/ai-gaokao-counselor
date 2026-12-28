@@ -14,12 +14,11 @@ const values = ref<Record<string, string>>({});
 const acknowledged = ref(false);
 const error = ref("");
 const scalarFields = [
-  ["province", "高考省份"], ["application_year", "报考年份"],
-  ["category", "科类"], ["batch", "批次"], ["score", "高考分数"],
+  ["province", "高考省份"],
+  ["batch", "批次"], ["score", "高考分数"],
   ["preferences.risk_appetite", "风险偏好（conservative / balanced / aggressive）"],
 ] as const;
 const listFields = [
-  ["subjects", "选科组合"],
   ["preferences.major_interests", "专业兴趣（软偏好，填写完整专业名称）"],
   ["preferences.preferred_cities", "偏好城市（软偏好）"],
   ["preferences.required_provinces", "限定省份"],
@@ -59,9 +58,9 @@ function submit(): void {
     const value = String(values.value[key] ?? "").trim();
     if (!value) { error.value = `请填写${label}。`; return; }
     const field: ProfileFieldView = { state: "PROVIDED", source: "USER_FORM" };
-    if (key === "score" || key === "application_year") {
+    if (key === "score") {
       const number = Number(value);
-      if (!Number.isInteger(number) || (key === "score" && (number < 0 || number > 750))) {
+      if (!Number.isInteger(number) || number < 0 || number > 750) {
         error.value = `${label}不合法。`; return;
       }
       field.intValue = number;
@@ -74,6 +73,16 @@ function submit(): void {
       stringList: { values: [...new Set((values.value[key] ?? "").split(/[、,，\n]+/).map(v => v.trim()).filter(Boolean))] },
     };
   }
+  // 年份与选科由账号级高考信息提供，不在每次画像表单中重复询问。
+  for (const key of [
+    "application_year",
+    "category",
+    "subjects",
+  ] as const) {
+    if (props.fields[key]) {
+      fields[key] = props.fields[key];
+    }
+  }
   emit("submit", fields);
 }
 </script>
@@ -84,13 +93,10 @@ function submit(): void {
     <div class="backfill-grid">
       <label v-for="([key, label]) in scalarFields" :key="key" class="backfill-field">
         <span>{{ label }}</span>
-        <select v-if="key === 'category'" v-model="values[key]" :aria-label="label">
-          <option value="">请选择</option><option>物理类</option><option>历史类</option>
-        </select>
-        <select v-else-if="key === 'preferences.risk_appetite'" v-model="values[key]" :aria-label="label">
+        <select v-if="key === 'preferences.risk_appetite'" v-model="values[key]" :aria-label="label">
           <option value="balanced">均衡</option><option value="conservative">偏稳妥</option><option value="aggressive">偏冲刺</option>
         </select>
-        <input v-else v-model="values[key]" :aria-label="label" :type="key === 'score' || key === 'application_year' ? 'number' : 'text'" required />
+        <input v-else v-model="values[key]" :aria-label="label" :type="key === 'score' ? 'number' : 'text'" required />
       </label>
       <label v-for="([key, label]) in listFields" :key="key" class="backfill-field">
         <span>{{ label }}</span><input v-model="values[key]" :aria-label="label" type="text" />

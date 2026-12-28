@@ -57,6 +57,14 @@ service Gateway {
     };
   }
 
+  // 设置账号级高考年份与 3+1+2 选科；推荐与政策问答统一使用。
+  rpc UpdateExamContext(UpdateExamContextRequest) returns (AccountReply) {
+    option (google.api.http) = {
+      put: "/v1/account/exam-context"
+      body: "*"
+    };
+  }
+
   // 验证当前密码后修改密码，并撤销其他设备上的登录会话。
   rpc ChangePassword(ChangePasswordRequest) returns (ChangePasswordReply) {
     option (google.api.http) = {
@@ -420,6 +428,8 @@ message AccountView {
   string account_id = 1;
   string username = 2;
   string nickname = 3;
+  int32 application_year = 4;
+  repeated string subjects = 5;
 }
 
 message RegisterReply {
@@ -456,6 +466,11 @@ message GetAccountRequest {}
 
 message UpdateAccountRequest {
   string nickname = 1;
+}
+
+message UpdateExamContextRequest {
+  int32 application_year = 1;
+  repeated string subjects = 2;
 }
 
 message AccountReply {

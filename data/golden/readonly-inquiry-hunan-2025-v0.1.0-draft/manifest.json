@@ -22,7 +22,7 @@
     "report_explain_plan_schema_version": "v3"
   },
   "created_at": "2026-12-28T16:00:00+08:00",
-  "dataset_sha256": "77cf5af6ca3fede08f56a222268a5247a924dc5ef96971ce2ebddddecb02db4d",
+  "dataset_sha256": "cbf1358375e94846d8550a9767a4acb0399c6d66bd28c45be652b7726209d34b",
   "dataset_version": "readonly-inquiry-hunan-2025-v0.1.0-draft",
   "evaluation_contract_version": "readonly-inquiry-eval-v1",
   "fixtures": {
@@ -31,14 +31,14 @@
     "parent_report_file": "fixtures/parent-report.json",
     "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
     "policy_evidence_file": "fixtures/policy-evidence.json",
-    "policy_evidence_sha256": "c21c6f065b984bc788428a575577ab35111645483223d5500302c5757d0cc30e"
+    "policy_evidence_sha256": "1b316bddaf95b9e107fc2dda2e78c3d468d5fc0d84a8704ab81a14d2d2543ab0"
   },
   "immutable": true,
   "notes": "Phase 2：保留 Phase 1 的 10 条政策样本，增加 10 条报告解释回归与 15 条混合只读查询，共 35 条。待人工签核与真实模型基线。",
   "owner": "Francis",
   "owner_status": "PENDING_SIGNOFF",
   "phase": 2,
-  "predecessor_dataset_sha256": "733a7d89f74ece02ea45f59d1b55ae38c4b31d61eb9594e64546da23e6cd78f8",
+  "predecessor_dataset_sha256": "d624d8cd6b03bbc3c48f3dba266524846fc7ff6f97f3f3b9e3d0073a8e7974c1",
   "predecessor_dataset_version": "readonly-inquiry-policy-hunan-2025-v0.1.0-draft",
   "release_id": "rel_readonly_inquiry_eval_fixture_v1",
   "required_categories": [
@@ -48,9 +48,9 @@
   ],
   "resolver_version": "readonly-inquiry-routing-v1",
   "review_file": "review-questions-zh.md",
-  "review_revision": 2,
-  "review_revision_reason": "审阅修正：ri-004 改为缺报考年份的真实澄清场景，只追问年份；新增学校+2025年通用录取规则直接回答样本，不再把省份/科类/批次作为通用章程问题的前置追问。",
-  "review_sha256": "c008b2b6308fcab120743b844a81bdae5db368da280eca1831acade35cc6532c",
+  "review_revision": 3,
+  "review_revision_reason": "审阅修正：用户问题默认使用账号级高考年份与 3+1+2 选科，不再要求提问中重复写年份；ri-004 改为账号年份下的通用录取规则直接回答样本，审阅稿隐藏适配器行年份。",
+  "review_sha256": "2c84d2affdaaf434b0f31428a6fb9e243a6df29dfbe0d6d9ba74f3ad49068692",
   "runtime_resolution_schema_version": 1,
   "signed_off_at": null
 }

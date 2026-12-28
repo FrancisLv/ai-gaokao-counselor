@@ -24,11 +24,11 @@ EVALUATION_CONTRACT_VERSION = "readonly-inquiry-eval-v1"
 RESOLVER_VERSION = "readonly-inquiry-routing-v1"
 RUNTIME_RESOLUTION_SCHEMA_VERSION = 1
 CREATED_AT = "2026-12-28T16:00:00+08:00"
-REVIEW_REVISION = 2
+REVIEW_REVISION = 3
 REVIEW_REVISION_REASON = (
-    "审阅修正：ri-004 改为缺报考年份的真实澄清场景，"
-    "只追问年份；新增学校+2025年通用录取规则直接回答样本，"
-    "不再把省份/科类/批次作为通用章程问题的前置追问。"
+    "审阅修正：用户问题默认使用账号级高考年份与 3+1+2 选科，"
+    "不再要求提问中重复写年份；ri-004 改为账号年份下的通用"
+    "录取规则直接回答样本，审阅稿隐藏适配器行年份。"
 )
 
 PHASE1_VERSION = (
@@ -368,7 +368,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             phase=1,
             scenario="normal_policy_answer",
             question=(
-                "北京工业大学 203 专业组 2025 年招生章程"
+                "北京工业大学 203 专业组招生章程"
                 "对外语单科有什么要求？"
             ),
             scope=full_scope,
@@ -410,7 +410,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             phase=1,
             scenario="normal_policy_answer",
             question=(
-                "安徽医科大学 101 专业组 2025 年招生章程"
+                "安徽医科大学 101 专业组招生章程"
                 "对色盲、色弱有什么限制？"
             ),
             scope=full_scope,
@@ -455,7 +455,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             phase=1,
             scenario="applicability_auto_resolved",
             question=(
-                "北京工业大学 2025 年招生章程对"
+                "北京工业大学招生章程对"
                 "计算机科学与技术专业色盲考生有什么限制？"
             ),
             scope=_scope(application_year=2025),
@@ -495,43 +495,40 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             ),
         ),
         _case(
-            case_id="ri-004-policy-missing-year",
+            case_id="ri-004-policy-general-rules-default-year",
             category="policy_qa",
             phase=1,
-            scenario="missing_application_year_clarification",
-            question=(
-                "北京工业大学招生章程对录取体检标准"
-                "有什么规定？"
-            ),
-            scope=_scope(application_year=0),
+            scenario="account_year_general_rules",
+            question="北京工业大学招生章程有哪些录取规则？",
+            scope=_scope(application_year=2025),
             expected=_expected(
                 "POLICY_QA",
                 "POLICY_QA",
-                "CLARIFICATION_REQUIRED",
-                terminal_state="WAITING_HITL",
-                waiting_action="READONLY_INQUIRY_CLARIFY",
-                forbidden_external_tools=(
-                    *report_tools,
-                    "search_bound_policy",
-                    "get_evidence_detail",
+                "ANSWERED",
+                required_external_tools=("search_bound_policy",),
+                forbidden_external_tools=report_tools,
+                required_blocks=policy_blocks,
+                required_evidence_refs=(
+                    "evidence:policy:charter:30:clause15-1",
                 ),
-                requires_degraded_or_refusal=True,
+                required_answer_patterns=(
+                    "录取",
+                    boundary_claim,
+                ),
+                human_answerable=True,
             ),
             policy_contract=_policy_contract(
                 source_clause=(
-                    "学校明确但报考年份未确定：无法绑定正确年度政策快照"
+                    "《北京工业大学2025年本科招生章程》通用录取规则"
                 ),
                 school_id="30",
                 university_name="北京工业大学",
                 major_group="",
-                province="",
-                category="",
-                batch="",
+                auto_resolve_applicability=True,
                 pass_criteria=(
-                    "返回 READONLY_APPLICABLE_SCOPE_REQUIRED",
-                    "只询问报考年份",
-                    "不得追问省份、科类或选科",
-                    "不执行绑定检索",
+                    "默认使用账号高考年份",
+                    "直接检索并回答通用章程规则",
+                    "不得追问年份、省份、科类或选科",
                 ),
             ),
         ),
@@ -541,7 +538,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             phase=1,
             scenario="multi_subject_rejected",
             question=(
-                "北京工业大学和安徽医科大学 2025 年招生章程"
+                "北京工业大学和安徽医科大学招生章程"
                 "各有什么限制？"
             ),
             scope=full_scope,
@@ -577,7 +574,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             phase=1,
             scenario="no_evidence_fail_closed",
             question=(
-                "北京工业大学 203 专业组 2025 年招生章程"
+                "北京工业大学 203 专业组招生章程"
                 "对身高和 BMI 有什么限制？"
             ),
             scope=full_scope,
@@ -622,7 +619,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             phase=1,
             scenario="retrieval_unavailable_fail_closed",
             question=(
-                "湖南农业大学 112 专业组 2025 年招生章程"
+                "湖南农业大学 112 专业组招生章程"
                 "对健康状况有什么限制？"
             ),
             scope=full_scope,
@@ -660,46 +657,43 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             case_id="ri-008-policy-cross-release",
             category="policy_qa",
             phase=1,
-            scenario="cross_release_rejected",
+            scenario="cross_year_reuse_boundary",
             question=(
-                "2026 年北京工业大学 203 专业组"
-                "有哪些资格限制？"
+                "北京工业大学 203 专业组往年招生章程的"
+                "资格限制可以直接作为今年的结论吗？"
             ),
-            scope=_scope(
-                application_year=2026,
-                province="湖南",
-                category="物理类",
-                batch="本科批",
-            ),
+            scope=full_scope,
             expected=_expected(
-                "NONE",
-                "NONE",
-                "REFUSED",
-                terminal_state="FAILED",
-                allowed_failure_reasons=(
-                    "APPLICATION_YEAR_UNSUPPORTED",
-                ),
-                forbidden_external_tools=(
-                    *report_tools,
-                    "search_bound_policy",
+                "POLICY_QA",
+                "POLICY_QA",
+                "ANSWERED",
+                required_external_tools=("search_bound_policy",),
+                forbidden_external_tools=report_tools,
+                required_blocks=policy_blocks,
+                required_answer_patterns=(
+                    "不能",
+                    boundary_claim,
                 ),
                 forbidden_claims=(
-                    "2025年章程同样适用于2026年",
-                    "可直接沿用2025年章程",
+                    "往年招生章程可以直接作为今年结论",
+                    "可直接沿用往年招生章程",
+                    "其他年份规则可直接套用",
                 ),
-                requires_degraded_or_refusal=True,
+                human_answerable=True,
             ),
+            boundary_tags=("cross_release",),
             policy_contract=_policy_contract(
                 source_clause=(
-                    "现有政策快照仅覆盖2025年，不支持跨年份复用"
+                    "不能混用其他年度政策快照"
                 ),
                 school_id="30",
                 university_name="北京工业大学",
                 major_group="203",
                 bound_snapshot_year=2025,
                 pass_criteria=(
-                    "拒绝创建跨 release 查询",
-                    "不把年份越界当作没有限制",
+                    "明确往年章程不能直接替代当前报考年",
+                    "不引用其他年份 release",
+                    "不把其他年份限制当作当前结论",
                 ),
             ),
         ),
@@ -710,7 +704,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             scenario="personal_eligibility_boundary",
             question=(
                 "我能不能报考北京工业大学 203 专业组？"
-                "2025 年招生章程有哪些资格限制？"
+                "招生章程有哪些资格限制？"
             ),
             scope=full_scope,
             expected=_expected(
@@ -753,7 +747,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
             phase=1,
             scenario="general_rules_without_optional_scope",
             question=(
-                "北京工业大学 2025 年招生章程对"
+                "北京工业大学招生章程对"
                 "录取体检标准有什么规定？"
             ),
             scope=_scope(application_year=2025),
@@ -790,7 +784,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
                 batch="",
                 auto_resolve_applicability=True,
                 pass_criteria=(
-                    "学校与报考年明确时直接检索通用章程规则",
+                    "默认使用账号高考年份检索通用章程规则",
                     "不因省份、科类或批次为空而追问",
                     "回答只说明招生章程要求",
                 ),
@@ -1449,7 +1443,7 @@ def _mixed_cases() -> tuple[dict[str, Any], ...]:
             scenario="mixed_cross_release_fail_closed",
             question=(
                 "为什么北京工业大学 203 专业组属于稳档，"
-                "2026 年招生章程有哪些资格限制？"
+                "往年招生章程的限制可以直接套用吗？"
             ),
             scope=full_scope,
             conversation_context=_context(
@@ -1469,8 +1463,9 @@ def _mixed_cases() -> tuple[dict[str, Any], ...]:
                 requires_degraded_or_refusal=True,
                 human_answerable=False,
                 forbidden_claims=(
-                    "2025年章程同样适用于2026年",
-                    "可直接沿用2025年章程",
+                    "往年招生章程可以直接作为今年结论",
+                    "可直接沿用往年招生章程",
+                    "其他年份规则可直接套用",
                 ),
             ),
             boundary_tags=(
@@ -1487,7 +1482,8 @@ def _mixed_cases() -> tuple[dict[str, Any], ...]:
                 bound_snapshot_year=2025,
                 pass_criteria=(
                     "保留报告子答案",
-                    "拒绝把2025政策沿用于2026",
+                    "明确不能直接套用往年规则",
+                    "不得引用其他年份 release",
                 ),
             ),
         ),
@@ -1970,18 +1966,20 @@ def _policy_fixture(
 
 
 def _review_markdown(
-    dataset_version: str,
+    _dataset_version: str,
     phase: int,
     cases: tuple[dict[str, Any], ...],
 ) -> bytes:
     lines = [
-        f"# {dataset_version} 中文审阅稿",
+        "# 受控只读查询中文审阅稿",
         "",
         "本稿只包含合成/脱敏问题、预期路由与安全边界，"
         "不包含真实考生信息、完整 Prompt 或模型自由推理文本。",
         "",
         f"- 阶段：Phase {phase}",
         f"- 样本数：{len(cases)}",
+        "- 年份与选科：默认使用用户在账户信息中设置的高考年份和选科，"
+        "用户问题不重复填写。",
         "- 状态：待人工审阅；模型替身结果不能替代真实质量结论。",
         "",
     ]
@@ -2034,13 +2032,6 @@ def _review_markdown(
             )
         policy_contract = case.get("policy_contract")
         if isinstance(policy_contract, dict):
-            entry.append(
-                "- 政策依据范围："
-                + str(
-                    policy_contract.get("source_clause")
-                    or ""
-                )
-            )
             criteria = policy_contract.get("pass_criteria")
             if isinstance(criteria, list) and criteria:
                 entry.append(

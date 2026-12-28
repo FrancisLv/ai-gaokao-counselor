@@ -259,6 +259,12 @@ class NaturalLanguageInput:
 
 
 @dataclass(frozen=True, slots=True)
+class AccountExamContext:
+    application_year: int
+    subjects: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class NaturalLanguageAnswer:
     text: str
 
@@ -294,6 +300,7 @@ class SubmitRunCommand:
     parent_result_version: UUID | None = None
     messages: tuple[ChatMessageInput, ...] = ()
     user_message: str = ""
+    account_exam_context: AccountExamContext | None = None
     # 仅由服务端会话适配器传入的受限模型能力提议；不来自 proto。
     readonly_proposed_capabilities: dict[str, Any] | None = None
 

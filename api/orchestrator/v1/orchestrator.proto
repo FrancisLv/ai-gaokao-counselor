@@ -180,6 +180,12 @@ message NaturalLanguageInput {
   string text = 1;
 }
 
+// 由 gateway 从账号高考信息注入；用户提问不需要重复填写年份或选科。
+message AccountExamContext {
+  int32 application_year = 1;
+  repeated string subjects = 2;
+}
+
 message SubmitRunRequest {
   common.v1.Trace trace = 1;
   string session_id = 2;
@@ -191,6 +197,7 @@ message SubmitRunRequest {
   string parent_result_version = 8;
   string user_message = 9;
   NaturalLanguageInput natural_language_input = 10;
+  AccountExamContext account_exam_context = 11;
 }
 
 message ChatMessageInput {

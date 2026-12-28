@@ -18,6 +18,26 @@ class _Lifecycle:
     def __init__(self) -> None:
         self.command = None
         self.handoff_command = None
+        self.submit_command = None
+
+    async def SubmitRun(self, command):
+        from app.run_lifecycle import RunReceipt
+
+        self.submit_command = command
+        return RunReceipt(
+            accepted=True,
+            reason=None,
+            run_id=UUID(
+                "00000000-0000-0000-0000-000000000001"
+            ),
+            session_id=UUID(
+                "00000000-0000-0000-0000-000000000002"
+            ),
+            state="QUEUED",
+            stage="INTAKE",
+            state_version=1,
+            first_event_seq=1,
+        )
 
     async def ResumeRun(self, command):
         from app.run_lifecycle import RunReceipt
@@ -216,3 +236,30 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
         self.assertEqual(reply.task_kind, "REVISE_PLAN")
         self.assertEqual(reply.status, "QUEUED")
         self.assertFalse(reply.replayed)
+
+    async def test_submit_run_transports_account_exam_context(self):
+        from app.server import OrchestratorServicer
+
+        lifecycle = _Lifecycle()
+        servicer = OrchestratorServicer(lifecycle=lifecycle)
+        request = pb.SubmitRunRequest(
+            task_kind=pb.GENERATE_PLAN,
+            natural_language_input=pb.NaturalLanguageInput(
+                text="我是湖南考生，612 分"
+            ),
+            account_exam_context=pb.AccountExamContext(
+                application_year=2025,
+                subjects=["物理", "化学", "生物"],
+            ),
+            idempotency_key="account-context-transport",
+        )
+
+        await servicer.SubmitRun(request, _Context())
+
+        context = lifecycle.submit_command.account_exam_context
+        self.assertIsNotNone(context)
+        self.assertEqual(context.application_year, 2025)
+        self.assertEqual(
+            context.subjects,
+            ("物理", "化学", "生物"),
+        )

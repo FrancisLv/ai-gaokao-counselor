@@ -49,6 +49,15 @@ func TestPostgresIdentityRegistersAndResolvesSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration, err = os.ReadFile(filepath.Join(
+		"..", "..", "migrations", "157_account_exam_context.sql",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	migration, err = os.ReadFile(filepath.Join(
 		"..", "..", "migrations", "74_employee_identity_realm.sql",
 	))
 	if err != nil {
@@ -152,6 +161,28 @@ func TestPostgresIdentityRegistersAndResolvesSession(t *testing.T) {
 	if loggedIn.SessionToken == "" ||
 		!loggedIn.ExpiresAt.After(time.Now().Add(29*24*time.Hour)) {
 		t.Fatalf("login = %#v", loggedIn)
+	}
+	updated, err := identity.UpdateExamContext(
+		ctx,
+		registered.Account.AccountID,
+		2025,
+		[]string{"物理", "化学", "生物"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ApplicationYear != 2025 ||
+		strings.Join(updated.Subjects, "、") != "物理、化学、生物" {
+		t.Fatalf("updated exam context = %#v", updated)
+	}
+	reloaded, err := identity.GetAccount(
+		ctx,
+		registered.Account.AccountID,
+	)
+	if err != nil ||
+		reloaded.ApplicationYear != 2025 ||
+		strings.Join(reloaded.Subjects, "、") != "物理、化学、生物" {
+		t.Fatalf("reloaded exam context = %#v, err = %v", reloaded, err)
 	}
 
 	_, err = identity.Register(ctx, RegisterInput{

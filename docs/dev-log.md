@@ -18719,3 +18719,48 @@ STAGING release，#150 保持未关闭。
   `CONTRACT_STUB=BLOCKED_CONTRACT_ONLY` 通过。
 - `make py-check py-test` 通过（services 778 项、scripts 814 项，外部库按离线规则
   跳过）；Go 全仓 `make build check test` 通过。
+
+## 562. 账号级高考信息与只读提问默认年份
+
+**日期与范围**：2026-12-28。将高考年份与 3+1+2 选科从每次会话画像中收敛到
+账号级“高考信息”：用户提问与每次规划都不再重复填写年份或选科。本节取代 561 中
+“缺年份提问”方案，因为用户通常已由账号提供报考年。
+
+### 实现
+
+- 前向迁移 `157_account_exam_context.sql` 为 `user_account` 增加可空的
+  `application_year` 与 `subjects`，约束选科必须是“1 门首选 + 2 门不重复再选”。
+- Gateway：
+  - `GetAccount`/登录会话返回并校验账号高考信息；新增
+    `PUT /v1/account/exam-context` 和 `UpdateExamContext` RPC；
+  - `CreatePlan`、画像 scope 解析与 `CreatePolicyQuery` 在账号未设置时返回
+    `ACCOUNT_EXAM_CONTEXT_REQUIRED`，不创建推荐或政策 run；
+  - 服务端从账号注入年份、科类和选科到 orchestrator，客户端画像/请求字段不能覆盖。
+- Orchestrator：
+  - `SubmitRunRequest` 新增 `AccountExamContext`；
+  - 结构化推荐强制使用账号年份/选科/派生科类；自然语言画像解析后再次强制覆盖，
+    模型不能改选科；独立政策问答默认使用账号年份/科类。
+- 前端：
+  - 账号页新增“高考信息”卡片，设置高考年份、首选科目和两门再选科目；
+  - 未设置时首页/政策入口禁用，并提示前往账号页补齐；
+  - 画像表单、旧版逐步采集和对话文案移除年份与选科输入；确认页仍只读展示
+    账号提供的值，不重复询问。
+- 只读评测数据集更新到 `review_revision=3`：
+  - 所有普通用户问题移除 2025 年份，默认使用账号年份；
+  - `ri-004` 改为“北京工业大学招生章程有哪些录取规则？”直接回答；
+  - `ri-010` 改为“北京工业大学招生章程对录取体检标准有什么规定？”直接回答；
+  - 跨年安全边界也移除显式年份，通过“往年招生章程”语义与 release 绑定验证
+    不能混用其他年度政策。
+
+### 文档
+
+- 新增 ADR-0131 固定账号级高考年份/选科的边界与未设置阻断；
+- 更新 `GLOSSARY.md`、`docs/prd.md`、只读查询实施/评测契约与中文审阅稿。
+
+### 验证
+
+- Python 离线全量通过：services 781 项、scripts 814 项（按离线规则跳过外部库用例）；
+- 政策问答/自然语言画像/EvalRun/迁移 PostgreSQL 回归 38 项通过；
+- Go gateway 单测、全仓 `make build check test` 与账号迁移集成测试通过；
+- 前端 298 项测试、`vue-tsc` 与 Vite 生产构建通过；
+- 三阶段只读评测数据集 `--check` 通过，当前的 hash/继承关系保持一致。

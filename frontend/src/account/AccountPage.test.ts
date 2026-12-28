@@ -15,6 +15,74 @@ afterEach(() => {
 });
 
 describe("account settings", () => {
+  it("saves the account exam year and subject combination", async () => {
+    const requests: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/account" && !init?.method) {
+          return jsonResponse({
+            account: {
+              accountId: "account-1",
+              username: "candidate",
+              nickname: "湖南考生",
+            },
+          });
+        }
+        if (url === "/v1/account/exam-context") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          requests.push({ url, body });
+          return jsonResponse({
+            account: {
+              accountId: "account-1",
+              username: "candidate",
+              nickname: "湖南考生",
+              applicationYear: body.application_year,
+              subjects: body.subjects,
+            },
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(AccountPage);
+    await flushPromises();
+    await wrapper
+      .get('input[aria-label="高考年份"]')
+      .setValue("2025");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "物理")!
+      .trigger("click");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "化学")!
+      .trigger("click");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "生物")!
+      .trigger("click");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "保存高考信息")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(requests).toEqual([
+      {
+        url: "/v1/account/exam-context",
+        body: {
+          application_year: 2025,
+          subjects: ["物理", "化学", "生物"],
+        },
+      },
+    ]);
+    expect(wrapper.text()).toContain("高考信息已保存");
+    wrapper.unmount();
+  });
+
   it("keeps logout visible and does not expose account data export", async () => {
     vi.stubGlobal(
       "fetch",

@@ -624,6 +624,67 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
             "不限",
         )
 
+    async def test_account_exam_context_overrides_policy_scope(self):
+        from app.run_lifecycle import (
+            AccountExamContext,
+            PolicyQaInput,
+            RunLifecycle,
+            SubmitRunCommand,
+        )
+        from rag.policy_retrieval import PolicyRetrievalResult
+
+        release_id = await self.seed_release()
+        retriever = FakePolicyRetriever(
+            PolicyRetrievalResult(
+                status="NO_EVIDENCE",
+                release_id=release_id,
+            )
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=False,
+            policy_retriever=retriever,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+
+        receipt = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-policy",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学招生章程有哪些要求？",
+                    province="湖南",
+                    application_year=2027,
+                    category="历史类",
+                    batch="本科批",
+                    school_ids=("30",),
+                ),
+                idempotency_key="account-policy-context",
+                account_exam_context=AccountExamContext(
+                    application_year=2025,
+                    subjects=("物理", "化学", "生物"),
+                ),
+            )
+        )
+        await lifecycle.run_due_work_once()
+        final = await self._wait_for_terminal(
+            lifecycle,
+            principal_id="principal-policy",
+            run_id=receipt.run_id,
+        )
+
+        self.assertEqual(final.state, "SUCCEEDED")
+        self.assertEqual(len(retriever.queries), 1)
+        self.assertEqual(
+            retriever.queries[0].scope.application_year,
+            2025,
+        )
+        self.assertEqual(
+            retriever.queries[0].scope.category,
+            "物理类",
+        )
+
     async def test_policy_qa_multiple_schools_enters_clarification(self):
         from app.run_lifecycle import (
             PolicyQaInput,

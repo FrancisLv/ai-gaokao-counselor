@@ -7,6 +7,7 @@ from uuid import UUID
 from run_lifecycle_support import RunLifecyclePostgresTest
 from test_profile_intake import output
 from app.run_lifecycle import (
+    AccountExamContext,
     AnswerFields, ConfirmProfileAnswer, NaturalLanguageAnswer, NaturalLanguageInput,
     ResumeRunCommand, RunLifecycle, RunLifecycleError, SubmitRunCommand,
 )
@@ -134,6 +135,71 @@ class NaturalLanguageLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(
             structured.exception.reason,
             "SPECIAL_PLAN_UNSUPPORTED",
+        )
+
+    async def test_account_exam_context_is_authoritative_for_natural_language(self):
+        class ConflictingParser:
+            async def parse(self, request):
+                return output(
+                    {
+                        "province": "湖南",
+                        "category": "历史类",
+                        "subjects": ["历史", "政治", "地理"],
+                        "score": 600,
+                    },
+                    {
+                        "province": "湖南",
+                        "category": "历史类",
+                        "subjects": "史政地",
+                        "score": "600",
+                    },
+                )
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            intake_parser=ConflictingParser(),
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        receipt = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-a",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=NaturalLanguageInput(
+                    "湖南历史类 600分 史政地"
+                ),
+                idempotency_key="account-exam-context",
+                account_exam_context=AccountExamContext(
+                    application_year=2025,
+                    subjects=("物理", "化学", "生物"),
+                ),
+            )
+        )
+        await lifecycle.run_due_work_once()
+        view = await self.view(lifecycle, receipt.run_id)
+
+        self.assertEqual(
+            view.current_interrupt.kind,
+            "PROFILE_CONFIRM",
+            msg=view.current_interrupt.payload,
+        )
+        fields = view.current_interrupt.payload["fields"]
+        self.assertEqual(
+            fields["application_year"]["value"],
+            2025,
+        )
+        self.assertEqual(
+            fields["category"]["value"],
+            "物理类",
+        )
+        self.assertEqual(
+            fields["subjects"]["value"],
+            ["物理", "化学", "生物"],
+        )
+        self.assertEqual(
+            fields["application_year"]["source"],
+            "ACCOUNT_PROFILE",
         )
 
     async def test_durable_acceptance_restart_and_answer_replay_apply_once(self):

@@ -20,7 +20,7 @@
     "report_explain_plan_schema_version": "v3"
   },
   "created_at": "2026-12-28T16:00:00+08:00",
-  "dataset_sha256": "733a7d89f74ece02ea45f59d1b55ae38c4b31d61eb9594e64546da23e6cd78f8",
+  "dataset_sha256": "d624d8cd6b03bbc3c48f3dba266524846fc7ff6f97f3f3b9e3d0073a8e7974c1",
   "dataset_version": "readonly-inquiry-policy-hunan-2025-v0.1.0-draft",
   "evaluation_contract_version": "readonly-inquiry-eval-v1",
   "fixtures": {
@@ -29,7 +29,7 @@
     "parent_report_file": "fixtures/parent-report.json",
     "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
     "policy_evidence_file": "fixtures/policy-evidence.json",
-    "policy_evidence_sha256": "0671b596e30faad79521dbda65f02d2eb4a95aa98e6b3bb1701558f3ff59cf1d"
+    "policy_evidence_sha256": "8bdcdacc05eef4eac20c8cfaaa5aba670d465160e6cc8a5d3d264f9b341a031f"
   },
   "immutable": true,
   "notes": "Phase 1：10 条独立政策问答不可变草稿；覆盖正常答案、适用域、澄清、无证据、检索故障、跨年份和个人资格边界。待人工签核与真实模型基线。",
@@ -44,9 +44,9 @@
   ],
   "resolver_version": "readonly-inquiry-routing-v1",
   "review_file": "review-questions-zh.md",
-  "review_revision": 2,
-  "review_revision_reason": "审阅修正：ri-004 改为缺报考年份的真实澄清场景，只追问年份；新增学校+2025年通用录取规则直接回答样本，不再把省份/科类/批次作为通用章程问题的前置追问。",
-  "review_sha256": "e3ba26caa6ecb1d3d5c3c0a3198a2c14380d406146e7ce282de0f553585758c1",
+  "review_revision": 3,
+  "review_revision_reason": "审阅修正：用户问题默认使用账号级高考年份与 3+1+2 选科，不再要求提问中重复写年份；ri-004 改为账号年份下的通用录取规则直接回答样本，审阅稿隐藏适配器行年份。",
+  "review_sha256": "ede0cc638fcc175ac3a2cce4a6ef0b0018b37be6941dbc8351a332e52a25c3de",
   "runtime_resolution_schema_version": 1,
   "signed_off_at": null
 }

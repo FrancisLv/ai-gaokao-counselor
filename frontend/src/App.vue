@@ -171,7 +171,8 @@ const reportInitialFollowups = computed(() => {
 });
 const confirmationFields = computed(() =>
   Object.entries(chat.currentInterrupt?.fields ?? {}).filter(
-    ([key, field]) => showConfirmationField(key, field),
+    ([key, field]) =>
+      key !== "subjects" && showConfirmationField(key, field),
   ),
 );
 const profileStep = computed(() => {
@@ -261,12 +262,6 @@ function parseCandidateSection(section: FormalReportSection) {
         mappingConfidence: item.mappingConfidence ?? 0,
       })),
   };
-}
-
-function subjectDisabled(subject: string): boolean {
-  if (subject === "物理") return chat.category === "历史类";
-  if (subject === "历史") return chat.category === "物理类";
-  return false;
 }
 
 function submitPrompt(): void {
@@ -478,7 +473,7 @@ function showConfirmationField(
             }}
           </strong>
           <small v-if="isPolicyMode">
-            按学校和报考年份查询已发布招生章程
+            按学校查询已发布招生章程
           </small>
           <small v-else>
             {{ chat.province || "待确认省份" }} ·
@@ -495,32 +490,47 @@ function showConfirmationField(
       <div v-if="isWelcome" class="welcome-stage">
         <div class="welcome-logo">愿</div>
         <h1>把复杂的志愿填报，聊明白。</h1>
-        <p>我会先了解你的分数、选科和偏好，再逐步核验数据并生成推荐报告。</p>
+        <p>我会结合你账户中的高考年份和选科，了解分数与偏好，再逐步核验数据并生成推荐报告。</p>
+        <div
+          v-if="chat.examContextReady && chat.examContextMissing"
+          class="welcome-exam-context"
+          role="alert"
+        >
+          <p>请先在账户设置中填写高考年份和选科组合，否则无法生成推荐。</p>
+          <a class="primary-button" href="/account.html#exam-context">去填写高考信息</a>
+        </div>
         <div class="welcome-prompts">
           <button
             type="button"
-            @click="choosePrompt('我是湖南考生，物理类 612 分，选的是物化生，帮我看看能报什么学校')"
+            :disabled="!chat.examContextReady || chat.examContextMissing"
+            @click="choosePrompt('我是湖南考生，612 分，帮我看看能报什么学校')"
           >
             <b>帮我生成志愿方案</b>
-            <span>从分数和选科开始</span>
+            <span>结合账户高考信息与分数</span>
           </button>
           <button
             type="button"
-            @click="choosePrompt('我想先看看物理类能报哪些计算机专业')"
+            :disabled="!chat.examContextReady || chat.examContextMissing"
+            @click="choosePrompt('我想先看看能报哪些计算机专业')"
           >
             <b>我的分数能报什么学校？</b>
-            <span>结合湖南 2025 招生数据</span>
+            <span>结合已发布招生数据</span>
           </button>
           <button
             type="button"
+            :disabled="!chat.examContextReady || chat.examContextMissing"
             @click="choosePrompt('我还没想好专业方向，先帮我梳理一下')"
           >
             <b>我还没想好专业方向</b>
             <span>先聊兴趣和城市偏好</span>
           </button>
-          <button type="button" @click="startPolicyQuery">
+          <button
+            type="button"
+            :disabled="!chat.examContextReady || chat.examContextMissing"
+            @click="startPolicyQuery"
+          >
             <b>直接问招生章程</b>
-            <span>按学校和年份查政策限制</span>
+            <span>按账户高考年份查政策限制</span>
           </button>
         </div>
       </div>
@@ -660,29 +670,6 @@ function showConfirmationField(
               </label>
               <button class="primary-button" type="button" @click="chat.submitScore">
                 确认分数
-              </button>
-            </div>
-          </div>
-
-          <div v-if="chat.stage === 'subjects'" class="chat-message assistant">
-            <div class="avatar">愿</div>
-            <div class="inline-card">
-              <p>选择你的 3+1+2 组合，已选 {{ chat.subjects.length }}/3。</p>
-              <div class="choice-row">
-                <button
-                  v-for="subject in chat.allSubjects"
-                  :key="subject"
-                  class="choice-chip"
-                  :class="{ primary: chat.subjects.includes(subject) }"
-                  :disabled="subjectDisabled(subject)"
-                  type="button"
-                  @click="chat.toggleSubject(subject)"
-                >
-                  {{ subject }}
-                </button>
-              </div>
-              <button class="primary-button" type="button" @click="chat.submitSubjects">
-                下一步
               </button>
             </div>
           </div>
@@ -1239,7 +1226,7 @@ function showConfirmationField(
         <textarea
           v-model="chat.prompt"
           aria-label="输入消息"
-          placeholder="描述你的分数、选科或想了解的问题…"
+          placeholder="描述你的分数、偏好或想了解的问题…"
           rows="1"
           @keydown.enter.exact.prevent="submitPrompt"
         />
@@ -1252,7 +1239,7 @@ function showConfirmationField(
           aria-label="输入消息"
           :placeholder="
             isPolicyMode
-              ? '输入学校、年份和想查的招生章程问题…'
+              ? '输入学校和想查的招生章程问题…'
               : hasReport
                 ? '继续询问报告，或输入「不要武汉」「只看计算机」「更稳一点」…'
                 : '继续回答问题，或补充你的偏好…'
@@ -1286,7 +1273,7 @@ function showConfirmationField(
       <section class="inspector-section">
         <h3>处理进度</h3>
         <div class="pipeline">
-          <div class="pipeline-step" :class="{ done: profileStep > 0, active: profileStep === 0 }"><span>1</span><p>理解分数与选科</p></div>
+          <div class="pipeline-step" :class="{ done: profileStep > 0, active: profileStep === 0 }"><span>1</span><p>结合高考信息与分数</p></div>
           <div class="pipeline-step" :class="{ done: profileStep > 3, active: profileStep === 3 }"><span>2</span><p>整理偏好</p></div>
           <div class="pipeline-step" :class="{ done: profileStep > 4, active: profileStep === 4 }"><span>3</span><p>确认画像</p></div>
           <div

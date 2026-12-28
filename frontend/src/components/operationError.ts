@@ -31,6 +31,10 @@ const codeMessages: Record<string, string> = {
   USERNAME_TAKEN: "该用户名已被使用。",
   USERNAME_INVALID: "用户名格式不符合要求。",
   NICKNAME_INVALID: "昵称格式不符合要求。",
+  EXAM_CONTEXT_INVALID:
+    "请填写有效的高考年份，并选择一门首选科目和两门不重复的再选科目。",
+  ACCOUNT_EXAM_CONTEXT_REQUIRED:
+    "请先在账户设置中填写高考年份和选科组合。",
   PASSWORD_POLICY_FAILED: "密码不符合安全要求。",
   CURRENT_PASSWORD_INVALID: "当前密码不正确。",
   RECOVERY_CODE_INVALID: "恢复码无效或已使用。",

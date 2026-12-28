@@ -6,6 +6,7 @@ import {
   GatewayError,
   listWishlists,
   reviewAdminCharterEligibilityAdvisory,
+  updateExamContext,
 } from "./gateway";
 
 describe("readonly inquiry handoff", () => {
@@ -52,6 +53,50 @@ describe("readonly inquiry handoff", () => {
     expect(reply.runId).toBe(
       "00000000-0000-0000-0000-000000000005",
     );
+  });
+});
+
+describe("account exam context", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("updates the authoritative exam year and subjects", async () => {
+    const fetchMock = vi.fn(async (
+      _input: RequestInfo | URL,
+      _init?: RequestInit,
+    ) =>
+      new Response(
+        JSON.stringify({
+          account: {
+            accountId: "account-1",
+            username: "candidate",
+            nickname: "考生",
+            applicationYear: 2025,
+            subjects: ["物理", "化学", "生物"],
+          },
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reply = await updateExamContext(
+      2025,
+      ["物理", "化学", "生物"],
+    );
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/v1/account/exam-context");
+    expect(init?.method).toBe("PUT");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      application_year: 2025,
+      subjects: ["物理", "化学", "生物"],
+    });
+    expect(reply.account.applicationYear).toBe(2025);
   });
 });
 

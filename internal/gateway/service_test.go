@@ -2,11 +2,14 @@ package gateway
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	gatewayv1 "github.com/choucisan/ai-gaokao-counselor/api/gateway/v1"
@@ -436,7 +439,7 @@ func trustedContext(principal string) context.Context {
 
 func TestCreatePlanUsesRunLifecycleSubmit(t *testing.T) {
 	client := &fakeRunClient{}
-	svc := NewService(client)
+	svc := newServiceWithIdentity(client, testIdentity{}, AuthOptions{})
 	ctx := trustedContext("principal-a")
 
 	reply, err := svc.CreatePlan(ctx, &gatewayv1.CreatePlanRequest{
@@ -463,6 +466,13 @@ func TestCreatePlanUsesRunLifecycleSubmit(t *testing.T) {
 	}
 	if client.submitReq.GetProfileInput().GetCategory() != "物理类" {
 		t.Fatalf("category = %q", client.submitReq.GetProfileInput().GetCategory())
+	}
+	if client.submitReq.GetAccountExamContext().GetApplicationYear() != 2025 ||
+		strings.Join(
+			client.submitReq.GetAccountExamContext().GetSubjects(),
+			"、",
+		) != "物理、化学、生物" {
+		t.Fatalf("account exam context = %v", client.submitReq.GetAccountExamContext())
 	}
 	if got := client.submitReq.GetProfileInput().GetRequiredMajorNames(); len(got) != 1 || got[0] != "物理学" {
 		t.Fatalf("required_major_names = %v", got)
@@ -562,7 +572,7 @@ func TestPreviewWishlistDraftRiskPreservesPrincipalAndGroups(t *testing.T) {
 
 func TestCreatePolicyQueryUsesTypedPolicyInput(t *testing.T) {
 	client := &fakeRunClient{}
-	svc := NewService(client)
+	svc := newServiceWithIdentity(client, testIdentity{}, AuthOptions{})
 	ctx := trustedContext("principal-policy")
 
 	reply, err := svc.CreatePolicyQuery(
@@ -588,11 +598,57 @@ func TestCreatePolicyQueryUsesTypedPolicyInput(t *testing.T) {
 	if client.submitReq.GetPolicyInput().GetQueryText() != "转专业政策是什么？" {
 		t.Fatalf("query_text = %q", client.submitReq.GetPolicyInput().GetQueryText())
 	}
+	if client.submitReq.GetPolicyInput().GetApplicationYear() != 2025 ||
+		client.submitReq.GetPolicyInput().GetCategory() != "物理类" {
+		t.Fatalf("policy exam scope = %v", client.submitReq.GetPolicyInput())
+	}
 	if got := client.submitMeta.Get("x-principal-id"); len(got) != 1 || got[0] != "principal-policy" {
 		t.Fatalf("principal metadata = %v", got)
 	}
 	if reply.GetRunId() == "" {
 		t.Fatal("CreatePolicyQuery 未返回 run_id")
+	}
+}
+
+func TestCreatePlanRequiresAccountExamContext(t *testing.T) {
+	client := &fakeRunClient{}
+	accountID := "00000000-0000-0000-0000-000000000101"
+	identity := &fakeIdentity{
+		resolved: AuthenticatedAccount{AccountID: accountID},
+		account: AuthenticatedAccount{
+			AccountID: accountID,
+			Username:  "candidate",
+			Nickname:  "考生",
+		},
+	}
+	svc := newServiceWithIdentity(client, identity, AuthOptions{})
+	_, err := svc.CreatePlan(
+		trustedContext(accountID),
+		&gatewayv1.CreatePlanRequest{
+			UserText: `{
+				"task_kind":"GENERATE_PLAN",
+				"profile_input":{"province":"湖南","score":600},
+				"idempotency_key":"missing-exam-context"
+			}`,
+		},
+	)
+	if status.Code(err) != codes.FailedPrecondition ||
+		status.Convert(err).Message() != "ACCOUNT_EXAM_CONTEXT_REQUIRED" {
+		t.Fatalf("error = %v", err)
+	}
+	if client.submitReq != nil {
+		t.Fatal("missing exam context reached orchestrator")
+	}
+	_, err = svc.CreatePolicyQuery(
+		trustedContext(accountID),
+		&gatewayv1.CreatePolicyQueryRequest{
+			QueryText:      "北京工业大学招生章程有哪些要求？",
+			IdempotencyKey: "missing-exam-policy-context",
+		},
+	)
+	if status.Code(err) != codes.FailedPrecondition ||
+		status.Convert(err).Message() != "ACCOUNT_EXAM_CONTEXT_REQUIRED" {
+		t.Fatalf("policy error = %v", err)
 	}
 }
 
@@ -607,7 +663,7 @@ func TestCreatePolicyQueryReturnsInterruptedForClarification(t *testing.T) {
 			StateVersion: 2,
 		},
 	}
-	svc := NewService(client)
+	svc := newServiceWithIdentity(client, testIdentity{}, AuthOptions{})
 	ctx := trustedContext("principal-policy")
 
 	reply, err := svc.CreatePolicyQuery(

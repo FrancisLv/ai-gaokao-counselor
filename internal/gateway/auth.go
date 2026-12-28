@@ -44,9 +44,11 @@ type RegisterInput struct {
 }
 
 type AuthenticatedAccount struct {
-	AccountID string
-	Username  string
-	Nickname  string
+	AccountID       string
+	Username        string
+	Nickname        string
+	ApplicationYear int
+	Subjects        []string
 }
 
 type RegisterOutput struct {
@@ -88,6 +90,7 @@ type identityService interface {
 	Logout(context.Context, string) error
 	GetAccount(context.Context, string) (AuthenticatedAccount, error)
 	UpdateNickname(context.Context, string, string) (AuthenticatedAccount, error)
+	UpdateExamContext(context.Context, string, int, []string) (AuthenticatedAccount, error)
 	ChangePassword(context.Context, ChangePasswordInput) error
 	ResetPassword(context.Context, ResetPasswordInput) error
 	RegenerateRecoveryCodes(context.Context, string, string) ([]string, error)
@@ -268,6 +271,66 @@ func (s *Service) UpdateAccount(
 	return &gatewayv1.AccountReply{Account: accountView(account)}, nil
 }
 
+func (s *Service) UpdateExamContext(
+	ctx context.Context,
+	req *gatewayv1.UpdateExamContextRequest,
+) (*gatewayv1.AccountReply, error) {
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCSRF(ctx); err != nil {
+		return nil, err
+	}
+	if s.identity == nil {
+		return nil, status.Error(
+			codes.Unavailable,
+			"ACCOUNT_SERVICE_UNAVAILABLE",
+		)
+	}
+	account, err := s.identity.UpdateExamContext(
+		ctx,
+		principal,
+		int(req.GetApplicationYear()),
+		req.GetSubjects(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayv1.AccountReply{Account: accountView(account)}, nil
+}
+
+func (s *Service) requireExamAccount(
+	ctx context.Context,
+	principal string,
+) (AuthenticatedAccount, int, string, error) {
+	if s.identity == nil {
+		return AuthenticatedAccount{}, 0, "", status.Error(
+			codes.Unavailable,
+			"ACCOUNT_SERVICE_UNAVAILABLE",
+		)
+	}
+	account, err := s.identity.GetAccount(ctx, principal)
+	if err != nil {
+		return AuthenticatedAccount{}, 0, "", err
+	}
+	if account.ApplicationYear <= 0 || len(account.Subjects) == 0 {
+		return AuthenticatedAccount{}, 0, "", status.Error(
+			codes.FailedPrecondition,
+			"ACCOUNT_EXAM_CONTEXT_REQUIRED",
+		)
+	}
+	subjects, category, err := normalizeExamContext(
+		account.ApplicationYear,
+		account.Subjects,
+	)
+	if err != nil {
+		return AuthenticatedAccount{}, 0, "", err
+	}
+	account.Subjects = subjects
+	return account, account.ApplicationYear, category, nil
+}
+
 func (s *Service) ChangePassword(
 	ctx context.Context,
 	req *gatewayv1.ChangePasswordRequest,
@@ -370,9 +433,11 @@ func (s *Service) DeleteAccount(
 
 func accountView(account AuthenticatedAccount) *gatewayv1.AccountView {
 	return &gatewayv1.AccountView{
-		AccountId: account.AccountID,
-		Username:  account.Username,
-		Nickname:  account.Nickname,
+		AccountId:       account.AccountID,
+		Username:        account.Username,
+		Nickname:        account.Nickname,
+		ApplicationYear: int32(account.ApplicationYear),
+		Subjects:        append([]string(nil), account.Subjects...),
 	}
 }
 
