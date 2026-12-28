@@ -154,30 +154,20 @@ describe("ReportCard", () => {
     expect(row.findAll(".candidate-metric")).toHaveLength(2);
   });
 
-  it("提供分档依据、概率依据、数据质量风险和算法版本的查看入口", () => {
+  it("不向用户展示分档依据和内部计算明细", () => {
     const wrapper = mountCard();
-    const details = wrapper.get("details.candidate-basis");
 
-    expect(details.get("summary").text()).toContain("查看分档依据");
-    expect(details.text()).toContain("分档依据");
-    expect(details.text()).toContain("策略分档：稳");
-    expect(details.text()).toContain("冲档 ≥ 20%");
-    expect(details.text()).toContain("稳档 ≥ 50%");
-    expect(details.text()).toContain("保档 ≥ 80%");
-    expect(details.text()).toContain("概率依据");
-    expect(details.text()).toContain("原始概率 100%");
-    expect(details.text()).toContain("有效历史年份：2024");
-    expect(details.text()).toContain("缺失历史年份：2022、2023");
-    expect(details.text()).toContain("2024 年命中强度 1.00");
-    expect(details.text()).toContain("时效权重 1.00");
-    expect(details.text()).toContain("数据质量风险");
-    expect(details.text()).toContain("缺失历史年份");
-    expect(details.text()).toContain("算法版本");
-    expect(details.text()).toContain("weighted-hit-v2");
-    expect(details.text()).toContain("weighted-hit-v2-defaults");
+    expect(wrapper.find("details.candidate-basis").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("查看分档依据");
+    expect(wrapper.text()).not.toContain("命中强度");
+    expect(wrapper.text()).not.toContain("时效权重");
+    expect(wrapper.text()).not.toContain("算法版本");
+    expect(wrapper.text()).not.toContain("weighted-hit-v2");
+    expect(wrapper.text()).toContain("仅 1 年有效历史，估计可信度低");
+    expect(wrapper.text()).toContain("最高仅作为稳档参考");
   });
 
-  it("旧报告缺少新字段时安全降级并明确提示没有分档依据", () => {
+  it("旧报告仍展示概率与可信度，但不再补写分档依据提示", () => {
     const legacyCandidate = {
       sectionKey: "candidate:1002|（102）",
       title: "2. 北京工业大学（102）专业组",
@@ -223,67 +213,13 @@ describe("ReportCard", () => {
       },
     });
 
-    expect(wrapper.text()).toContain("该报告未记录分档依据");
     expect(wrapper.text()).toContain("历史估计概率");
     expect(wrapper.text()).toContain("估计可信度未记录");
     expect(wrapper.find("details.candidate-basis").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("该报告未记录分档依据");
   });
 
-  it("旧报告收到空数组和空字符串字段时仍提示没有分档依据", () => {
-    const legacyCandidate = {
-      sectionKey: "candidate:1002|（102）",
-      title: "2. 北京工业大学（102）专业组",
-      probability: "75",
-      probabilityValue: 75,
-      tier: "稳" as const,
-      planCount: "20",
-      estimationConfidence: "",
-      dataQualityRisks: [],
-      probabilityAlgorithmVersion: "",
-      probabilityParameterVersion: "",
-      history: [
-        {
-          year: 2024,
-          minScore: 620,
-          minRank: 11707,
-        },
-      ],
-    };
-    const wrapper = mount(ReportCard, {
-      props: {
-        reportRun: reportRun(),
-        tierGroups: [
-          {
-            tier: "冲",
-            label: "冲刺",
-            className: "rush",
-            total: 0,
-            schools: [],
-          },
-          {
-            tier: "稳",
-            label: "稳妥",
-            className: "stable",
-            total: 1,
-            schools: [legacyCandidate],
-          },
-          {
-            tier: "保",
-            label: "保底",
-            className: "safe",
-            total: 0,
-            schools: [],
-          },
-        ],
-        formalVersions: [],
-      },
-    });
-
-    expect(wrapper.text()).toContain("该报告未记录分档依据");
-    expect(wrapper.find("details.candidate-basis").exists()).toBe(false);
-  });
-
-  it("新增字段只返回部分内容时安全降级且页面不崩溃", () => {
+  it("依据字段只返回部分内容时安全忽略且页面不崩溃", () => {
     const partialCandidate = {
       ...stableCandidate(),
       probabilityAlgorithmVersion: "",
@@ -325,12 +261,10 @@ describe("ReportCard", () => {
       },
     });
 
-    expect(wrapper.text()).toContain("查看分档依据");
-    expect(wrapper.text()).toContain("分档依据");
-    expect(wrapper.text()).toContain("概率依据");
-    expect(wrapper.text()).toContain("数据质量风险");
-    expect(wrapper.text()).toContain("未记录");
-    expect(wrapper.text()).toContain("缺失历史年份");
+    expect(wrapper.text()).toContain("历史估计概率");
+    expect(wrapper.text()).toContain("估计可信度低");
+    expect(wrapper.find("details.candidate-basis").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("查看分档依据");
   });
 
   it("展示服务端初始追问并在点击时发出 followUp", async () => {

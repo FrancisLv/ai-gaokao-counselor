@@ -21,7 +21,6 @@ import type {
 import {
   canExportPdf,
   advisoryAffectedMajorCount,
-  candidateBasisRows,
   candidateProbabilityLabel,
   candidateSections,
   candidateIntroduction,
@@ -611,7 +610,6 @@ function renderPrintWishlist(
                           <strong>${escapeHtml(school.probability)}%</strong>
                         </span>
                       </div>
-                      ${renderCandidateBasis(school, true)}
                       ${
                         school.history.length
                           ? `
@@ -708,7 +706,6 @@ function renderSchoolGroup(
             </span>
           </div>
           <p>${escapeHtml(candidateIntroduction(school))}</p>
-          ${renderCandidateBasis(school)}
           ${renderGroupAdvisorySummary(school, selected, included)}
           ${
             school.history.length
@@ -791,35 +788,6 @@ function renderSchoolGroup(
       </div>
     </article>
   `;
-}
-
-function renderCandidateBasis(
-  school: ReturnType<typeof candidateSections>[number],
-  open = false,
-): string {
-  const rows = candidateBasisRows(school);
-  const missingRows = rows.filter(
-    (row) => row.label === "分档依据",
-  );
-  const detailRows = rows.filter(
-    (row) => row.label !== "分档依据",
-  );
-  const missing = missingRows.length
-    ? `<p class="history-note candidate-basis-missing">${escapeHtml(
-        missingRows[0].value,
-      )}。</p>`
-    : "";
-  if (!detailRows.length) return missing;
-  const details = detailRows
-    .map(
-      (row) =>
-        `<div><dt>${escapeHtml(row.label)}</dt><dd>${escapeHtml(row.value)}</dd></div>`,
-    )
-    .join("");
-  return `${missing}<details class="candidate-basis"${open ? " open" : ""}>
-    <summary>查看概率与分档依据</summary>
-    <dl>${details}</dl>
-  </details>`;
 }
 
 function renderPrintMajorAdvisory(major: ReportMajor): string {

@@ -729,7 +729,8 @@ describe("conversation-first plan flow", () => {
     expect(wrapper.text()).toContain("仅 1 年有效历史，样本有限");
     expect(wrapper.text()).toContain("历史估计概率");
     expect(wrapper.text()).toContain("估计可信度未记录");
-    expect(wrapper.text()).toContain("该报告未记录分档依据");
+    expect(wrapper.text()).not.toContain("查看分档依据");
+    expect(wrapper.text()).not.toContain("该报告未记录分档依据");
     expect(wrapper.findAll(".preview-tier")).toHaveLength(3);
     expect(wrapper.text()).toContain("冲刺");
     expect(wrapper.text()).toContain("稳妥");
@@ -828,8 +829,8 @@ describe("conversation-first plan flow", () => {
     expect(stableTier!.text()).toContain("历史估计概率99%");
     expect(stableTier!.text()).toContain("估计可信度低");
     expect(stableTier!.text()).toContain("最高仅作为稳档参考");
-    expect(stableTier!.text()).toContain("查看分档依据");
-    expect(stableTier!.text()).toContain("weighted-hit-v2");
+    expect(stableTier!.text()).not.toContain("查看分档依据");
+    expect(stableTier!.text()).not.toContain("weighted-hit-v2");
     expect(safeTier!.text()).not.toContain("中南大学");
     expect(wrapper.text()).not.toContain("稳拿保底");
     wrapper.unmount();

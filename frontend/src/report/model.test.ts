@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   advisoryAffectedMajorCount,
   canExportPdf,
-  candidateBasisRows,
   candidateProbabilityLabel,
   candidateSections,
   candidateTierGroups,
@@ -88,7 +87,7 @@ describe("candidateIntroduction", () => {
   });
 });
 
-describe("完整报告的概率与分档依据", () => {
+describe("完整报告的历史估计概率与分档结果", () => {
   const run = (sections: Array<Record<string, unknown>>): RunView =>
     ({
       runId: "run-1",
@@ -171,27 +170,6 @@ describe("完整报告的概率与分档依据", () => {
     expect(candidate.probabilityValue).toBe(99);
     expect(candidate.tier).toBe("稳");
     expect(candidateProbabilityLabel(candidate)).toBe("历史估计概率");
-    expect(candidateBasisRows(candidate)).toEqual(
-      expect.arrayContaining([
-        { label: "估计可信度", value: "低" },
-        expect.objectContaining({
-          label: "分档阈值",
-          value: expect.stringContaining("冲 20%"),
-        }),
-        expect.objectContaining({
-          label: "数据质量风险",
-          value: "缺失历史年份",
-        }),
-        expect.objectContaining({
-          label: "算法版本",
-          value: "weighted-hit-v2 / weighted-hit-v2-defaults",
-        }),
-        expect.objectContaining({
-          label: "逐年命中强度与权重",
-          value: expect.stringContaining("2024"),
-        }),
-      ]),
-    );
   });
 
   it("主展示概率按 Math.round 取整到半值上方", () => {
@@ -214,7 +192,7 @@ describe("完整报告的概率与分档依据", () => {
     expect(candidate.probabilityValue).toBe(71);
   });
 
-  it("旧报告保留原概率并明确提示分档依据缺失", () => {
+  it("旧报告保留原概率并使用专业组录取概率口径", () => {
     const view = run([
           {
             sectionKey: "candidate:4001|01",
@@ -231,9 +209,6 @@ describe("完整报告的概率与分档依据", () => {
     expect(candidateProbabilityLabel(candidate)).toBe(
       "专业组录取概率",
     );
-    expect(candidateBasisRows(candidate)).toEqual([
-      { label: "分档依据", value: "该报告未记录分档依据" },
-    ]);
   });
 });
 
