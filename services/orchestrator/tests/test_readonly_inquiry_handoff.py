@@ -787,6 +787,80 @@ class ReadonlyInquiryHandoffTests(RunLifecyclePostgresTest):
         self.assertFalse(first.replayed)
         self.assertTrue(replay.replayed)
 
+    async def test_evaluation_staging_release_allows_readonly_handoff_round_trip(
+        self,
+    ):
+        release_id = await self.seed_release(status="STAGING")
+        await self.seed_admission_scope(
+            province="湖南",
+            category="物理类",
+            batch="本科批",
+        )
+        retriever = conversation_support.ScriptedPolicyRetriever(
+            result=PolicyRetrievalResult(
+                status="NO_EVIDENCE",
+                release_id=release_id,
+            )
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=False,
+            worker_owner="readonly-staging-eval",
+            policy_retriever=retriever,
+            evaluation_staging_release_id=release_id,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-staging-readonly",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=conversation_support.ConversationHistoryTests.profile(),
+                idempotency_key="staging-readonly-parent",
+            )
+        )
+        parent_result_version = (
+            await conversation_support.ConversationHistoryTests.publish_candidate_formal(
+                self,
+                parent.run_id,
+                parent.session_id,
+                release_id=release_id,
+            )
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-staging-readonly",
+            session_id=parent.session_id,
+            profile=conversation_support.ConversationHistoryTests.profile(),
+            parent_result_version=parent_result_version,
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时不要武汉？"
+            ),
+            idempotency_key="staging-readonly-handoff",
+        )
+        await lifecycle.run_due_work_once()
+        view = await lifecycle.GetRun(
+            principal_id="principal-staging-readonly",
+            run_id=submission.run_id,
+        )
+        self.assertEqual(view.release_id, release_id)
+        action = next(
+            item
+            for item in (
+                view.report_explanation.suggested_actions
+            )
+            if item.kind == "HANDOFF_REVISE_PLAN"
+        )
+        confirmed = await lifecycle.ConfirmRunHandoff(
+            ConfirmRunHandoffCommand(
+                principal_id="principal-staging-readonly",
+                handoff_id=UUID(action.handoff_id),
+                idempotency_key="staging-readonly-confirm",
+            )
+        )
+        self.assertEqual(confirmed.task_kind, "REVISE_PLAN")
+        self.assertEqual(confirmed.status, "QUEUED")
+
 
 class ReadonlyInquiryHandoffBoundaryTests(unittest.TestCase):
     def test_server_replaces_forged_handoff_identity(self):

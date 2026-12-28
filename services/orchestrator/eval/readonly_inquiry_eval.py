@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+import copy
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 import hashlib
@@ -427,9 +428,25 @@ def _validate_manifest(
         raise ValueError(
             "manifest dataset_version does not match directory"
         )
+    source_version = expected_version
     if expected_version not in _STAGE_SPECS:
-        raise ValueError("unsupported readonly inquiry dataset version")
-    spec = _STAGE_SPECS[expected_version]
+        binding = manifest.get("binding")
+        bound_source = (
+            str(binding.get("source_dataset_version") or "")
+            if isinstance(binding, Mapping)
+            else ""
+        )
+        if (
+            bound_source not in _STAGE_SPECS
+            or not expected_version.startswith(
+                f"{bound_source}-"
+            )
+        ):
+            raise ValueError(
+                "unsupported readonly inquiry dataset version"
+            )
+        source_version = bound_source
+    spec = _STAGE_SPECS[source_version]
     if manifest.get("immutable") is not True:
         raise ValueError("readonly inquiry dataset must be immutable")
     if manifest.get("case_count") != spec["case_count"]:
@@ -663,6 +680,69 @@ def _validate_predecessor(
             )
 
 
+def _validate_release_binding(
+    root: Path,
+    manifest: dict[str, Any],
+    cases: tuple[dict[str, Any], ...],
+) -> None:
+    binding = manifest.get("binding")
+    if binding is None:
+        return
+    if not isinstance(binding, Mapping):
+        raise ValueError("manifest binding must be an object")
+    source_version = str(
+        binding.get("source_dataset_version") or ""
+    ).strip()
+    source_sha = str(
+        binding.get("source_dataset_sha256") or ""
+    ).strip()
+    target_release_id = str(
+        binding.get("target_release_id") or ""
+    ).strip()
+    if (
+        not source_version
+        or len(source_sha) != 64
+        or not target_release_id
+        or target_release_id != manifest.get("release_id")
+    ):
+        raise ValueError("manifest binding identity is invalid")
+    source_root = root.parent / source_version
+    source_manifest = _load_json(source_root / "manifest.json")
+    if (
+        not isinstance(source_manifest, dict)
+        or source_manifest.get("owner_status") != "SIGNED_OFF"
+        or source_manifest.get("dataset_sha256") != source_sha
+        or source_manifest.get("review_sha256")
+        != manifest.get("review_sha256")
+    ):
+        raise ValueError(
+            "bound dataset source identity does not match"
+        )
+    source_cases = _load_jsonl(source_root / "cases.jsonl")
+    if len(source_cases) != len(cases):
+        raise ValueError(
+            "bound dataset must retain source case count"
+        )
+    for index, (source_case, bound_case) in enumerate(
+        zip(source_cases, cases, strict=True)
+    ):
+        normalized_bound = copy.deepcopy(bound_case)
+        normalized_bound["expected"].pop(
+            "required_evidence_refs",
+            None,
+        )
+        normalized_source = copy.deepcopy(source_case)
+        normalized_source["expected"].pop(
+            "required_evidence_refs",
+            None,
+        )
+        if normalized_bound != normalized_source:
+            raise ValueError(
+                "bound dataset may change only required evidence "
+                f"references: case index {index}"
+            )
+
+
 def _validate_policy_fixture(
     fixture: dict[str, Any],
     *,
@@ -749,6 +829,7 @@ def load_readonly_inquiry_eval_dataset(
     if len(cases) != manifest["case_count"]:
         raise ValueError("dataset case_count does not match")
     _validate_cases(cases, manifest)
+    _validate_release_binding(root, manifest, cases)
     _validate_predecessor(root, manifest, cases)
 
     fixtures = manifest["fixtures"]

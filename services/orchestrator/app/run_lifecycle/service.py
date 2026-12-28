@@ -565,6 +565,7 @@ class RunLifecycle:
         report_narrative_writer: ReportNarrativeWriter | None = None,
         conversation_intent_classifier: ConversationIntentClassifier | None = None,
         historical_demo_release_id: str | None = None,
+        evaluation_staging_release_id: str | None = None,
         intake_parser: IntakeParser | None = None,
         supported_application_year: int = 2025,
         report_explanation_model: ReportExplanationModel | None = None,
@@ -588,6 +589,10 @@ class RunLifecycle:
         self._intake_parser = intake_parser
         self._report_explanation_model = report_explanation_model
         self._historical_demo_release_id = (historical_demo_release_id or "").strip() or None
+        self._evaluation_staging_release_id = (
+            str(evaluation_staging_release_id or "").strip()
+            or None
+        )
         if supported_application_year <= 0:
             raise ValueError("supported_application_year 必须为正整数")
         self._supported_application_year = supported_application_year
@@ -6393,8 +6398,16 @@ class RunLifecycle:
             not in {"EXPLAIN_RESULT", "POLICY_ANSWER"}
         ):
             return "SOURCE_RESULT_STALE"
+        release_ready = (
+            row["release_status"] == "PUBLISHED"
+            or (
+                row["release_status"] == "STAGING"
+                and row["source_release_id"]
+                == self._evaluation_staging_release_id
+            )
+        )
         if (
-            row["release_status"] != "PUBLISHED"
+            not release_ready
             or row["release_revoked_at"] is not None
         ):
             return "RELEASE_REVOKED"
@@ -10542,7 +10555,8 @@ class RunLifecycle:
         row = await (
             await conn.execute(
                 """
-                SELECT release.status AS release_status,
+                SELECT release.release_id AS release_id,
+                       release.status AS release_status,
                        release.revoked_at AS release_revoked_at,
                        result_state.status AS result_state,
                        EXISTS (
@@ -10591,8 +10605,16 @@ class RunLifecycle:
         ).fetchone()
         if row is None:
             return "PARENT_RESULT_STALE"
+        release_ready = (
+            row["release_status"] == "PUBLISHED"
+            or (
+                row["release_status"] == "STAGING"
+                and row["release_id"]
+                == self._evaluation_staging_release_id
+            )
+        )
         if (
-            row["release_status"] != "PUBLISHED"
+            not release_ready
             or row["release_revoked_at"] is not None
         ):
             return "RELEASE_REVOKED"
@@ -12965,6 +12987,25 @@ class RunLifecycle:
         *,
         scope_input: PolicyQaInput | StructuredProfileInput | None = None,
     ) -> str:
+        if self._evaluation_staging_release_id:
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT release_id
+                    FROM release
+                    WHERE release_id = %s
+                      AND status = 'STAGING'
+                      AND revoked_at IS NULL
+                    """,
+                    (self._evaluation_staging_release_id,),
+                )
+            ).fetchone()
+            if row is None:
+                raise RunLifecycleError(
+                    "RELEASE_UNAVAILABLE",
+                    "评测目标 STAGING release 不存在或已撤销",
+                )
+            return str(row["release_id"])
         if self._historical_demo_release_id:
             return await select_historical_release(conn, self._historical_demo_release_id)
         province = ""
@@ -13219,6 +13260,7 @@ class RunLifecycle:
                 """
                 SELECT r.run_id, r.session_id, r.principal_id,
                        rr.result_kind,
+                       release.release_id AS release_id,
                        release.status AS release_status,
                        release.revoked_at AS release_revoked_at,
                        state.status AS result_state,
@@ -13265,8 +13307,16 @@ class RunLifecycle:
             raise RunLifecycleError("PARENT_RESULT_FORBIDDEN")
         if row["result_kind"] != "V1_FORMAL":
             raise RunLifecycleError("PARENT_RESULT_INVALID")
+        release_ready = (
+            row["release_status"] == "PUBLISHED"
+            or (
+                row["release_status"] == "STAGING"
+                and row["release_id"]
+                == self._evaluation_staging_release_id
+            )
+        )
         if (
-            row["release_status"] != "PUBLISHED"
+            not release_ready
             or row["release_revoked_at"] is not None
         ):
             raise RunLifecycleError("RELEASE_REVOKED")

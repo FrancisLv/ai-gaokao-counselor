@@ -7730,6 +7730,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         session_id,
         *,
         applicable_as_of: date | None = None,
+        release_id: str = "rel_legacy_v1",
     ):
         from app.run_lifecycle import StructuredProfileInput
         from app.run_lifecycle.formal import formal_gate_artifact_sha256
@@ -7795,7 +7796,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                             "label": "中南大学 03专业组录取概率为 0.34。",
                             "source_uri": "",
                             "section_path": "candidate:1001|03:probability",
-                            "release_id": "rel_legacy_v1",
+                            "release_id": release_id,
                         }
                     ],
                     "history": [
@@ -7889,7 +7890,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                             "label": "中南大学 04专业组录取概率为 0.57。",
                             "source_uri": "",
                             "section_path": "candidate:1001|04:probability",
-                            "release_id": "rel_legacy_v1",
+                            "release_id": release_id,
                         }
                     ],
                     "history": [
@@ -7962,13 +7963,14 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                     verification_report_sha256
                 )
                 VALUES (
-                    %s, %s, 'rel_legacy_v1', %s, 'V1_FORMAL', %s,
+                    %s, %s, %s, %s, 'V1_FORMAL', %s,
                     '[]'::jsonb, '[]'::jsonb, %s, %s, %s
                 )
                 """,
                 (
                     result_version,
                     run_id,
+                    release_id,
                     profile_version,
                     Jsonb(
                         {
@@ -8011,7 +8013,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 (profile_version, result_version, run_id),
             )
             artifact = {
-                "release_id": "rel_legacy_v1",
+                "release_id": release_id,
                 "profile_version": str(profile_version),
                 "verifier_version": "evidence-verifier-v1",
                 "applicable_as_of": gate_date.isoformat(),
@@ -8084,7 +8086,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 """,
                 (
                     run_id,
-                    "rel_legacy_v1",
+                    release_id,
                     profile_version,
                     artifact["verifier_version"],
                     gate_date,

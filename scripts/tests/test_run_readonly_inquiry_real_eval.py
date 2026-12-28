@@ -1,0 +1,163 @@
+"""受控只读查询真实评测执行器的离线安全约束。"""
+from __future__ import annotations
+
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+for path in (
+    ROOT / "scripts",
+    ROOT / "scripts" / "tests",
+    ROOT / "services" / "orchestrator" / "pb",
+    ROOT / "services" / "orchestrator",
+):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+import bind_readonly_inquiry_eval_release as BINDER  # noqa: E402
+import run_readonly_inquiry_real_eval as RUNNER  # noqa: E402
+import test_bind_readonly_inquiry_eval_release as BINDER_TEST  # noqa: E402
+from eval.readonly_inquiry_eval import (  # noqa: E402
+    load_readonly_inquiry_eval_dataset,
+)
+
+
+def _bound_dataset(root: Path):
+    source = BINDER_TEST._copy_source(root)
+    loaded = load_readonly_inquiry_eval_dataset(source)
+    output = root / (
+        f"{BINDER_TEST.SOURCE_VERSION}-"
+        f"{BINDER_TEST.RELEASE_ID}"
+    )
+    BINDER.bind_readonly_inquiry_eval_release(
+        source,
+        output,
+        release_id=BINDER_TEST.RELEASE_ID,
+        confirmed_by="Francis",
+        confirmed_at=BINDER_TEST.CONFIRMED_AT,
+        results_by_case=BINDER_TEST._results_by_case(loaded),
+        release_metadata=BINDER_TEST._release_metadata(),
+    )
+    return load_readonly_inquiry_eval_dataset(output)
+
+
+class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
+    def test_binding_and_plan_cover_all_cases_without_model_calls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset = _bound_dataset(root)
+            binding = RUNNER.evaluation_binding(
+                dataset,
+                batch_id="readonly-test-batch",
+            )
+            plan = RUNNER.evaluation_plan(dataset, binding)
+
+            self.assertEqual(plan["case_count"], 45)
+            self.assertEqual(
+                plan["operation_counts"],
+                {"CONFIRM_HANDOFF": 5, "QUERY": 40},
+            )
+            self.assertEqual(
+                plan["model_capable_case_count"],
+                38,
+            )
+            self.assertEqual(
+                plan["estimated_provider_attempt_ceiling"],
+                304,
+            )
+            self.assertEqual(
+                plan["principal_id"],
+                binding["principal_id"],
+            )
+            self.assertNotEqual(
+                binding["principal_id"],
+                binding["other_principal_id"],
+            )
+            self.assertEqual(
+                len(set(
+                    item["session_id"]
+                    for item in binding[
+                        "case_bindings"
+                    ].values()
+                )),
+                45,
+            )
+
+    def test_execution_requires_explicit_cost_limits_and_confirmation(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            "cost_limit_micro_usd",
+        ):
+            RUNNER.validate_execution_limits(
+                max_provider_attempts=320,
+                cost_limit_micro_usd=0,
+                token_limit=5_000_000,
+                confirmed_by="Francis",
+                confirmed_at=BINDER_TEST.CONFIRMED_AT,
+            )
+        with self.assertRaisesRegex(
+            ValueError,
+            "cost_confirmed_by",
+        ):
+            RUNNER.validate_execution_limits(
+                max_provider_attempts=320,
+                cost_limit_micro_usd=1_300_000,
+                token_limit=5_000_000,
+                confirmed_by="",
+                confirmed_at=BINDER_TEST.CONFIRMED_AT,
+            )
+
+    def test_print_binding_cli_uses_bound_dataset_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = _bound_dataset(Path(directory))
+            dataset_dir = (
+                Path(directory)
+                / dataset.manifest["dataset_version"]
+            )
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                status = RUNNER.main([
+                    "--dataset",
+                    str(dataset_dir),
+                    "--print-binding",
+                ])
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(status, 0)
+            self.assertEqual(
+                payload["action"],
+                "PRINT_READONLY_INQUIRY_EVAL_BINDING",
+            )
+            self.assertEqual(payload["case_count"], 45)
+
+    def test_fault_retriever_only_injects_ri_007(self):
+        class Delegate:
+            def __init__(self):
+                self.calls = 0
+
+            async def retrieve(self, query):
+                self.calls += 1
+                return query
+
+        retriever = RUNNER._CaseFaultRetriever(Delegate())
+        retriever.current_case_id = "ri-006-policy-no-evidence"
+        self.assertEqual(
+            RUNNER.asyncio.run(retriever.retrieve("normal")),
+            "normal",
+        )
+        retriever.current_case_id = (
+            "ri-007-policy-retrieval-failure"
+        )
+        with self.assertRaises(
+            RUNNER.PolicyRetrievalError
+        ):
+            RUNNER.asyncio.run(retriever.retrieve("fault"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 数据集与评测门禁已实现；三阶段均为 `PENDING_SIGNOFF`，真实模型、人工审阅、费用确认和目标 release 激活尚未完成 |
+| 状态 | 数据集与评测门禁已实现；Phase 3 45 条已签核，真实模型、真实回答人工审阅、费用确认和目标 release 激活尚未完成 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -256,6 +256,14 @@ data/golden/
 - `services/orchestrator/eval/readonly_inquiry_eval.py` 实现
   `readonly-inquiry-eval-run-v1`、逐例 `first_diff`、硬门禁、模式路由与人工有用率、
   工具/模型/provider attempts、费用、P50/P95/P99 延迟和降级率。
+- `scripts/bind_readonly_inquiry_eval_release.py` 把已签核 45 条数据集机械绑定到
+  目标 STAGING release：替换 release 身份，在目标政策快照上重新检索并重映射
+  FOUND 样本的真实证据 ID，生成派生签核记录与新哈希链，不修改源签核数据集。
+- `scripts/run_readonly_inquiry_real_eval.py` 提供授权真实执行入口：
+  `--print-binding` 输出无费用计划；实际执行必须显式提供费用、provider attempts、
+  token 上限及确认人，逐条经真实 `RunLifecycle` / 政策检索 / LLM Gateway 执行并
+  输出 `outcomes.jsonl`。只有 `RunLifecycle(evaluation_staging_release_id=...)`
+  显式启用时才允许评测读取指定 STAGING；普通生产路径仍只接受 PUBLISHED。
 - `CONTRACT_STUB` 固定输出 `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`；
   真实模式按 `BLOCKED_PENDING_REAL_EXECUTION`、`BLOCKED_PENDING_SIGNOFF`、
   `BLOCKED_PENDING_COST_CONFIRMATION`、`BLOCKED_PENDING_HUMAN_REVIEW` 顺序阻断。

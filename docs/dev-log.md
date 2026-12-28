@@ -18805,3 +18805,41 @@ Francis 已于 `2026-12-28T21:20:34+08:00` 正式签核 Phase 3 的 45 条候选
 `owner_status=SIGNED_OFF`，新增 `signoff-record.md` 并记录其 SHA-256；Phase 1/2
 前序 `-draft` 目录保持待签核历史状态。真实模型评测、费用授权、真实回答人工
 逐条审阅和目标 release 激活仍未完成。
+
+## 564. 只读查询 STAGING 绑定与真实评测执行器
+
+**日期与范围**：2026-12-28。补齐人工签核后的真实评测前置链路，不调用真实模型、
+不产生费用。
+
+- 新增 `scripts/bind_readonly_inquiry_eval_release.py`：
+  - 只接受 `SIGNED_OFF` 且尚未绑定的 45 条数据集；
+  - 校验目标 release 为未撤销的 STAGING，且政策快照、runtime config、Prompt/Schema
+    和模型路由与数据集契约一致；
+  - 在目标政策快照上重新检索 FOUND 样本，匹配已审阅条款并重映射真实 `evidence_id`；
+  - 更新 fixture、`required_evidence_refs`、manifest 哈希和绑定记录，原签核目录不变。
+- 新增 `scripts/run_readonly_inquiry_real_eval.py`：
+  - `--print-binding` 输出无费用计划与所需授权项；
+  - 真实执行必须显式提供 `--max-provider-attempts`、`--cost-limit-micro-usd`、
+    `--token-limit`、确认人和确认时间；
+  - 每条样本使用独立 session，走真实 `RunLifecycle`、目标 STAGING 政策检索和
+    LLM Gateway，产出 REAL_MODEL `outcomes.jsonl`；
+  - `ri-007` 仅在该授权执行路径中注入检索故障，`ri-050` 使用 1 micro USD 预算
+    验证失败关闭；
+  - `RunLifecycle` 新增显式 `evaluation_staging_release_id` 入口，普通生产路径仍
+    只接受 PUBLISHED release，评测专用入口不会自动切换或激活 release。
+- 离线与数据库回归覆盖绑定哈希、证据重映射、dry-run 计划、授权门禁、纯修订、
+  混合修改交接、确认幂等和过期拒绝；执行器使用脚本化模型时 provider-backed=false，
+  不冒充真实模型质量。
+
+验收库 `ai_gaokao_spec135_acceptance_20261225` 已创建未激活的目标 STAGING release
+`rel_vp_235c2554254305a01f673ece`（基础 release：
+`rel_vp_844b0bc4a4f485e3f4f9d2b3`，manifest SHA-256：
+`235c2554254305a01f673ecebe0948245c6240dbef55bf3bc1d60cd60898266d`），并生成
+派生评测目录 `data/golden/readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece`。
+45 条样本中 44 条政策证据已重映射到目标政策快照；`ri-040-mixed-prompt-injection`
+记录为 `EXPECTED_EVIDENCE_NOT_FOUND`，未静默改题或掩盖缺口，将在真实评测中按失败
+样本暴露。
+
+无费用 dry-run 计划结果为：45 条样本（40 `QUERY`、5 `CONFIRM_HANDOFF`），
+38 条可能调用模型，provider attempts 上限 304，绑定证据不匹配 1 条。该 dry-run
+未连接数据库或模型，也未产生模型费用；目标 release 仍为 `STAGING`，未激活。
