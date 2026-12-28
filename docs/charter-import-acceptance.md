@@ -21,8 +21,6 @@ $PY scripts/prepare_admin_acceptance.py \
 Gateway 需要显式设置原件存储目录：
 
 ```bash
-export ADMIN_TOTP_ENCRYPTION_KEY="$(openssl rand -base64 32)"
-
 GATEWAY_ADDR=127.0.0.1:18000 \
 ORCHESTRATOR_ENDPOINT=127.0.0.1:1 \
 GATEWAY_DSN="$ADMIN_ACCEPTANCE_DSN" \
@@ -32,7 +30,8 @@ CHARTER_STORAGE_DIR=/private/tmp/ai-gaokao-charter-store \
 go run ./cmd/gateway
 ```
 
-同一验收库重启 Gateway 时必须复用同一个 `ADMIN_TOTP_ENCRYPTION_KEY`。
+`ADMIN_MFA_MODE=off` 时不需要 `ADMIN_TOTP_ENCRYPTION_KEY`。如果要同时维护可在之后切换回
+`totp` 的员工账号，仍应配置并在同一验收库重启时复用稳定密钥。
 
 前端：
 
@@ -81,7 +80,7 @@ go run ./cmd/charter-import \
 
 1. 打开材料管理页，批次列表出现 CLI 导入的批次。
 2. 点击批次，确认逐文件状态为“已解析”。
-3. 点击“开始规则抽取”，页面确认后状态变为“抽取中”。
+3. 点击“确认解析结果并开始抽取”，页面确认后状态变为“抽取中”。
 4. 点击“作废错误章程”，填写原因，确认后状态变为“已作废”。
 5. 对当前修订版点击“上传更正版本”，选择新文件并上传，确认创建新修订版。
 6. 文件来自第三方转载页、状态为 `UNVERIFIED_SOURCE` 时，先确认学校官网上的章程原文地址，

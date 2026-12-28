@@ -134,6 +134,17 @@ func NewPostgresEmployeeIdentity(
 	if pool == nil {
 		return nil, fmt.Errorf("PostgresEmployeeIdentity requires a database pool")
 	}
+	mfaMode, err := ParseEmployeeMFAMode(string(options.MFAMode))
+	if err != nil {
+		return nil, err
+	}
+	options.MFAMode = mfaMode
+	if len(key) == 0 && mfaMode == EmployeeMFAOff {
+		key, err = newEmployeeTOTPEncryptionKey()
+		if err != nil {
+			return nil, fmt.Errorf("create demo employee TOTP encryption key: %w", err)
+		}
+	}
 	if len(key) != 32 {
 		return nil, fmt.Errorf("employee TOTP encryption key must be 32 bytes")
 	}
@@ -146,11 +157,6 @@ func NewPostgresEmployeeIdentity(
 	if options.SetupTTL <= 0 {
 		options.SetupTTL = employeeSetupTTL
 	}
-	mfaMode, err := ParseEmployeeMFAMode(string(options.MFAMode))
-	if err != nil {
-		return nil, err
-	}
-	options.MFAMode = mfaMode
 	if options.Now == nil {
 		options.Now = time.Now
 	}

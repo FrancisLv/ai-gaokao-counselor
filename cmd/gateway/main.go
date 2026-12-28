@@ -79,11 +79,23 @@ func main() {
 			os.Getenv("ADMIN_TOTP_ENCRYPTION_KEY"),
 		)
 		if err != nil {
-			log.Printf("管理后台员工认证不可用: %v", err)
+			if mfaMode != gateway.EmployeeMFAOff {
+				log.Printf("管理后台员工认证不可用: %v", err)
+			}
 		} else {
 			employees, err = gateway.NewPostgresEmployeeIdentity(
 				pool,
 				totpKey,
+				employeeAuthOptions,
+			)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+		if employees == nil && mfaMode == gateway.EmployeeMFAOff {
+			employees, err = gateway.NewPostgresEmployeeIdentity(
+				pool,
+				nil,
 				employeeAuthOptions,
 			)
 			if err != nil {

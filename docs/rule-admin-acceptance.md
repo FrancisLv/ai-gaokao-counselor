@@ -28,8 +28,6 @@ $PY scripts/prepare_admin_acceptance.py \
 ## 2. 启动 Gateway 与前端
 
 ```bash
-export ADMIN_TOTP_ENCRYPTION_KEY="$(openssl rand -base64 32)"
-
 GATEWAY_ADDR=127.0.0.1:18000 \
 ORCHESTRATOR_ENDPOINT=127.0.0.1:1 \
 GATEWAY_DSN="$ADMIN_ACCEPTANCE_DSN" \
@@ -38,8 +36,8 @@ ADMIN_MFA_MODE=off \
 go run ./cmd/gateway
 ```
 
-同一验收库重启 Gateway 时必须继续使用同一个 `ADMIN_TOTP_ENCRYPTION_KEY`；重新生成会使既有
-员工 TOTP 密钥无法解密。
+`ADMIN_MFA_MODE=off` 时不需要配置 `ADMIN_TOTP_ENCRYPTION_KEY`。如果之后要切换到正式
+`totp` 模式，应配置并复用稳定的密钥；重新生成会使既有员工 TOTP 密钥无法解密。
 
 另一个终端：
 

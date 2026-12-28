@@ -36,6 +36,58 @@ describe("employee authentication", () => {
     wrapper.unmount();
   });
 
+  it("uses password-only setup wording in local demo mode", async () => {
+    history.replaceState(
+      {},
+      "",
+      "/admin/login.html?token=setup-token&return=/admin/materials.html",
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/mode") {
+          return jsonResponse({ mfaRequired: false });
+        }
+        if (url === "/v1/admin/auth/setup") {
+          return jsonResponse({
+            mfaRequired: false,
+            employee: {
+              employeeId: "employee-setup",
+              username: "reviewer",
+              displayName: "审核员",
+              roles: ["RULE_REVIEWER"],
+            },
+            totpSecret: "",
+            totpUri: "",
+            recoveryCodes: [],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(EmployeeAuthPage);
+    await flushPromises();
+    expect(wrapper.text()).toContain("只需设置员工密码");
+    expect(wrapper.text()).not.toContain("动态口令");
+    expect(
+      wrapper
+        .findAll("button")
+        .find((button) => button.text() === "设置员工密码"),
+    ).toBeTruthy();
+
+    const inputs = wrapper.findAll("input");
+    await inputs[1].setValue("correct horse battery staple");
+    await inputs[2].setValue("correct horse battery staple");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("员工密码已设置");
+    expect(wrapper.text()).toContain("未启用动态口令");
+    wrapper.unmount();
+  });
+
   it("shows a clear Chinese message for wrong employee credentials", async () => {
     history.replaceState({}, "", "/admin/login.html");
     vi.stubGlobal(

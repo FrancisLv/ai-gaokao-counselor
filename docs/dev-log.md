@@ -18385,3 +18385,39 @@ Prompt、Schema、Release 和真实评测集。
 - 验收 gateway 已使用新二进制重启并监听 `18002`，未登录管理接口返回预期 401；前端
   Vite 已热更新，在线模块包含复合批准与统一工作台，且不再包含独立“完成抽取审核”
   主按钮。
+
+## 553. `ADMIN_MFA_MODE=off` 时不再要求 TOTP 密钥
+
+**日期与范围**：2026-12-28。用户登录管理后台时仍被要求输入动态口令。本轮只修复
+本机演示模式的初始化与提示；正式 `ADMIN_MFA_MODE=totp` 继续强制动态口令，不改变
+员工身份域、角色权限、会话或审计。
+
+### 定位
+
+- 验收 gateway 已配置 `ADMIN_MFA_MODE=off`，但启动日志仍打印
+  `ADMIN_TOTP_ENCRYPTION_KEY is required`，员工身份服务没有被创建。
+- `GET /v1/admin/auth/mode` 实际返回 503；登录页按安全默认值把
+  `mfaRequired` 保持为 `true`，因此继续展示动态口令输入。
+- 根因是 `NewPostgresEmployeeIdentity` 和 gateway 启动流程无条件要求 32 字节 TOTP
+  密钥，未区分 `off` 与正式 `totp` 模式。
+
+### 修复
+
+- `off` 模式下未配置 `ADMIN_TOTP_ENCRYPTION_KEY` 时，员工身份构造器使用进程内临时
+  32 字节密钥满足账户存储结构；密码登录流程不读取或校验 TOTP。
+- 正式 `totp` 模式仍要求显式、稳定的 32 字节密钥，缺少密钥时继续 fail closed。
+  已配置稳定密钥的 `off` 环境继续复用它，便于之后切回 `totp`。
+- gateway 启动流程在 `off` 模式缺少密钥时正常创建员工身份服务，不再让认证接口返回
+  503。
+- 员工设置页在演示模式下改为“只需设置员工密码”，按钮显示“设置员工密码”，不再
+  提示绑定动态口令；正式模式文案保持不变。
+- 更新 ADR-0050、开发指南、材料验收和规则后台验收文档，明确两种模式对密钥的要求。
+
+### 验证
+
+- 新增 Go 回归测试修复前稳定失败，修复后通过：`off` 模式无需密钥，`totp` 模式缺密钥
+  仍被拒绝。
+- `make build check test`：Go 全仓构建、sqlc、vet 和全部默认测试通过。
+- `npm test`：33 个测试文件、288 项通过；`npm run build` 通过。
+- 验收 gateway 已换用新二进制并重启；`GET /v1/admin/auth/mode` 经 `18002` 与
+  `5173` 代理均返回 `200 {"mfaRequired":false}`，启动日志不再出现员工认证不可用。

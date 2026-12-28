@@ -262,7 +262,11 @@ function employeeSetupError(cause: unknown): string {
         @submit.prevent="submitSetup"
       >
         <p class="admin-auth-hint">
-          设置凭据由受信运维人员签发。完成后请立即绑定动态口令并保存恢复码。
+          {{
+            mfaRequired
+              ? "设置凭据由受信运维人员签发。完成后请立即绑定动态口令并保存恢复码。"
+              : "设置凭据由受信运维人员签发。当前为本机演示模式，只需设置员工密码。"
+          }}
         </p>
         <label>
           一次性设置凭据
@@ -294,7 +298,13 @@ function employeeSetupError(cause: unknown): string {
           {{ formError }}
         </p>
         <button class="primary-button" type="submit" :disabled="busy">
-          {{ busy ? "正在设置…" : "设置并绑定动态口令" }}
+          {{
+            busy
+              ? "正在设置…"
+              : mfaRequired
+                ? "设置并绑定动态口令"
+                : "设置员工密码"
+          }}
         </button>
       </form>
 

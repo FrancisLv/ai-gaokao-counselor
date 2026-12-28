@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestEmployeeTOTPMatchesRFC6238Vector(t *testing.T) {
@@ -73,5 +75,23 @@ func TestParseEmployeeMFAModeDefaultsToTOTPAndAcceptsDemoOff(t *testing.T) {
 	}
 	if _, err := ParseEmployeeMFAMode("disabled"); err == nil {
 		t.Fatal("invalid MFA mode was accepted")
+	}
+}
+
+func TestEmployeeIdentityMFAOffDoesNotRequireEncryptionKey(t *testing.T) {
+	pool := &pgxpool.Pool{}
+	if _, err := NewPostgresEmployeeIdentity(
+		pool,
+		nil,
+		EmployeeAuthOptions{MFAMode: EmployeeMFAOff},
+	); err != nil {
+		t.Fatalf("MFA off identity requires a TOTP key: %v", err)
+	}
+	if _, err := NewPostgresEmployeeIdentity(
+		pool,
+		nil,
+		EmployeeAuthOptions{MFAMode: EmployeeMFATOTP},
+	); err == nil {
+		t.Fatal("MFA totp identity accepted a missing TOTP key")
 	}
 }

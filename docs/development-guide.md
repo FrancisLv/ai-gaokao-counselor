@@ -186,11 +186,12 @@ Gateway 原件目录由 `CHARTER_STORAGE_DIR` 配置；默认 `var/charter-store
 验收步骤见 [招生章程导入验收](charter-import-acceptance.md)，全量 URL 补全结果见
 [2025 招生章程官网 URL 补全报告](charter-url-backfill-report.md)。
 
-管理后台使用独立员工账号。Gateway 必须配置
-`ADMIN_TOTP_ENCRYPTION_KEY=<base64-32-byte-key>`；未配置时员工登录与设置接口返回 503。
-该密钥必须由 secrets 管理并在重启时复用，更换密钥会使既有 TOTP 密钥无法解密。
-`ADMIN_MFA_MODE` 默认 `totp`，正式环境必须保持该值；仅本机面试演示可显式设置为 `off`，
-此时员工仍使用独立账号、角色与审计，但登录只校验密码。
+管理后台使用独立员工账号。`ADMIN_MFA_MODE` 默认 `totp`，正式环境必须保持该值并配置
+`ADMIN_TOTP_ENCRYPTION_KEY=<base64-32-byte-key>`；缺少密钥时正式模式下员工登录与设置
+接口返回 503。该密钥必须由 secrets 管理并在重启时复用，更换密钥会使既有 TOTP 密钥无法解密。
+仅本机面试演示可显式设置 `ADMIN_MFA_MODE=off`；此时无需配置 TOTP 密钥，员工仍使用独立
+账号、角色与审计，但登录只校验密码。若之后计划切回 `totp`，应提前配置并复用稳定密钥和
+已完成 TOTP 绑定的员工账号。
 员工由 `make admin-provision` 开通，角色由 `make admin-grant/admin-revoke` 管理，停用与
 凭据重签分别使用 `make admin-disable/admin-reissue`，不能使用考生邀请码或 `/v1/auth/*`。
 

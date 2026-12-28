@@ -41,6 +41,14 @@ func LoadTOTPEncryptionKey(encoded string) ([]byte, error) {
 	return nil, errors.New("ADMIN_TOTP_ENCRYPTION_KEY must decode to 32 bytes")
 }
 
+func newEmployeeTOTPEncryptionKey() ([]byte, error) {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
 func newEmployeeTOTPSecret() ([]byte, string, error) {
 	secret := make([]byte, 20)
 	if _, err := rand.Read(secret); err != nil {
