@@ -5,7 +5,7 @@
 建议阅读顺序：
 
 1. [PRD](prd.md)：**目标态唯一权威**（v1.3 + 2026-12-02 规则范围核验增补，含端到端 15 步、发布层级、27 验收场景）。
-2. [可执行规格](specs/README.md)：十二份 runtime 契约与 proto/DB 变更计划；M1 进入实施阶段。
+2. [可执行规格](specs/README.md)：runtime 契约、评测契约与 proto/DB 变更计划。
 3. [架构总览](agent-architecture.md)：待按 PRD v1.3 重新派生的图示总览，非权威；[HTML 浏览版](agent-architecture.html)。
 4. [差距分析](gap-analysis.md)：PRD 目标态对照代码现状的活文档（还差多少）。
 5. [开发指南](development-guide.md)：系统边界、模块完成度、数据流、配置、运行与测试。

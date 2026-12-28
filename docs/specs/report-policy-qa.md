@@ -5,7 +5,12 @@
 | 版本 | v1.0 |
 | 状态 | 报告内政策问答、真实快照装载与 v0.2.6 专业组相关性优化已实现并由 Francis 签核；v0.2.6 真实模型评测已通过人工逐条审阅，目标 release 已完成发布签核并激活 |
 | 上游 | [PRD v1.3](../prd.md) FR-08/FR-09、[ADR-0034](../adr/0034-charter-import-and-eligibility-review.md)、[ADR-0125](../adr/0125-release-pins-policy-snapshot.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md) |
-| 关联 | [Run Lifecycle](./run-lifecycle.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[LLM Gateway](./llm-gateway-contract.md) |
+| 关联 | [Run Lifecycle](./run-lifecycle.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[LLM Gateway](./llm-gateway-contract.md)、[Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md) |
+
+> 本文定义已实现并签核的报告内政策追问 v1.0。独立 `POLICY_QA` 最终答案、混合只读
+> 查询、统一 Runtime 能力裁决和修订交接由后续
+> [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md) 定义，本文不反向
+> 改写历史签核边界。
 
 ## 1. 目标与范围
 

@@ -1,0 +1,439 @@
+# Controlled Readonly Inquiry Agent Contract
+
+| 项 | 内容 |
+| --- | --- |
+| 版本 | v1.0 |
+| 状态 | 设计已确认；按三阶段实施，当前尚未编码 |
+| GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [基础/政策问答 #147](https://github.com/FrancisLv/ai-gaokao-counselor/issues/147) · [混合只读 #148](https://github.com/FrancisLv/ai-gaokao-counselor/issues/148) · [修订交接 #149](https://github.com/FrancisLv/ai-gaokao-counselor/issues/149) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
+| 上游 | [PRD FR-28](../prd.md)、[ADR-0130](../adr/0130-controlled-readonly-inquiry-agent.md) |
+| 关联 | [Report Policy Q&A Contract](./report-policy-qa.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Retrieval Contract](./retrieval-contract.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
+
+## 1. 目标与边界
+
+本契约把现有报告解释和报告内政策追问收口为受控只读信息查询：
+
+- `REPORT_EXPLANATION`：解释冻结报告中已经存在的候选、概率、分档、风险和限制；
+- `POLICY_QA`：解释当前 release 绑定的招生章程证据，不要求生成报告；
+- `MIXED_READONLY`：在同一只读任务中组合冻结报告事实与绑定政策证据。
+
+查询 run 永远不修改画像、候选、概率、排序、资格结论、报告或志愿表。方案修改和
+个人资格判断只能按本契约返回交接或引导，不能由查询 Agent 顺手执行。
+
+## 2. 模式、任务和结果映射
+
+不新增 `TaskKind`，复用现有 `POLICY_QA` 与 `EXPLAIN_RESULT`：
+
+| `effective_mode` | `task_kind` | 父报告 | 新结果类型 |
+| --- | --- | --- | --- |
+| `REPORT_EXPLANATION` | `EXPLAIN_RESULT` | 必须有 | `EXPLAIN_RESULT` |
+| `MIXED_READONLY` | `EXPLAIN_RESULT` | 必须有 | `EXPLAIN_RESULT` |
+| `POLICY_QA` | `POLICY_QA` | 可选，仅用于候选指代解析 | `POLICY_ANSWER` |
+
+`POLICY_QA` 即使带有 `parent_result_version`，也不得引用或生成报告事实块。
+`effective_mode` 和 `authorized_tools` 由服务端生成，客户端、模型和旧任务输入都不能
+授予或扩大。
+
+## 3. 唯一裁决模块
+
+`RunLifecycle` 内并行使用一个深模块：
+
+```text
+ReadonlyInquiryResolver.resolve(
+  command: SubmitRunCommand | SubmitConversationMessageRequest,
+  context: TrustedReadonlyContext
+) -> ReadonlyInquiryResolution
+```
+
+`TrustedReadonlyContext` 由服务端适配器构造，包含身份、session、可访问父结果、
+可用 release、支持范围、预算状态和脱敏会话上下文。解析器只读，不写画像、报告、
+草稿或任务状态。
+
+输出结构：
+
+```json
+{
+  "schema_version": 1,
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "effective_mode": "POLICY_QA",
+  "policy_required": true,
+  "personal_eligibility_requested": false,
+  "modification_requested": false,
+  "parent_result_version": "",
+  "resolved_candidate_ref": "",
+  "resolved_school_id": "30",
+  "scope": {
+    "application_year": 2025,
+    "province": "",
+    "category": "",
+    "batch": ""
+  },
+  "clarification": null,
+  "handoff_kind": "",
+  "eligibility_guidance": false,
+  "authorized_tools": [
+    "search_bound_policy",
+    "get_evidence_detail"
+  ],
+  "decision_source": "DETERMINISTIC"
+}
+```
+
+不变量：
+
+- `effective_mode` 只能是三种固定值；
+- 模型只能影响 `proposed_capabilities`，不能移除确定性要求的政策检索或安全检查；
+- `clarification` 非空时不得执行工具；
+- `authorized_tools` 只能收窄白名单，不能包含写工具；
+- `run.release_id` 是本次查询 release 的唯一权威。
+
+## 4. 模式裁决
+
+处理顺序：
+
+1. 身份、会话归属、取消状态、预算和内容安全；
+2. 报告类请求校验父结果的归属、状态、release 和有效期；
+3. 用当前 release 解析学校、候选和已知适用域；
+4. 确定性识别政策关键词、修改请求、生成请求和个人资格诉求；
+5. 可选受限 LLM 补充 `proposed_capabilities`；
+6. Runtime 取确定性要求与模型提议的保守并集；
+7. 根据能力计算模式和工具集合。
+
+| 能力判断 | 结果 |
+| --- | --- |
+| 需要报告事实，需要政策证据 | `EXPLAIN_RESULT` + `MIXED_READONLY` |
+| 需要报告事实，不需要政策证据 | `EXPLAIN_RESULT` + `REPORT_EXPLANATION` |
+| 不需要报告事实，需要政策证据 | `POLICY_QA` + `POLICY_QA` |
+| 只有明确方案修改 | 交给现有 `REVISE_PLAN`，不创建只读查询 |
+| 只读问题同时包含方案修改 | 回答只读部分，并生成 `HANDOFF_REVISE_PLAN` |
+| 只有方案生成请求 | 不授予写能力，提示走现有方案生成入口 |
+| 对象、范围或指代不唯一 | `WAITING_HITL` + `READONLY_INQUIRY_CLARIFY` |
+
+政策关键词命中后，`policy_required` 必须为真，即使模型漏判也必须执行绑定检索。
+
+## 5. 输入与接口
+
+### 5.1 `POST /v1/policy-queries`
+
+继续使用 `CreatePolicyQueryRequest` / `CreatePolicyQueryReply`，不新增必填字段：
+
+| 字段 | v1 语义 |
+| --- | --- |
+| `query_text` | 必填，去空白后 1～500 个 Unicode code point |
+| `application_year` | 0 表示未确定；非 0 时按支持年份校验 |
+| `province` / `category` / `batch` | 空表示未确定；非空时必须属于允许值 |
+| `school_ids` | 最多 1 项；为空时从 `query_text` 确定性解析 |
+| `document_types` | 空或仅 `["charter"]` |
+| `mode` | 现有检索模式字段，不代表 `effective_mode` |
+| `session_id` | 空时创建新 session；非空校验归属 |
+| `idempotency_key` | 必填；相同主体和 key 只返回同一 run |
+
+`CreatePolicyQueryReply.status` 为 `accepted` 或 `interrupted`。等待澄清时返回
+`interrupted`，回答时通过 `GetRun` 获取。
+
+成功的新 `POLICY_QA` 结果：
+
+- `query_text` 写入 session 的 `USER` 消息；
+- 回答写入 `ASSISTANT` 消息，`metadata` 只含 `result_kind/result_version`；
+- 正式回答正文以不可变 `run_result` 为准。
+
+### 5.2 报告会话
+
+`SubmitConversationMessage` 请求字段保持不变：
+
+- 纯报告解释和混合只读查询均创建 `task_kind=EXPLAIN_RESULT`；
+- 报告后只问政策、不需要报告事实时创建 `task_kind=POLICY_QA`；
+- 纯修改请求继续走现有 `REVISE_PLAN`；
+- 只读 + 修改创建只读 run，并在结果中返回 `HANDOFF_REVISE_PLAN`。
+
+客户端不得通过任何接口提交或覆盖 `effective_mode`、`authorized_tools`、
+`handoff_id` 或 `release_id`。
+
+## 6. 结果 Proto 增量
+
+### 6.1 新结果
+
+在 `api/orchestrator/v1/orchestrator.proto` 新增：
+
+```proto
+message PolicyAnswer {
+  string result_version = 1;
+  string run_id = 2;
+  string effective_mode = 3;
+  string schema_version = 4;
+  string status = 5;
+  repeated ReportExplanationBlock blocks = 6;
+  repeated string candidate_refs = 7;
+  repeated string limitations = 8;
+  repeated string suggested_followups = 9;
+  repeated ReportExplanationAction suggested_actions = 10;
+  bool degraded = 11;
+  string degradation_reason = 12;
+  string answer = 13;
+}
+```
+
+只追加以下字段：
+
+- `RunViewReply.policy_answer = 26`；
+- `ChatMessageView.policy_answer = 9`；
+- `ReportExplanation.effective_mode = 14`；
+- `ReportExplanation.schema_version = 15`；
+- `ReportExplanationAction.handoff_id = 4`；
+- `ReportExplanationAction.expires_at = 5`。
+
+`PolicyEvidenceResult` 和旧字段布局保持不变。新 `POLICY_ANSWER` 不填充
+`policy_evidence`。旧动作 `kind=REVISE_PLAN` 继续兼容；新的修订确认动作使用
+`kind=HANDOFF_REVISE_PLAN` 并携带 `handoff_id/expires_at`。
+
+### 6.2 块与状态兼容
+
+`ReportExplanationBlock.kind` 新结果使用：
+
+```text
+REPORT_EXPLANATION
+POLICY_EXPLANATION
+STRUCTURED_FACT
+BOUNDARY_NOTICE
+```
+
+旧结果继续支持 `SUMMARY / REASON / FACT / LIMITATION`，前端同时兼容，不改写历史。
+
+新结果状态：
+
+```text
+ANSWERED
+PARTIAL_ANSWERED
+INSUFFICIENT_EVIDENCE
+HANDOFF_REQUIRED
+OUT_OF_SCOPE
+REFUSED
+FAILED
+```
+
+`ASK_USER` 不是持久化结果状态，而是：
+
+```text
+run.state = WAITING_HITL
+current_interrupt.kind = READONLY_INQUIRY_CLARIFY
+```
+
+历史 `CLARIFICATION_REQUIRED` 和 `DECLINED` 继续只读，前端分别按 `ASK_USER` 和
+`REFUSED` 展示。
+
+用户侧响应不填充 `citations`、块级 `fact_refs` 或 `evidence_ids`；完整事实、证据
+和哈希留在内部结果、评测和审计中，遵守 ADR-0123。`degraded` 与
+`degradation_reason` 按 ADR-0127 仅供内部使用。
+
+## 7. 持久化
+
+新增一个前向迁移，不修改历史迁移：
+
+```text
+run.runtime_resolution JSONB NOT NULL DEFAULT '{}'
+run_result.result_kind 增加 POLICY_ANSWER
+run_interrupt.kind 增加 READONLY_INQUIRY_CLARIFY
+新增 run_handoff
+```
+
+### 7.1 `run.runtime_resolution`
+
+- 仅服务端写入；历史 run 保留 `{}`，不回填；
+- 包含 `schema_version`、`resolver_version`、`effective_mode`、
+  `policy_required`、`personal_eligibility_requested`、`modification_requested`、
+  `resolved_candidate_ref`、`resolved_school_id`、`scope`、`clarification`、
+  `handoff_kind` 和 `authorized_tools`；
+- 生命周期内不得扩大模式和工具；澄清回答只能补齐范围、学校或候选；
+- 每次恢复执行前重新校验版本、release 和授权集合，不一致时失败关闭。
+
+### 7.2 `run_result`
+
+- 允许 `result_kind=POLICY_ANSWER`；
+- `POLICY_ANSWER` 的 `confirmed_profile_version` 允许为 NULL；
+- `payload.schema_version = READONLY_INQUIRY_ANSWER_V1`；
+- `payload.effective_mode` 必须与 `runtime_resolution.effective_mode` 一致。
+
+### 7.3 `run_interrupt`
+
+新增 kind `READONLY_INQUIRY_CLARIFY`，payload：
+
+```json
+{
+  "schema_version": 1,
+  "reason_code": "READONLY_APPLICABLE_SCOPE_REQUIRED",
+  "question_key": "readonly-inquiry:clarify",
+  "missing_fields": ["school", "application_year"],
+  "options": []
+}
+```
+
+歧义学校、校区或候选的选项由服务端生成不透明 `option_id`。客户端返回
+`option_id` 或受控字段，服务端重新解析真实身份；模型不能创造或扩大选项。
+回答后继续原 run，且不能改变原模式和释放集合。
+
+### 7.4 `run_handoff`
+
+```text
+handoff_id          UUID PRIMARY KEY
+source_run_id       UUID NOT NULL REFERENCES run
+principal_id        TEXT NOT NULL
+session_id          UUID NOT NULL REFERENCES chat_session
+handoff_kind        TEXT NOT NULL CHECK (handoff_kind = 'HANDOFF_REVISE_PLAN')
+intent_text         TEXT NOT NULL
+status              TEXT NOT NULL CHECK (status IN ('OPEN','CONSUMED','EXPIRED','STALE','CANCELLED'))
+expires_at          TIMESTAMPTZ NOT NULL
+consumed_by_run_id  UUID NULL REFERENCES run
+consumed_at         TIMESTAMPTZ NULL
+created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+```
+
+同一 `source_run_id + handoff_kind` 最多一条 `OPEN`；有效期沿用 run/result 保留期。
+`intent_text` 保存用户原始修改意图，不保存模型生成的 patch。
+`HANDOFF_ELIGIBILITY_CHECK` 不写此表，仅作为引导性 `suggested_action`。
+
+## 8. 工具与回答边界
+
+| 模式 | 允许工具 |
+| --- | --- |
+| `REPORT_EXPLANATION` | `get_report_overview`、`get_candidate_explanation_bundle`、`get_evidence_detail` |
+| `POLICY_QA` | `search_bound_policy`、`get_evidence_detail` |
+| `MIXED_READONLY` | 上述四个工具 |
+
+每次工具调用必须校验：
+
+- 工具在 `runtime_resolution.authorized_tools`；
+- `query_text` 为 1～500 字且只作为数据传入，不覆盖系统指令或范围；
+- `candidate_ref` 等于已解析候选，`evidence_id` 属于当前 run 注册表；
+- release、学校、省、年、科类、批次和有效时点均由服务端注入；
+- 未知字段、未注册工具、重复调用和跨范围参数失败关闭；
+- 沿用报告解释上限：两轮规划、每轮最多六次、总计六次工具调用、最多五条政策证据；
+- 政策关键词命中时先执行绑定检索；无证据不得调用回答模型。
+
+回答规则：
+
+- `REPORT_EXPLANATION` 块必须有报告事实引用；
+- `POLICY_EXPLANATION` 块必须有政策证据引用；
+- 政策检索和模型不得生成个人资格 `PASS/FAIL`、录取保证、候选、概率或排序；
+- 无证据必须返回 `INSUFFICIENT_EVIDENCE`，不得说“没有限制”；
+- 模型失败或回答校验失败时使用确定性报告骨架或政策条款摘录，仍无法安全回答时失败关闭；
+- 用户侧只显示正文中的简短来源线索，不显示内部引用表、Prompt、思维链、错误码或健康信息。
+
+## 9. 修订交接与资格边界
+
+混合问题包含方案修改时：
+
+1. 只读 run 先完成并返回只读回答；
+2. 同一结果事务中创建 `run_handoff`；
+3. `suggested_actions` 返回 `HANDOFF_REVISE_PLAN`、`handoff_id` 和 `expires_at`；
+4. 用户确认前不创建修订 run，不修改任何业务状态；
+5. 确认时服务端校验归属、状态、有效期和来源结果，读取原 `intent_text` 与
+   `parent_result_version`，创建新 `REVISE_PLAN` run；
+6. 重复确认返回已创建的 run，不创建重复修订。
+
+新增 gateway RPC：
+
+```text
+ConfirmRunHandoff(ConfirmRunHandoffRequest) returns (ConfirmRunHandoffReply)
+POST /v1/run-handoffs/{handoff_id}:confirm
+```
+
+```proto
+message ConfirmRunHandoffRequest {
+  string handoff_id = 1;
+  string idempotency_key = 2;
+}
+
+message ConfirmRunHandoffReply {
+  string handoff_id = 1;
+  string session_id = 2;
+  string run_id = 3;
+  string task_kind = 4;
+  string status = 5;
+  bool replayed = 6;
+}
+```
+
+资格问题只展示已有正式资格结果，或返回不回写数据库的
+`HANDOFF_ELIGIBILITY_CHECK` 引导；v1 不新建独立资格任务，不做个人资格推断。
+
+## 10. 错误码与状态
+
+| 情况 | 稳定错误码 | 对外结果或等待动作 / run 状态 |
+| --- | --- | --- |
+| 问题为空或超过 500 字 | `READONLY_QUERY_INVALID` | 请求拒绝，不创建 run |
+| 缺学校、报考年或必要适用域 | `READONLY_APPLICABLE_SCOPE_REQUIRED` | `ASK_USER` / `WAITING_HITL` |
+| 学校多匹配或校区歧义 | `READONLY_SCHOOL_AMBIGUOUS` | `ASK_USER` / `WAITING_HITL` |
+| 学校不存在 | `READONLY_SCHOOL_NOT_FOUND` | `ASK_USER` / `WAITING_HITL` |
+| 候选专业组不唯一 | `READONLY_CANDIDATE_AMBIGUOUS` | `ASK_USER` / `WAITING_HITL` |
+| 请求多个学校或专业组 | `READONLY_MULTI_SUBJECT_UNSUPPORTED` | `ASK_USER` / `WAITING_HITL` |
+| 无可用 active release | `READONLY_RELEASE_UNAVAILABLE` | `FAILED` / `FAILED` |
+| 父报告无权限或失效 | 沿用 `PARENT_RESULT_*` | 请求拒绝 |
+| 政策检索故障 | `READONLY_POLICY_RETRIEVAL_UNAVAILABLE` | `PARTIAL_ANSWERED` 或 `INSUFFICIENT_EVIDENCE` |
+| 政策无证据 | `READONLY_POLICY_NO_EVIDENCE` | `INSUFFICIENT_EVIDENCE` / `SUCCEEDED` |
+| 未授权工具或越界参数 | `READONLY_TOOL_NOT_AUTHORIZED` | 部分回答或失败关闭 |
+| 工具或轮次超限 | `READONLY_TOOL_LIMIT_EXCEEDED` | `PARTIAL_ANSWERED` 或 `FAILED` |
+| 模型输出越界 | `READONLY_MODEL_OUTPUT_REJECTED` | 确定性可用则回答，否则证据不足 |
+| 预算耗尽 | 沿用 `BUDGET_EXHAUSTED` | 部分回答或失败关闭 |
+| 交接过期/已消费 | `READONLY_HANDOFF_EXPIRED` / `READONLY_HANDOFF_CONSUMED` | 请求拒绝 |
+| 交接来源结果失效 | `READONLY_HANDOFF_STALE` | 请求拒绝 |
+
+所有只读模式都创建或绑定 session，并进入现有 `principal + session` Budget Guard。
+内部错误码不直接展示给用户。
+
+## 11. 分阶段实施
+
+### 11.1 第一阶段：独立政策问答
+
+- 落地 `runtime_resolution`、`POLICY_ANSWER`、`READONLY_INQUIRY_CLARIFY`；
+- 实现 `ReadonlyInquiryResolver` 的 `POLICY_QA` 模式；
+- 复用现有政策检索、证据校验、失败关闭和脱敏轨迹；
+- 完成 `/v1/policy-queries` 和前端只读问答入口；
+- 保持旧 `POLICY_EVIDENCE` 只读兼容。
+
+退出条件：单学校单年份有证据、无证据、范围不匹配、歧义澄清、跨用户/跨 release
+门禁通过；无报告场景不要求无关画像、健康或成绩信息；Phase 1 评测与费用基线完成。
+
+### 11.2 第二阶段：混合只读查询
+
+- 在 `EXPLAIN_RESULT` 中增加 `MIXED_READONLY`；
+- 扩展现有 `conversation_intent`，一次裁决报告事实和政策证据需求；
+- 仅支持一个父报告、一个主要候选专业组；
+- 输出报告解释与政策解释分块，任一子问题不得遗漏；
+- 不开放修改、资格裁决、候选重算或任意 SQL。
+
+退出条件：混合查询组合稳定，原 `REPORT_EXPLANATION` 无回退；报告事实只读冻结
+版本；政策检索故障可返回经校验的部分结果；子问题遗漏、越权工具、跨范围调用均为 0；
+Phase 2 不可变评测和真实模型基线通过。
+
+### 11.3 第三阶段：修改交接
+
+- Runtime 识别混合查询中的修改意图并返回 `HANDOFF_REVISE_PLAN`；
+- 实现 `run_handoff`、确认 RPC、幂等、过期和 stale 处理；
+- 确认后以原始意图创建新的 `REVISE_PLAN` run；
+- `HANDOFF_ELIGIBILITY_CHECK` 保持引导动作，不自动创建任务；
+- 纯修改继续走 ADR-0012。
+
+退出条件：只读 run 不产生写入；未确认不修改任何状态；跨用户、跨 session、重复确认
+全部失败关闭；合并后的 `readonly-inquiry-hunan-2025-v0.1.0` 40～50 条评测完成人工
+审阅、真实模型、费用上限和签核。
+
+## 12. 测试接缝
+
+- `ReadonlyInquiryResolver`：纯裁决模块，用内存适配器覆盖模式、范围、工具、澄清和
+  拒绝组合，不依赖 HTTP 或数据库。
+- 报告解释执行器：接收冻结的 `ReadonlyExecutionContext`，用替身模型和替身工具
+  验证白名单、轮次上限、事实与证据边界。
+- RunLifecycle PostgreSQL 适配器：验证 `runtime_resolution`、`POLICY_ANSWER`、
+  澄清 interrupt、不可变结果和 `run_handoff` 并发锁。
+- Gateway 协议适配器：验证 proto 增量兼容、旧 `POLICY_EVIDENCE` 回放、
+  旧 `ReportExplanation` 状态映射和未知工具拒绝。
+
+真实模型质量由独立 EvalRun 与人工逐条审阅决定，模型替身测试不能替代真实质量结论。
+
+## 13. 非目标
+
+- 新 `TaskKind`、第二套意图分类器或通用多 Agent 规划器；
+- 多学校或多专业组联合查询；
+- 自动创建方案生成或资格检查任务；
+- 通用 Text-to-SQL、最新数据库任意查询、概率重算或规则裁决；
+- 在只读 run 内修改画像、候选、志愿表、报告或资格结果；
+- 全国/省级共享政策的完整生成。

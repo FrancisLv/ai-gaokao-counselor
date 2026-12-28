@@ -18486,3 +18486,37 @@ Prompt、Schema、Release 和真实评测集。
   - 色弱：纳米材料与技术（中外合作办学）、环境工程（中外合作办学）；
   - 颜色识别：上述三个中外合作办学专业。
 - 规则审核页按候选数量和时间会选择该新批次；`release` 的抽取 worker 已恢复运行。
+
+## 556. FR-28 受控只读信息查询契约拆分
+
+**日期与范围**：2026-12-28。根据评审后的 v0.4 需求草案，将受控只读信息查询拆为
+ADR、实施契约、评测契约和四张 GitHub tickets。本轮只完成文档与任务拆分，不修改
+代码、数据库、release 或模型评测数据。
+
+### 产出
+
+- 在 PRD 增加 FR-28，并让 FR-09 引用新的统一只读查询边界；
+- 新增 ADR-0130，固定三种 `effective_mode`、不新增 `TaskKind`、唯一会话路由入口、
+  Runtime 独占工具授权、v1 单对象边界和显式修订交接；
+- 新增 `docs/specs/readonly-inquiry-agent.md`，固定 `ReadonlyInquiryResolver`、
+  proto 追加字段、`run.runtime_resolution`、`POLICY_ANSWER`、澄清 interrupt、
+  `run_handoff`、`ConfirmRunHandoff` 和稳定错误码；
+- 新增 `docs/specs/readonly-inquiry-evaluation.md`，固定三阶段不可变数据集、
+  45 条最终评测规模、硬门禁、人工审阅和真实模型发布边界；
+- 创建 GitHub spec #146，以及子 ticket #147～#150：
+  - #147：统一裁决、独立政策问答与只读入口；
+  - #148：混合报告与政策只读查询；
+  - #149：修订交接与资格边界；
+  - #150：三阶段评测、真实模型基线与发布签核。
+
+### 依赖
+
+- #148 blocked by #147；
+- #149 blocked by #147、#148；
+- #150 blocked by #147、#148、#149。
+
+### 验证
+
+- 核对 ADR、实施契约和评测契约的链接、字段编号和阶段范围一致；
+- 核对 GitHub 父 issue 下存在 #147～#150 四个子 issue，阻塞关系与阶段顺序一致；
+- 本轮没有运行应用测试或真实模型；代码实施由 #147 起按依赖推进。
