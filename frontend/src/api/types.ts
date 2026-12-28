@@ -609,6 +609,8 @@ export interface ReportExplanationAction {
   kind: string;
   label: string;
   messageText?: string;
+  handoffId?: string;
+  expiresAt?: string;
 }
 
 export interface ReportExplanation {

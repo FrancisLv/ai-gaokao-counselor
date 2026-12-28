@@ -4,6 +4,7 @@ import {
   answerGlobalHealthPrerequisite,
   answerEligibilityBackfill,
   GatewayError,
+  confirmRunHandoff,
   confirmProfile,
   createPlan,
   createNaturalLanguagePlan,
@@ -447,6 +448,21 @@ export function useConversation() {
   function applyExplanationAction(
     action: ReportExplanationAction,
   ): void {
+    if (
+      action.kind === "HANDOFF_REVISE_PLAN" &&
+      action.handoffId
+    ) {
+      void confirmHandoff(action.handoffId);
+      return;
+    }
+    if (action.kind === "HANDOFF_ELIGIBILITY_CHECK") {
+      addMessage(
+        "assistant",
+        action.messageText ||
+          "个人报考资格需要在正式方案中按当年规则核验。",
+      );
+      return;
+    }
     const value = (action.messageText || action.label).trim();
     if (!value) return;
     prompt.value = value;
@@ -455,9 +471,57 @@ export function useConversation() {
   function applyPolicyAnswerAction(
     action: PolicyAnswerAction,
   ): void {
+    if (
+      action.kind === "HANDOFF_REVISE_PLAN" &&
+      action.handoffId
+    ) {
+      void confirmHandoff(action.handoffId);
+      return;
+    }
+    if (action.kind === "HANDOFF_ELIGIBILITY_CHECK") {
+      addMessage(
+        "assistant",
+        action.messageText ||
+          "个人报考资格需要在正式方案中按当年规则核验。",
+      );
+      return;
+    }
     const value = (action.messageText || action.label).trim();
     if (!value) return;
     prompt.value = value;
+  }
+
+  async function confirmHandoff(handoffId: string): Promise<void> {
+    if (busy.value || !handoffId) return;
+    busy.value = true;
+    error.value = "";
+    try {
+      const reply = await confirmRunHandoff(
+        handoffId,
+        newKey("handoff"),
+      );
+      sessionId.value = reply.sessionId;
+      receipt.value = {
+        runId: reply.runId,
+        sessionId: reply.sessionId,
+        status: reply.status,
+      };
+      rememberRun(receipt.value);
+      policyMode.value = false;
+      run.value = null;
+      lastInterruptId = "";
+      stage.value = "running";
+      addMessage(
+        "assistant",
+        "已确认调整当前方案，正在整理新的画像条件。",
+      );
+      schedulePoll(reply.runId, 0);
+      await loadHistory();
+    } catch (cause) {
+      failWith(cause);
+    } finally {
+      busy.value = false;
+    }
   }
 
   function startPolicyQuery(): void {

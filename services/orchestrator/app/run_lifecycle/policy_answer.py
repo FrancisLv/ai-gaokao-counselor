@@ -246,6 +246,9 @@ class PolicyAnswerAgent:
                         status=POLICY_ANSWER_STATUS_PARTIAL,
                         degraded=True,
                         degradation_reason=outcome.degraded_reason,
+                        personal_eligibility_requested=(
+                            resolution.personal_eligibility_requested
+                        ),
                     )
                 else:
                     payload = _policy_answer_from_rendered(
@@ -255,6 +258,9 @@ class PolicyAnswerAgent:
                         status=POLICY_ANSWER_STATUS_ANSWERED,
                         degraded=False,
                         degradation_reason="",
+                        personal_eligibility_requested=(
+                            resolution.personal_eligibility_requested
+                        ),
                     )
                 return PolicyAnswerOutcome(
                     payload=payload,
@@ -313,6 +319,9 @@ class PolicyAnswerAgent:
                     or failure_reason
                     or "POLICY_DETERMINISTIC_FALLBACK"
                 ),
+                personal_eligibility_requested=(
+                    resolution.personal_eligibility_requested
+                ),
             )
         return PolicyAnswerOutcome(
             payload=payload,
@@ -329,6 +338,7 @@ def _policy_answer_from_rendered(
     status: str,
     degraded: bool,
     degradation_reason: str,
+    personal_eligibility_requested: bool = False,
 ) -> dict[str, Any]:
     blocks: list[dict[str, Any]] = []
     for raw in rendered.get("blocks", ()):
@@ -379,7 +389,11 @@ def _policy_answer_from_rendered(
         "suggested_followups": _string_list(
             rendered.get("suggested_followups")
         ),
-        "suggested_actions": [],
+        "suggested_actions": (
+            [_eligibility_guidance_action()]
+            if personal_eligibility_requested
+            else []
+        ),
         "degraded": bool(degraded),
         "degradation_reason": degradation_reason if degraded else "",
         "answer": answer,
@@ -438,7 +452,11 @@ def _insufficient_policy_answer(
         "citations": [],
         "limitations": list(dict.fromkeys(limitations)),
         "suggested_followups": [],
-        "suggested_actions": [],
+        "suggested_actions": (
+            [_eligibility_guidance_action()]
+            if personal_eligibility_requested
+            else []
+        ),
         "degraded": degraded,
         "degradation_reason": (
             degraded_reason
@@ -446,6 +464,14 @@ def _insufficient_policy_answer(
             or ("READONLY_POLICY_NO_EVIDENCE" if not degraded else "")
         ),
         "answer": answer,
+    }
+
+
+def _eligibility_guidance_action() -> dict[str, str]:
+    return {
+        "kind": "HANDOFF_ELIGIBILITY_CHECK",
+        "label": "在正式方案中核验个人资格",
+        "message_text": "个人报考资格需要在正式方案中按当年规则核验。",
     }
 
 
@@ -515,13 +541,24 @@ def normalize_policy_answer_view(
         if not kind or not label:
             continue
         expires_at = _parse_datetime(item.get("expires_at"))
+        handoff_id = str(item.get("handoff_id") or "").strip()
+        if kind == "HANDOFF_REVISE_PLAN" and not handoff_id:
+            continue
         actions.append(
             ReportExplanationActionView(
                 kind=kind,
                 label=label,
                 message_text=str(item.get("message_text") or "").strip(),
-                handoff_id=str(item.get("handoff_id") or "").strip(),
-                expires_at=expires_at,
+                handoff_id=(
+                    handoff_id
+                    if kind == "HANDOFF_REVISE_PLAN"
+                    else ""
+                ),
+                expires_at=(
+                    expires_at
+                    if kind == "HANDOFF_REVISE_PLAN"
+                    else None
+                ),
             )
         )
 

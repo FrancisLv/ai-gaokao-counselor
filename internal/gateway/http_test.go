@@ -413,6 +413,38 @@ func TestCreatePolicyQueryReturnsRunIDThroughHTTP(t *testing.T) {
 	}
 }
 
+func TestConfirmRunHandoffReturnsRevisionRunThroughHTTP(t *testing.T) {
+	client := &fakeRunClient{}
+	ts := newGatewayHTTPServer(t, client)
+	body := []byte(`{
+		"idempotency_key":"handoff-http-confirm"
+	}`)
+	req, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/run-handoffs/00000000-0000-0000-0000-000000000010:confirm",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	authenticateRequest(req, "principal-handoff")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d body=%s", resp.StatusCode, raw)
+	}
+	if client.handoffReq.GetHandoffId() != "00000000-0000-0000-0000-000000000010" ||
+		client.handoffReq.GetIdempotencyKey() != "handoff-http-confirm" {
+		t.Fatalf("handoff request = %v", client.handoffReq)
+	}
+}
+
 func TestGetRunReturnsResumeContextThroughHTTP(t *testing.T) {
 	client := &fakeRunClient{}
 	ts := newGatewayHTTPServer(t, client)

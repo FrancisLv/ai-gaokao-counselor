@@ -390,8 +390,18 @@ class ReadonlyInquiryResolver:
             resolved_school_id=resolved_school_id,
             scope=scope,
             clarification=clarification,
-            handoff_kind="",
-            eligibility_guidance=False,
+            handoff_kind=(
+                "HANDOFF_REVISE_PLAN"
+                if modification_requested
+                and effective_mode
+                in {
+                    EFFECTIVE_MODE_REPORT_EXPLANATION,
+                    EFFECTIVE_MODE_POLICY_QA,
+                    EFFECTIVE_MODE_MIXED_READONLY,
+                }
+                else ""
+            ),
+            eligibility_guidance=personal_eligibility,
             authorized_tools=tools,
             decision_source=source,
         )

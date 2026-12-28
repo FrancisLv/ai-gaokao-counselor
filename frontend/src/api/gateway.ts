@@ -2336,6 +2336,30 @@ export async function getRun(runId: string): Promise<RunView> {
   return parseResponse<RunView>(response);
 }
 
+export async function confirmRunHandoff(
+  handoffId: string,
+  idempotencyKey: string,
+): Promise<{
+  handoffId: string;
+  sessionId: string;
+  runId: string;
+  taskKind: string;
+  status: string;
+  replayed: boolean;
+}> {
+  const response = await fetch(
+    `/v1/run-handoffs/${encodeURIComponent(handoffId)}:confirm`,
+    {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({
+        idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse(response);
+}
+
 export async function getWishlistDraft(
   resultVersion: string,
 ): Promise<WishlistDraftReadResult> {

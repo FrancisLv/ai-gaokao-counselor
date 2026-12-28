@@ -1,11 +1,59 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  confirmRunHandoff,
   getWishlistDraft,
   GatewayError,
   listWishlists,
   reviewAdminCharterEligibilityAdvisory,
 } from "./gateway";
+
+describe("readonly inquiry handoff", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("confirms a server-issued handoff with an idempotency key", async () => {
+    const fetchMock = vi.fn(async (
+      _input: RequestInfo | URL,
+      _init?: RequestInit,
+    ) =>
+      new Response(
+        JSON.stringify({
+          handoffId: "00000000-0000-0000-0000-000000000010",
+          sessionId: "00000000-0000-0000-0000-000000000002",
+          runId: "00000000-0000-0000-0000-000000000005",
+          taskKind: "REVISE_PLAN",
+          status: "QUEUED",
+          replayed: false,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reply = await confirmRunHandoff(
+      "00000000-0000-0000-0000-000000000010",
+      "handoff-confirm-1",
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(
+      "/v1/run-handoffs/00000000-0000-0000-0000-000000000010:confirm",
+    );
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      idempotencyKey: "handoff-confirm-1",
+    });
+    expect(reply.runId).toBe(
+      "00000000-0000-0000-0000-000000000005",
+    );
+  });
+});
 
 describe("admin charter eligibility advisory review", () => {
   afterEach(() => {

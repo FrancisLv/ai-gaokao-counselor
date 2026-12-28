@@ -154,6 +154,15 @@ service Gateway {
     option (google.api.http) = { post: "/v1/runs/{run_id}:resume" body: "*" };
   }
 
+  // 用户确认只读查询产生的修订交接；确认前不创建修订 run。
+  rpc ConfirmRunHandoff(ConfirmRunHandoffRequest)
+      returns (ConfirmRunHandoffReply) {
+    option (google.api.http) = {
+      post: "/v1/run-handoffs/{handoff_id}:confirm"
+      body: "*"
+    };
+  }
+
   // 查询 run 的当前状态、中断和已完成预览。
   rpc GetRun(GetRunRequest) returns (orchestrator.v1.RunViewReply) {
     option (google.api.http) = {
@@ -888,6 +897,20 @@ message CreatePolicyQueryReply {
   string session_id = 1;
   string status = 2;
   string run_id = 3;
+}
+
+message ConfirmRunHandoffRequest {
+  string handoff_id = 1;
+  string idempotency_key = 2;
+}
+
+message ConfirmRunHandoffReply {
+  string handoff_id = 1;
+  string session_id = 2;
+  string run_id = 3;
+  string task_kind = 4;
+  string status = 5;
+  bool replayed = 6;
 }
 
 message ConfirmProfileRequest {

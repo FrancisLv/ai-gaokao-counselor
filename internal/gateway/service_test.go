@@ -17,6 +17,9 @@ type fakeRunClient struct {
 	submitReq             *orchestratorv1.SubmitRunRequest
 	submitReply           *orchestratorv1.RunReceiptReply
 	resumeReq             *orchestratorv1.ResumeRunRequest
+	handoffReq            *orchestratorv1.ConfirmRunHandoffRequest
+	handoffReply          *orchestratorv1.ConfirmRunHandoffReply
+	handoffMeta           metadata.MD
 	resumeKeys            []string
 	getReq                *orchestratorv1.GetRunRequest
 	cancelReq             *orchestratorv1.CancelRunRequest
@@ -83,6 +86,25 @@ func (f *fakeRunClient) ResumeRun(
 		SessionId: "00000000-0000-0000-0000-000000000002",
 		State:     orchestratorv1.RunState_QUEUED,
 		Stage:     "PROFILE_CONFIRMED",
+	}, nil
+}
+
+func (f *fakeRunClient) ConfirmRunHandoff(
+	ctx context.Context,
+	req *orchestratorv1.ConfirmRunHandoffRequest,
+	_ ...grpc.CallOption,
+) (*orchestratorv1.ConfirmRunHandoffReply, error) {
+	f.handoffReq = req
+	f.handoffMeta, _ = metadata.FromOutgoingContext(ctx)
+	if f.handoffReply != nil {
+		return f.handoffReply, nil
+	}
+	return &orchestratorv1.ConfirmRunHandoffReply{
+		HandoffId: req.GetHandoffId(),
+		SessionId: "00000000-0000-0000-0000-000000000002",
+		RunId:     "00000000-0000-0000-0000-000000000005",
+		TaskKind:  "REVISE_PLAN",
+		Status:    "QUEUED",
 	}, nil
 }
 
@@ -601,6 +623,35 @@ func TestCreatePolicyQueryReturnsInterruptedForClarification(t *testing.T) {
 	}
 	if reply.GetStatus() != "interrupted" {
 		t.Fatalf("status = %q", reply.GetStatus())
+	}
+}
+
+func TestConfirmRunHandoffForwardsPrincipalAndIdempotency(t *testing.T) {
+	client := &fakeRunClient{}
+	svc := NewService(client)
+	ctx := trustedContext("principal-handoff")
+
+	reply, err := svc.ConfirmRunHandoff(
+		ctx,
+		&gatewayv1.ConfirmRunHandoffRequest{
+			HandoffId:      "00000000-0000-0000-0000-000000000010",
+			IdempotencyKey: "handoff-confirm-1",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.handoffReq.GetHandoffId() != "00000000-0000-0000-0000-000000000010" ||
+		client.handoffReq.GetIdempotencyKey() != "handoff-confirm-1" {
+		t.Fatalf("handoff request = %v", client.handoffReq)
+	}
+	if got := client.handoffMeta.Get("x-principal-id"); len(got) != 1 ||
+		got[0] != "principal-handoff" {
+		t.Fatalf("principal metadata = %v", got)
+	}
+	if reply.GetRunId() != "00000000-0000-0000-0000-000000000005" ||
+		reply.GetTaskKind() != "REVISE_PLAN" {
+		t.Fatalf("handoff reply = %v", reply)
 	}
 }
 

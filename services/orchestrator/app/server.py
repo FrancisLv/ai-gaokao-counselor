@@ -20,6 +20,7 @@ from app.run_lifecycle import (
     AnswerFields,
     CancelRunCommand,
     ChatMessageInput,
+    ConfirmRunHandoffCommand,
     ConfirmProfileAnswer,
     DeclineFieldsAnswer,
     GlobalHealthPrerequisiteAnswer,
@@ -378,6 +379,44 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
         except RunLifecycleError as exc:
             await self._abort_lifecycle(context, exc)
         return self._receipt_reply(receipt)
+
+    async def ConfirmRunHandoff(
+        self,
+        request,
+        context,
+    ) -> "orchestrator_pb2.ConfirmRunHandoffReply":
+        lifecycle = await self._require_lifecycle(context)
+        principal_id = await self._principal(context)
+        try:
+            handoff_id = UUID(request.handoff_id)
+        except (TypeError, ValueError, AttributeError):
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "INVALID_HANDOFF_ID",
+            )
+        if not str(request.idempotency_key or "").strip():
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "IDEMPOTENCY_KEY_REQUIRED",
+            )
+        try:
+            confirmation = await lifecycle.ConfirmRunHandoff(
+                ConfirmRunHandoffCommand(
+                    principal_id=principal_id,
+                    handoff_id=handoff_id,
+                    idempotency_key=request.idempotency_key,
+                )
+            )
+        except RunLifecycleError as exc:
+            await self._abort_lifecycle(context, exc)
+        return orchestrator_pb2.ConfirmRunHandoffReply(
+            handoff_id=str(confirmation.handoff_id),
+            session_id=str(confirmation.session_id),
+            run_id=str(confirmation.run_id),
+            task_kind=str(confirmation.task_kind),
+            status=str(confirmation.status),
+            replayed=confirmation.replayed,
+        )
 
     async def WatchRun(self, request, context) -> AsyncIterator["orchestrator_pb2.RunEvent"]:
         lifecycle = await self._require_lifecycle(context)
@@ -1057,11 +1096,15 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 text=block.text,
             )
         for action in view.suggested_actions:
-            message.suggested_actions.add(
+            item = message.suggested_actions.add(
                 kind=action.kind,
                 label=action.label,
                 message_text=action.message_text,
             )
+            if action.handoff_id:
+                item.handoff_id = action.handoff_id
+            if action.expires_at is not None:
+                item.expires_at.FromDatetime(action.expires_at)
         return message
 
     @staticmethod
@@ -1088,11 +1131,15 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 text=block.text,
             )
         for action in view.suggested_actions:
-            message.suggested_actions.add(
+            item = message.suggested_actions.add(
                 kind=action.kind,
                 label=action.label,
                 message_text=action.message_text,
             )
+            if action.handoff_id:
+                item.handoff_id = action.handoff_id
+            if action.expires_at is not None:
+                item.expires_at.FromDatetime(action.expires_at)
         return message
 
     @staticmethod

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 import re
 from typing import Any
 from uuid import UUID
@@ -312,11 +313,25 @@ def normalize_report_explanation_view(
         label = str(item.get("label") or "").strip()
         if not kind or not label:
             continue
+        expires_at = _parse_datetime(item.get("expires_at"))
+        handoff_id = str(item.get("handoff_id") or "").strip()
+        if kind == "HANDOFF_REVISE_PLAN" and not handoff_id:
+            continue
         actions.append(
             ReportExplanationActionView(
                 kind=kind,
                 label=label,
                 message_text=str(item.get("message_text") or "").strip(),
+                handoff_id=(
+                    handoff_id
+                    if kind == "HANDOFF_REVISE_PLAN"
+                    else ""
+                ),
+                expires_at=(
+                    expires_at
+                    if kind == "HANDOFF_REVISE_PLAN"
+                    else None
+                ),
             )
         )
 
@@ -525,6 +540,17 @@ def _mapping_sequence(value: Any) -> list[Mapping[str, Any]]:
     ):
         return []
     return [item for item in value if isinstance(item, Mapping)]
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def _string_tuple(value: Any) -> tuple[str, ...]:

@@ -106,6 +106,7 @@ from app.run_lifecycle.models import (
     ChatMessageInput,
     ChatSessionSummary,
     ChatSessionView,
+    ConfirmRunHandoffCommand,
     ConfirmProfileAnswer,
     ConversationSubmission,
     CancelRunCommand,
@@ -122,6 +123,7 @@ from app.run_lifecycle.models import (
     ResumeRunCommand,
     ResultReference,
     RunEvent,
+    RunHandoffConfirmation,
     RunLifecycleError,
     RunReceipt,
     RunView,
@@ -182,6 +184,7 @@ from app.run_lifecycle.readonly_inquiry import (
     ReadonlySchool,
     ReadonlyScopeOption,
     TrustedReadonlyContext,
+    question_requires_report_facts,
 )
 from app.run_lifecycle.report_explain_agent import (
     ReportExplanationAgent,
@@ -2870,6 +2873,17 @@ class RunLifecycle:
             if region_answer is not None
             else self._conversation_decision(text)
         )
+        if (
+            decision == "REVISE_PLAN"
+            and region_answer is None
+            and (
+                question_requires_policy_evidence(text)
+                or question_requires_report_facts(text)
+            )
+        ):
+            # 同一句里既问只读事实又要求改方案时，先完成只读回答，
+            # 修改动作只能通过结果里的 HANDOFF_REVISE_PLAN 交接。
+            decision = "EXPLAIN_RESULT"
         more_rush_requested = self._requests_more_rush(text)
         llm_patch: dict[str, Any] | None = None
         intent_degraded_reason: str | None = None
@@ -2949,6 +2963,14 @@ class RunLifecycle:
                         decision in {"CLARIFY", "EXPLAIN_RESULT"}
                         and readonly_proposed_capabilities
                     ):
+                        decision = "EXPLAIN_RESULT"
+                    if decision == "REVISE_PLAN" and (
+                        readonly_proposed_capabilities
+                        or question_requires_policy_evidence(text)
+                        or question_requires_report_facts(text)
+                    ):
+                        # 模型补充的只读能力与只读事实必须和修改意图取
+                        # 保守并集；先回答只读问题，修改只能走服务端交接。
                         decision = "EXPLAIN_RESULT"
                     if decision == "REVISE_PLAN":
                         llm_patch = intent.patch
@@ -3576,24 +3598,44 @@ class RunLifecycle:
     ) -> StructuredProfileInput:
         conn = await self._connect()
         try:
-            row = await (await conn.execute(
-                """
-                SELECT pr.fields
-                FROM run r
-                JOIN chat_session cs ON cs.id = r.session_id
-                JOIN run_result rr ON rr.run_id = r.run_id
-                    AND rr.result_version = r.result_version
-                JOIN profile_revision pr ON pr.profile_version = rr.confirmed_profile_version
-                    AND pr.run_id = r.run_id AND pr.session_id = r.session_id
-                WHERE rr.result_version = %s AND r.session_id = %s
-                    AND cs.principal_id = %s AND r.principal_id = %s
-                    AND r.state = 'SUCCEEDED' AND rr.result_kind = 'V1_FORMAL'
-                    AND pr.lifecycle = 'CONFIRMED'
-                """,
-                (parent_result_version, session_id, principal_id, principal_id),
-            )).fetchone()
+            return await self._parent_result_profile_with_conn(
+                conn,
+                principal_id=principal_id,
+                session_id=session_id,
+                parent_result_version=parent_result_version,
+            )
         finally:
             await conn.close()
+
+    async def _parent_result_profile_with_conn(
+        self,
+        conn,
+        *,
+        principal_id: str,
+        session_id: UUID,
+        parent_result_version: UUID,
+    ) -> StructuredProfileInput:
+        row = await (await conn.execute(
+            """
+            SELECT pr.fields
+            FROM run r
+            JOIN chat_session cs ON cs.id = r.session_id
+            JOIN run_result rr ON rr.run_id = r.run_id
+                AND rr.result_version = r.result_version
+            JOIN profile_revision pr ON pr.profile_version = rr.confirmed_profile_version
+                AND pr.run_id = r.run_id AND pr.session_id = r.session_id
+            WHERE rr.result_version = %s AND r.session_id = %s
+                AND cs.principal_id = %s AND r.principal_id = %s
+                AND r.state = 'SUCCEEDED' AND rr.result_kind = 'V1_FORMAL'
+                AND pr.lifecycle = 'CONFIRMED'
+            """,
+            (
+                parent_result_version,
+                session_id,
+                principal_id,
+                principal_id,
+            ),
+        )).fetchone()
         if row is None:
             raise RunLifecycleError("PARENT_RESULT_NOT_FOUND")
         fields = row["fields"]
@@ -5892,6 +5934,403 @@ class RunLifecycle:
         finally:
             await conn.close()
 
+    async def ConfirmRunHandoff(
+        self,
+        command: ConfirmRunHandoffCommand,
+    ) -> RunHandoffConfirmation:
+        if not command.idempotency_key.strip():
+            raise RunLifecycleError("IDEMPOTENCY_KEY_REQUIRED")
+        conn = await self._connect()
+        expired = False
+        stale = False
+        new_run_id: UUID | None = None
+        try:
+            async with conn.transaction():
+                await self._raise_if_principal_unavailable(
+                    conn,
+                    command.principal_id,
+                )
+                await conn.execute(
+                    """
+                    SELECT pg_advisory_xact_lock(
+                        hashtextextended(%s, 0)
+                    )
+                    """,
+                    (f"run-handoff:{command.handoff_id}",),
+                )
+                row = await (
+                    await conn.execute(
+                        """
+                        SELECT handoff.handoff_id,
+                               handoff.source_run_id,
+                               handoff.principal_id,
+                               handoff.session_id,
+                               handoff.handoff_kind,
+                               handoff.intent_text,
+                               handoff.status,
+                               handoff.expires_at,
+                               handoff.consumed_by_run_id,
+                               source_run.task_kind AS source_task_kind,
+                               source_run.state AS source_state,
+                               source_run.result_version
+                                   AS source_result_version,
+                               source_run.result_kind
+                                   AS source_result_kind,
+                               source_run.parent_result_version
+                                   AS source_parent_result_version,
+                               source_run.release_id
+                                   AS source_release_id,
+                               source_run.data_revision_set_id
+                                   AS source_data_revision_set_id,
+                               source_run.principal_id
+                                   AS source_principal_id,
+                               source_run.session_id
+                                   AS source_session_id,
+                               release.status AS release_status,
+                               release.revoked_at AS release_revoked_at
+                        FROM run_handoff handoff
+                        JOIN run source_run
+                          ON source_run.run_id = handoff.source_run_id
+                        JOIN release
+                          ON release.release_id = source_run.release_id
+                        WHERE handoff.handoff_id = %s
+                        FOR UPDATE OF handoff
+                        """,
+                        (command.handoff_id,),
+                    )
+                ).fetchone()
+                if row is None:
+                    raise RunLifecycleError(
+                        "READONLY_HANDOFF_NOT_FOUND"
+                    )
+                if row["principal_id"] != command.principal_id:
+                    raise RunLifecycleError("RUN_FORBIDDEN")
+                if row["status"] == "CONSUMED":
+                    existing = await (
+                        await conn.execute(
+                            """
+                            SELECT task_kind, state
+                            FROM run
+                            WHERE run_id = %s
+                            """,
+                            (row["consumed_by_run_id"],),
+                        )
+                    ).fetchone()
+                    if existing is None:
+                        raise RunLifecycleError(
+                            "READONLY_HANDOFF_STALE"
+                        )
+                    return RunHandoffConfirmation(
+                        handoff_id=row["handoff_id"],
+                        session_id=row["session_id"],
+                        run_id=row["consumed_by_run_id"],
+                        task_kind=existing["task_kind"],
+                        status=str(existing["state"]),
+                        replayed=True,
+                    )
+                if row["status"] == "EXPIRED":
+                    raise RunLifecycleError(
+                        "READONLY_HANDOFF_EXPIRED"
+                    )
+                if row["status"] == "CANCELLED":
+                    raise RunLifecycleError(
+                        "READONLY_HANDOFF_CANCELLED"
+                    )
+                if row["status"] != "OPEN":
+                    raise RunLifecycleError(
+                        "READONLY_HANDOFF_STALE"
+                    )
+                if row["expires_at"] <= self._clock():
+                    await conn.execute(
+                        """
+                        UPDATE run_handoff
+                        SET status = 'EXPIRED'
+                        WHERE handoff_id = %s
+                          AND status = 'OPEN'
+                        """,
+                        (row["handoff_id"],),
+                    )
+                    expired = True
+                else:
+                    stale_reason = (
+                        await self._run_handoff_source_stale_reason(
+                            conn,
+                            row,
+                        )
+                    )
+                    if stale_reason:
+                        await conn.execute(
+                            """
+                            UPDATE run_handoff
+                            SET status = 'STALE'
+                            WHERE handoff_id = %s
+                              AND status = 'OPEN'
+                            """,
+                            (row["handoff_id"],),
+                        )
+                        stale = True
+                    else:
+                        parent_version = row[
+                            "source_parent_result_version"
+                        ]
+                        parent_profile = (
+                            await self._parent_result_profile_with_conn(
+                                conn,
+                                principal_id=command.principal_id,
+                                session_id=row["session_id"],
+                                parent_result_version=parent_version,
+                            )
+                        )
+                        intent_text = str(
+                            row["intent_text"] or ""
+                        ).strip()
+                        revised_profile = (
+                            self._apply_conversation_constraints(
+                                parent_profile,
+                                intent_text,
+                            )
+                        )
+                        if self._requests_more_rush(intent_text):
+                            revised_profile = replace(
+                                revised_profile,
+                                risk_appetite="aggressive",
+                                allocation_request="MORE_RUSH",
+                            )
+                        data_revision_set_id = (
+                            await self._scope_data_revision_set_id(
+                                conn,
+                                province=revised_profile.province,
+                                application_year=(
+                                    revised_profile.application_year
+                                ),
+                                category=revised_profile.category,
+                                batch=(
+                                    revised_profile.batch or ""
+                                ),
+                            )
+                        )
+                        if not data_revision_set_id:
+                            data_revision_set_id = str(
+                                row[
+                                    "source_data_revision_set_id"
+                                ]
+                                or ""
+                            )
+                        new_run_id = uuid4()
+                        await conn.execute(
+                            """
+                            INSERT INTO run (
+                                run_id, session_id, principal_id,
+                                parent_result_version, task_kind,
+                                task_input, state, stage, state_version,
+                                release_id, data_revision_set_id
+                            )
+                            VALUES (
+                                %s, %s, %s, %s, 'REVISE_PLAN',
+                                %s, 'QUEUED', 'INTAKE', 1, %s, %s
+                            )
+                            """,
+                            (
+                                new_run_id,
+                                row["session_id"],
+                                command.principal_id,
+                                parent_version,
+                                Jsonb(asdict(revised_profile)),
+                                row["source_release_id"],
+                                data_revision_set_id,
+                            ),
+                        )
+                        await conn.execute(
+                            """
+                            INSERT INTO run_event (
+                                run_id, event_seq, event_type,
+                                stage, state_version, payload_version,
+                                payload
+                            )
+                            VALUES (
+                                %s, 1, 'STATE_CHANGED', 'INTAKE',
+                                1, 1, %s
+                            )
+                            """,
+                            (
+                                new_run_id,
+                                Jsonb(
+                                    {
+                                        "from_state": None,
+                                        "to_state": "QUEUED",
+                                        "source": (
+                                            "HANDOFF_REVISE_PLAN"
+                                        ),
+                                        "handoff_id": str(
+                                            row["handoff_id"]
+                                        ),
+                                    }
+                                ),
+                            ),
+                        )
+                        synthetic_command = SubmitRunCommand(
+                            principal_id=command.principal_id,
+                            session_id=row["session_id"],
+                            task_kind="REVISE_PLAN",
+                            input=revised_profile,
+                            idempotency_key=(
+                                command.idempotency_key
+                            ),
+                            parent_result_version=parent_version,
+                            user_message=intent_text,
+                        )
+                        await self._update_session_for_run(
+                            conn,
+                            session_id=row["session_id"],
+                            command=synthetic_command,
+                            run_id=new_run_id,
+                        )
+                        await self._store_messages(
+                            conn,
+                            session_id=row["session_id"],
+                            run_id=new_run_id,
+                            messages=(
+                                ChatMessageInput(
+                                    client_message_id=(
+                                        f"server:{new_run_id}:handoff"
+                                    ),
+                                    role="ASSISTANT",
+                                    kind="PROGRESS",
+                                    content=(
+                                        "已确认调整当前方案，"
+                                        "正在整理新的画像条件。"
+                                    ),
+                                    metadata={
+                                        "source": (
+                                            "HANDOFF_REVISE_PLAN"
+                                        ),
+                                        "handoff_id": str(
+                                            row["handoff_id"]
+                                        ),
+                                    },
+                                ),
+                            ),
+                        )
+                        await conn.execute(
+                            """
+                            UPDATE run_handoff
+                            SET status = 'CONSUMED',
+                                consumed_by_run_id = %s,
+                                consumed_at = NOW()
+                            WHERE handoff_id = %s
+                              AND status = 'OPEN'
+                            """,
+                            (new_run_id, row["handoff_id"]),
+                        )
+            if expired:
+                raise RunLifecycleError(
+                    "READONLY_HANDOFF_EXPIRED"
+                )
+            if stale:
+                raise RunLifecycleError(
+                    "READONLY_HANDOFF_STALE"
+                )
+            if new_run_id is None:
+                raise RunLifecycleError(
+                    "READONLY_HANDOFF_STALE"
+                )
+            if self._auto_profile:
+                await self._ensure_profile_runtime()
+                await self._process_profile_run(new_run_id)
+            return RunHandoffConfirmation(
+                handoff_id=command.handoff_id,
+                session_id=row["session_id"],
+                run_id=new_run_id,
+                task_kind="REVISE_PLAN",
+                status="QUEUED",
+                replayed=False,
+            )
+        finally:
+            await conn.close()
+
+    async def _run_handoff_source_stale_reason(
+        self,
+        conn,
+        row: dict[str, Any],
+    ) -> str:
+        if (
+            row["source_principal_id"] != row["principal_id"]
+            or row["source_session_id"] != row["session_id"]
+            or row["source_task_kind"]
+            not in {"EXPLAIN_RESULT", "POLICY_QA"}
+            or row["source_state"] != "SUCCEEDED"
+            or row["source_result_version"] is None
+            or row["source_result_kind"]
+            not in {"EXPLAIN_RESULT", "POLICY_ANSWER"}
+        ):
+            return "SOURCE_RESULT_STALE"
+        if (
+            row["release_status"] != "PUBLISHED"
+            or row["release_revoked_at"] is not None
+        ):
+            return "RELEASE_REVOKED"
+        source_result = await (
+            await conn.execute(
+                """
+                SELECT payload
+                FROM run_result
+                WHERE result_version = %s
+                  AND run_id = %s
+                  AND release_id = %s
+                  AND result_kind = %s
+                """,
+                (
+                    row["source_result_version"],
+                    row["source_run_id"],
+                    row["source_release_id"],
+                    row["source_result_kind"],
+                ),
+            )
+        ).fetchone()
+        if source_result is None:
+            return "SOURCE_RESULT_STALE"
+        source_payload = source_result["payload"]
+        suggested_actions = (
+            source_payload.get("suggested_actions", ())
+            if isinstance(source_payload, Mapping)
+            else ()
+        )
+        if not any(
+            isinstance(action, Mapping)
+            and str(action.get("kind") or "")
+            == "HANDOFF_REVISE_PLAN"
+            and str(action.get("handoff_id") or "")
+            == str(row["handoff_id"])
+            for action in suggested_actions
+        ):
+            return "SOURCE_RESULT_STALE"
+        result_state = await (
+            await conn.execute(
+                """
+                SELECT status
+                FROM run_result_state_event
+                WHERE result_version = %s
+                ORDER BY event_id DESC
+                LIMIT 1
+                """,
+                (row["source_result_version"],),
+            )
+        ).fetchone()
+        if (
+            result_state is not None
+            and result_state["status"] != "ACTIVE"
+        ):
+            return "SOURCE_RESULT_STALE"
+        parent_version = row["source_parent_result_version"]
+        if parent_version is None:
+            return "PARENT_RESULT_REQUIRED"
+        return await self._report_explanation_parent_freshness(
+            conn,
+            principal_id=row["principal_id"],
+            session_id=row["session_id"],
+            parent_result_version=parent_version,
+        )
+
     async def _ensure_profile_runtime(self) -> None:
         async with self._runtime_lock:
             if self._saver is not None:
@@ -6414,6 +6853,12 @@ class RunLifecycle:
             row=row,
             result_version=result_version,
             payload=outcome.payload,
+            handoff_kind=(
+                resolution.handoff_kind
+                if row.get("parent_result_version") is not None
+                else ""
+            ),
+            handoff_intent_text=policy_input.query_text,
         )
 
     @staticmethod
@@ -6588,14 +7033,17 @@ class RunLifecycle:
         row: dict[str, Any],
         result_version: UUID,
         payload: dict[str, Any],
+        handoff_kind: str = "",
+        handoff_intent_text: str = "",
     ) -> None:
+        payload = self._sanitize_suggested_actions(payload)
         async with conn.transaction():
             current = await (
                 await conn.execute(
                     """
                     SELECT state, state_version, lease_owner, lease_epoch,
                            release_id, data_revision_set_id,
-                           cancel_requested_at
+                           cancel_requested_at, expires_at
                     FROM run
                     WHERE run_id = %s
                     FOR UPDATE
@@ -6613,6 +7061,23 @@ class RunLifecycle:
             ):
                 raise RunLifecycleError("RUN_STATE_CONFLICT")
             next_version = current["state_version"] + 1
+            if handoff_kind == "HANDOFF_REVISE_PLAN":
+                handoff_id, handoff_expires_at = (
+                    await self._ensure_run_handoff(
+                        conn,
+                        source_run_id=row["run_id"],
+                        principal_id=row["principal_id"],
+                        session_id=row["session_id"],
+                        handoff_kind=handoff_kind,
+                        intent_text=handoff_intent_text,
+                        expires_at=current["expires_at"],
+                    )
+                )
+                payload = self._with_handoff_action(
+                    payload,
+                    handoff_id=handoff_id,
+                    expires_at=handoff_expires_at,
+                )
             await conn.execute(
                 """
                 INSERT INTO run_result (
@@ -9583,6 +10048,10 @@ class RunLifecycle:
             resolved_candidate_ref = (
                 explain_resolution.resolved_candidate_ref
             )
+            handoff_kind = explain_resolution.handoff_kind
+            eligibility_guidance = (
+                explain_resolution.eligibility_guidance
+            )
         else:
             explain_effective_mode = (
                 EFFECTIVE_MODE_MIXED_READONLY
@@ -9590,6 +10059,8 @@ class RunLifecycle:
                 else EFFECTIVE_MODE_REPORT_EXPLANATION
             )
             resolved_candidate_ref = ""
+            handoff_kind = ""
+            eligibility_guidance = False
         conversation_context = (
             await self._report_explanation_conversation_context(
                 conn,
@@ -9711,13 +10182,20 @@ class RunLifecycle:
             ),
         }
         answer = str(result_payload.get("answer") or "")
+        result_payload = self._sanitize_suggested_actions(
+            result_payload
+        )
+        if eligibility_guidance and eligibility_artifact is None:
+            result_payload = self._with_eligibility_guidance_action(
+                result_payload
+            )
 
         async with conn.transaction():
             current = await (
                 await conn.execute(
                     """
                     SELECT state, state_version, lease_owner, lease_epoch,
-                           cancel_requested_at
+                           cancel_requested_at, expires_at
                     FROM run
                     WHERE run_id = %s
                     FOR UPDATE
@@ -9744,6 +10222,26 @@ class RunLifecycle:
             if freshness_reason:
                 raise RunLifecycleError(freshness_reason)
             next_version = current["state_version"] + 1
+            if (
+                handoff_kind == "HANDOFF_REVISE_PLAN"
+                and row.get("parent_result_version") is not None
+            ):
+                handoff_id, handoff_expires_at = (
+                    await self._ensure_run_handoff(
+                        conn,
+                        source_run_id=row["run_id"],
+                        principal_id=row["principal_id"],
+                        session_id=row["session_id"],
+                        handoff_kind=handoff_kind,
+                        intent_text=question,
+                        expires_at=current["expires_at"],
+                    )
+                )
+                result_payload = self._with_handoff_action(
+                    result_payload,
+                    handoff_id=handoff_id,
+                    expires_at=handoff_expires_at,
+                )
             await conn.execute(
                 """
                 INSERT INTO run_result (
@@ -12032,6 +12530,138 @@ class RunLifecycle:
                 "当前报告中有多个匹配的院校专业组，请明确学校、院校代码或专业组。",
             )
         return resolution.candidate_ref, resolution.school_id
+
+    async def _ensure_run_handoff(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        source_run_id: UUID,
+        principal_id: str,
+        session_id: UUID,
+        handoff_kind: str,
+        intent_text: str,
+        expires_at: datetime,
+    ) -> tuple[UUID, datetime]:
+        handoff_id = uuid4()
+        inserted = await (
+            await conn.execute(
+                """
+                INSERT INTO run_handoff (
+                    handoff_id, source_run_id, principal_id,
+                    session_id, handoff_kind, intent_text,
+                    status, expires_at
+                )
+                VALUES (
+                    %s, %s, %s, %s, %s, %s,
+                    'OPEN', %s
+                )
+                ON CONFLICT DO NOTHING
+                RETURNING handoff_id, expires_at
+                """,
+                (
+                    handoff_id,
+                    source_run_id,
+                    principal_id,
+                    session_id,
+                    handoff_kind,
+                    intent_text,
+                    expires_at,
+                ),
+            )
+        ).fetchone()
+        if inserted is not None:
+            return inserted["handoff_id"], inserted["expires_at"]
+        existing = await (
+            await conn.execute(
+                """
+                SELECT handoff_id, expires_at
+                FROM run_handoff
+                WHERE source_run_id = %s
+                  AND handoff_kind = %s
+                  AND status = 'OPEN'
+                LIMIT 1
+                """,
+                (source_run_id, handoff_kind),
+            )
+        ).fetchone()
+        if existing is None:
+            raise RunLifecycleError("READONLY_HANDOFF_CREATE_FAILED")
+        return existing["handoff_id"], existing["expires_at"]
+
+    @staticmethod
+    def _sanitize_suggested_actions(
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        actions = [
+            {
+                key: value
+                for key, value in item.items()
+                if key not in {"handoff_id", "expires_at"}
+            }
+            for item in payload.get("suggested_actions", ())
+            if isinstance(item, Mapping)
+            and str(item.get("kind") or "")
+            != "HANDOFF_REVISE_PLAN"
+        ]
+        return {
+            **dict(payload),
+            "suggested_actions": actions,
+        }
+
+    @staticmethod
+    def _with_handoff_action(
+        payload: Mapping[str, Any],
+        *,
+        handoff_id: UUID,
+        expires_at: datetime,
+    ) -> dict[str, Any]:
+        sanitized = RunLifecycle._sanitize_suggested_actions(payload)
+        actions = [
+            dict(item)
+            for item in sanitized.get("suggested_actions", ())
+            if str(item.get("kind") or "") != "REVISE_PLAN"
+        ]
+        actions.append({
+            "kind": "HANDOFF_REVISE_PLAN",
+            "label": "确认调整方案",
+            "message_text": "",
+            "handoff_id": str(handoff_id),
+            "expires_at": expires_at.isoformat(),
+        })
+        return {
+            **sanitized,
+            "suggested_actions": actions,
+        }
+
+    @staticmethod
+    def _with_eligibility_guidance_action(
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        sanitized = RunLifecycle._sanitize_suggested_actions(payload)
+        actions = [
+            dict(item)
+            for item in sanitized.get("suggested_actions", ())
+        ]
+        if any(
+            str(item.get("kind") or "")
+            == "HANDOFF_ELIGIBILITY_CHECK"
+            for item in actions
+        ):
+            return {
+                **sanitized,
+                "suggested_actions": actions,
+            }
+        actions.append({
+            "kind": "HANDOFF_ELIGIBILITY_CHECK",
+            "label": "在正式方案中核验个人资格",
+            "message_text": (
+                "个人报考资格需要在正式方案中按当年规则核验。"
+            ),
+        })
+        return {
+            **sanitized,
+            "suggested_actions": actions,
+        }
 
     async def _ensure_run_admission_revision(
         self,

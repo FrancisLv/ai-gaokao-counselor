@@ -18592,3 +18592,39 @@ ADR、实施契约、评测契约和四张 GitHub tickets。本轮只完成文�
   12 项通过；
 - `make py-check py-test` 通过，前端全量 293 项、`vue-tsc` 与 Vite 生产构建通过，
   Go 全仓 `make build check test` 通过。
+
+## 559. 实施 #149：修订交接与资格边界
+
+**日期与范围**：2026-12-28。完成 FR-28 第三阶段：混合只读回答中的方案修改意图
+只能在用户确认后创建新的 `REVISE_PLAN` run；个人资格问题只展示冻结结果或返回
+引导动作，不创建任务或生成个人资格结论。
+
+### 实现
+
+- `RunLifecycle` 在同一结果事务中为混合只读结果创建 `run_handoff`；结果动作返回
+  服务端生成的不透明 `handoff_id` 与 `expires_at`，确认前不创建修订 run、不新增
+  画像版本、不改写正式报告。
+- 新增 `ConfirmRunHandoff` orchestrator/gateway RPC 与
+  `POST /v1/run-handoffs/{handoff_id}:confirm`；确认事务校验主体、session、OPEN
+  状态、有效期、来源结果/父结果/release 新鲜度，并以 advisory lock 与行锁保证
+  重复或并发确认只创建一个修订 run。
+- 确认后复用 `run_handoff.intent_text` 与父报告确认画像，忽略客户端和模型提供的
+  画像 patch；状态消费、过期、来源失效和 release 撤销均失败关闭。
+- 模型给出的只读能力与确定性修改请求取保守并集；发布前清除任何模型/客户端伪造
+  的 `HANDOFF_REVISE_PLAN`、`handoff_id` 与 `expires_at`，只保留服务端权威动作。
+- 个人资格问题在已有正式资格结果时只展示冻结事实；没有正式结果时只追加
+  `HANDOFF_ELIGIBILITY_CHECK` 引导动作，不写 `run_handoff`、不创建任务、不生成
+  资格结果。纯修改请求仍直接进入既有 `REVISE_PLAN`。
+- proto、gateway 与前端补齐交接字段和确认流程；前端确认后进入服务端返回的新修订
+  run，资格引导只展示说明，不触发请求。
+
+### 验证
+
+- `test_readonly_inquiry_resolver` 12 项、`test_readonly_inquiry_handoff` 11 项
+  与交接边界单测 2 项通过，覆盖混合路由、纯修改直走、模型误导、伪造 ID 清洗、
+  确认前零业务写入、跨用户拒绝、过期、来源结果/父结果失效、并发确认和真实 gRPC
+  重复确认幂等；
+- `test_run_lifecycle_conversation` 78 项、`test_run_lifecycle_transport` 11 项
+  PostgreSQL/gRPC 回归通过；
+- `make py-check py-test` 通过；前端 295 项测试、`vue-tsc` 与 Vite 生产构建通过；
+  Go 全仓 `make build check test` 通过。

@@ -80,4 +80,25 @@ describe("PolicyAnswerCard", () => {
       "这所学校还有哪些单科要求？",
     ]);
   });
+
+  it("emits server handoff actions without rewriting identity", async () => {
+    const action = {
+      kind: "HANDOFF_REVISE_PLAN",
+      label: "确认调整方案",
+      handoffId: "00000000-0000-0000-0000-000000000010",
+      expiresAt: "2027-01-01T00:00:00+00:00",
+    };
+    const wrapper = mount(PolicyAnswerCard, {
+      props: {
+        policyAnswer: answer({
+          suggestedFollowups: [],
+          suggestedActions: [action],
+        }),
+      },
+    });
+
+    await wrapper.get("button").trigger("click");
+
+    expect(wrapper.emitted("action")?.[0]).toEqual([action]);
+  });
 });

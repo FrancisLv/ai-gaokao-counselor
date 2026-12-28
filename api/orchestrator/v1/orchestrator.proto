@@ -26,6 +26,10 @@ service Orchestrator {
   // 回答或确认具体 interrupt；成功后持久转回 QUEUED，不等待图完成。
   rpc ResumeRun(ResumeRunRequest) returns (RunReceiptReply);
 
+  // 用户确认只读查询返回的修订交接；仅此时创建新的 REVISE_PLAN run。
+  rpc ConfirmRunHandoff(ConfirmRunHandoffRequest)
+      returns (ConfirmRunHandoffReply);
+
   // 从已持久化事件游标后补发并等待新事件；不推进图。
   rpc WatchRun(WatchRunRequest) returns (stream RunEvent);
 
@@ -232,6 +236,8 @@ message ReportExplanationAction {
   string kind = 1;
   string label = 2;
   string message_text = 3;
+  string handoff_id = 4;
+  google.protobuf.Timestamp expires_at = 5;
 }
 
 message ReportExplanation {
@@ -363,6 +369,20 @@ message CancelRunRequest {
   common.v1.Trace trace = 1;
   string run_id = 2;
   string idempotency_key = 3;
+}
+
+message ConfirmRunHandoffRequest {
+  string handoff_id = 1;
+  string idempotency_key = 2;
+}
+
+message ConfirmRunHandoffReply {
+  string handoff_id = 1;
+  string session_id = 2;
+  string run_id = 3;
+  string task_kind = 4;
+  string status = 5;
+  bool replayed = 6;
 }
 
 message ReadonlyInquiryClarificationOption {

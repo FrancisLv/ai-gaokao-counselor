@@ -17,6 +17,7 @@ class _Context:
 class _Lifecycle:
     def __init__(self) -> None:
         self.command = None
+        self.handoff_command = None
 
     async def ResumeRun(self, command):
         from app.run_lifecycle import RunReceipt
@@ -33,10 +34,28 @@ class _Lifecycle:
             first_event_seq=1,
         )
 
+    async def ConfirmRunHandoff(self, command):
+        from app.run_lifecycle import RunHandoffConfirmation
+
+        self.handoff_command = command
+        return RunHandoffConfirmation(
+            handoff_id=command.handoff_id,
+            session_id=UUID(
+                "00000000-0000-0000-0000-000000000002"
+            ),
+            run_id=UUID("00000000-0000-0000-0000-000000000005"),
+            task_kind="REVISE_PLAN",
+            status="QUEUED",
+            replayed=False,
+        )
+
 
 class ResumeRunConversionTests(IsolatedAsyncioTestCase):
     def test_report_explanation_transport_omits_audit_evidence(self):
+        from datetime import datetime, timezone
+
         from app.run_lifecycle.models import (
+            ReportExplanationActionView,
             ReportExplanationBlockView,
             ReportExplanationCitationView,
             ReportExplanationView,
@@ -74,7 +93,21 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
             ),
             limitations=(),
             suggested_followups=(),
-            suggested_actions=(),
+            suggested_actions=(
+                ReportExplanationActionView(
+                    kind="HANDOFF_REVISE_PLAN",
+                    label="确认调整方案",
+                    handoff_id=(
+                        "00000000-0000-0000-0000-000000000012"
+                    ),
+                    expires_at=datetime(
+                        2027,
+                        1,
+                        1,
+                        tzinfo=timezone.utc,
+                    ),
+                ),
+            ),
             degraded=False,
             degradation_reason="",
             answer="北京工业大学 203专业组的策略分档：稳。",
@@ -103,6 +136,18 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(message.blocks[0].fact_refs), 0)
         self.assertEqual(len(message.blocks[0].evidence_ids), 0)
         self.assertEqual(len(message.citations), 0)
+        self.assertEqual(
+            message.suggested_actions[0].kind,
+            "HANDOFF_REVISE_PLAN",
+        )
+        self.assertEqual(
+            message.suggested_actions[0].handoff_id,
+            "00000000-0000-0000-0000-000000000012",
+        )
+        self.assertEqual(
+            message.suggested_actions[0].expires_at.ToDatetime().year,
+            2027,
+        )
 
     async def test_answer_fields_are_converted_from_the_nested_map(self):
         from app.server import OrchestratorServicer
@@ -139,3 +184,35 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
                 }
             },
         )
+
+    async def test_confirm_handoff_transports_principal_and_receipt(self):
+        from app.server import OrchestratorServicer
+
+        lifecycle = _Lifecycle()
+        servicer = OrchestratorServicer(lifecycle=lifecycle)
+        request = pb.ConfirmRunHandoffRequest(
+            handoff_id="00000000-0000-0000-0000-000000000012",
+            idempotency_key="handoff-confirm-149",
+        )
+
+        reply = await servicer.ConfirmRunHandoff(
+            request,
+            _Context(),
+        )
+
+        self.assertEqual(
+            lifecycle.handoff_command.principal_id,
+            "principal-test",
+        )
+        self.assertEqual(
+            str(lifecycle.handoff_command.handoff_id),
+            request.handoff_id,
+        )
+        self.assertEqual(
+            lifecycle.handoff_command.idempotency_key,
+            "handoff-confirm-149",
+        )
+        self.assertEqual(reply.handoff_id, request.handoff_id)
+        self.assertEqual(reply.task_kind, "REVISE_PLAN")
+        self.assertEqual(reply.status, "QUEUED")
+        self.assertFalse(reply.replayed)

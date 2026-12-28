@@ -362,6 +362,23 @@ class CancelRunCommand:
 
 
 @dataclass(frozen=True, slots=True)
+class ConfirmRunHandoffCommand:
+    principal_id: str
+    handoff_id: UUID
+    idempotency_key: str
+
+
+@dataclass(frozen=True, slots=True)
+class RunHandoffConfirmation:
+    handoff_id: UUID
+    session_id: UUID
+    run_id: UUID
+    task_kind: TaskKind
+    status: str
+    replayed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class RunReceipt:
     accepted: bool
     reason: str | None

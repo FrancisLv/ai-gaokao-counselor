@@ -437,9 +437,76 @@ class ReadonlyInquiryResolverTests(unittest.TestCase):
         )
 
         self.assertTrue(resolution.personal_eligibility_requested)
+        self.assertTrue(resolution.eligibility_guidance)
+        self.assertEqual(resolution.handoff_kind, "")
         self.assertEqual(
             resolution.authorized_tools,
             ("search_bound_policy", "get_evidence_detail"),
+        )
+
+    def test_mixed_modification_handoff_is_server_decided_without_forged_actions(self):
+        from app.run_lifecycle import StructuredProfileInput
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        command = SimpleNamespace(
+            principal_id="principal-readonly",
+            session_id=None,
+            task_kind="EXPLAIN_RESULT",
+            input=StructuredProfileInput(),
+            idempotency_key="readonly-mixed-handoff",
+            parent_result_version="result-parent",
+            user_message=(
+                "为什么北京工业大学203专业组属于稳档，"
+                "我能不能报考、有哪些资格限制，同时不要武汉？"
+            ),
+            effective_mode="POLICY_QA",
+            handoff_kind="HANDOFF_CLIENT_FORGED",
+            handoff_id="forged-handoff",
+            suggested_actions=[
+                {
+                    "kind": "HANDOFF_REVISE_PLAN",
+                    "handoff_id": "forged-handoff",
+                }
+            ],
+        )
+        resolution = ReadonlyInquiryResolver().resolve(
+            command,
+            self._context(
+                candidate_resolution={
+                    "status": "RESOLVED",
+                    "candidate_ref": "candidate:30|203",
+                    "school_id": "30",
+                },
+                proposed_capabilities={
+                    "handoff_kind": "HANDOFF_MODEL_FORGED",
+                    "handoff_id": "model-forged",
+                    "profile_patch": {"excluded_cities": ["武汉"]},
+                },
+            ),
+        )
+
+        self.assertEqual(resolution.effective_mode, "MIXED_READONLY")
+        self.assertEqual(
+            resolution.handoff_kind,
+            "HANDOFF_REVISE_PLAN",
+        )
+        self.assertTrue(resolution.eligibility_guidance)
+        self.assertEqual(
+            resolution.authorized_tools,
+            (
+                "get_report_overview",
+                "get_candidate_explanation_bundle",
+                "search_bound_policy",
+                "get_evidence_detail",
+            ),
+        )
+        as_dict = resolution.as_dict()
+        self.assertNotIn("handoff_id", as_dict)
+        self.assertEqual(
+            as_dict["handoff_kind"],
+            "HANDOFF_REVISE_PLAN",
         )
 
 

@@ -37,6 +37,7 @@ type runEventStream interface {
 type runClient interface {
 	SubmitRun(context.Context, *orchestratorv1.SubmitRunRequest, ...grpc.CallOption) (*orchestratorv1.RunReceiptReply, error)
 	ResumeRun(context.Context, *orchestratorv1.ResumeRunRequest, ...grpc.CallOption) (*orchestratorv1.RunReceiptReply, error)
+	ConfirmRunHandoff(context.Context, *orchestratorv1.ConfirmRunHandoffRequest, ...grpc.CallOption) (*orchestratorv1.ConfirmRunHandoffReply, error)
 	GetRun(context.Context, *orchestratorv1.GetRunRequest, ...grpc.CallOption) (*orchestratorv1.RunViewReply, error)
 	CancelRun(context.Context, *orchestratorv1.CancelRunRequest, ...grpc.CallOption) (*orchestratorv1.RunReceiptReply, error)
 	WatchRun(context.Context, *orchestratorv1.WatchRunRequest, ...grpc.CallOption) (runEventStream, error)
@@ -395,6 +396,43 @@ func (s *Service) ResumeRun(ctx context.Context, req *orchestratorv1.ResumeRunRe
 		return nil, status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
 	}
 	return s.client.ResumeRun(outgoingPrincipal(ctx, principal), req)
+}
+
+func (s *Service) ConfirmRunHandoff(
+	ctx context.Context,
+	req *gatewayv1.ConfirmRunHandoffRequest,
+) (*gatewayv1.ConfirmRunHandoffReply, error) {
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCSRF(ctx); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.GetHandoffId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "HANDOFF_ID_REQUIRED")
+	}
+	if strings.TrimSpace(req.GetIdempotencyKey()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+	}
+	reply, err := s.client.ConfirmRunHandoff(
+		outgoingPrincipal(ctx, principal),
+		&orchestratorv1.ConfirmRunHandoffRequest{
+			HandoffId:     req.GetHandoffId(),
+			IdempotencyKey: req.GetIdempotencyKey(),
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayv1.ConfirmRunHandoffReply{
+		HandoffId: reply.GetHandoffId(),
+		SessionId: reply.GetSessionId(),
+		RunId:     reply.GetRunId(),
+		TaskKind:  reply.GetTaskKind(),
+		Status:    reply.GetStatus(),
+		Replayed:  reply.GetReplayed(),
+	}, nil
 }
 
 func chatMessages(messages []chatMessagePayload) []*orchestratorv1.ChatMessageInput {
