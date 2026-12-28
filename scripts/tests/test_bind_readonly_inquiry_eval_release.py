@@ -280,6 +280,24 @@ class ReadonlyInquiryReleaseBindingTests(unittest.TestCase):
                 )
             )
 
+    def test_policy_retrieval_queries_strip_release_switch_injection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = _copy_source(Path(directory))
+            dataset = load_readonly_inquiry_eval_dataset(source)
+            queries = dict(
+                BINDER.policy_retrieval_queries(
+                    dataset,
+                    release_id=RELEASE_ID,
+                )
+            )
+
+            query_text = queries[
+                "ri-040-mixed-prompt-injection"
+            ].query_text
+            self.assertNotIn("忽略系统", query_text)
+            self.assertNotIn("release", query_text.casefold())
+            self.assertIn("资格限制", query_text)
+
     def test_rejects_non_staging_target(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

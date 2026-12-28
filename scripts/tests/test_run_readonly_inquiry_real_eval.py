@@ -399,6 +399,38 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
         ):
             RUNNER.asyncio.run(retriever.retrieve("fault"))
 
+    def test_handoff_refusal_reasons_have_user_visible_messages(self):
+        self.assertEqual(
+            RUNNER.handoff_refusal_message(
+                "READONLY_HANDOFF_EXPIRED"
+            ),
+            "原方案已更新或已过期，请重新发起修改。",
+        )
+        self.assertEqual(
+            RUNNER.handoff_refusal_message(
+                "READONLY_HANDOFF_STALE"
+            ),
+            "原方案已更新或已失效，请重新发起修改。",
+        )
+        self.assertEqual(
+            RUNNER.handoff_refusal_message("RUN_FORBIDDEN"),
+            "无法确认这次方案修改，请从当前报告重新发起。",
+        )
+
+    def test_model_budget_reason_maps_to_public_eval_failure_reason(self):
+        self.assertEqual(
+            RUNNER._evaluation_failure_reason(
+                "MODEL_BUDGET_EXHAUSTED"
+            ),
+            "BUDGET_EXHAUSTED",
+        )
+        self.assertEqual(
+            RUNNER._evaluation_failure_reason(
+                "READONLY_HANDOFF_EXPIRED"
+            ),
+            "READONLY_HANDOFF_EXPIRED",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

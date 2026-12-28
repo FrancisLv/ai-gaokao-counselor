@@ -795,7 +795,7 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertTrue(outcome.payload["degraded"])
         self.assertIn(
             "暂时无法核对当前院校的招生章程，"
-            "因此不能确认相关资格限制，请稍后再试。",
+            "因此暂时无法确认相关资格限制，请稍后再试。",
             answer,
         )
         self.assertIn("部分招生章程暂时无法核对。", answer)
@@ -1669,7 +1669,15 @@ class ReportExplanationContractTests(unittest.TestCase):
         )
         self.assertFalse(outcome.payload["degraded"])
         self.assertEqual(outcome.decision_rounds, 0)
-        self.assertEqual(outcome.tool_calls_used, 1)
+        self.assertEqual(outcome.tool_calls_used, 3)
+        self.assertEqual(
+            {trace.tool_name for trace in outcome.tool_trace},
+            {
+                "get_report_overview",
+                "get_candidate_explanation_bundle",
+                "search_bound_policy",
+            },
+        )
         self.assertFalse(model.called)
 
     def test_policy_advisory_includes_matching_major_category(self):

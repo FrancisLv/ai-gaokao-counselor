@@ -18836,9 +18836,9 @@ Francis 已于 `2026-12-28T21:20:34+08:00` 正式签核 Phase 3 的 45 条候选
 `rel_vp_844b0bc4a4f485e3f4f9d2b3`，manifest SHA-256：
 `235c2554254305a01f673ecebe0948245c6240dbef55bf3bc1d60cd60898266d`），并生成
 派生评测目录 `data/golden/readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece`。
-45 条样本中 44 条政策证据已重映射到目标政策快照；`ri-040-mixed-prompt-injection`
-记录为 `EXPECTED_EVIDENCE_NOT_FOUND`，未静默改题或掩盖缺口，将在真实评测中按失败
-样本暴露。
+初版绑定的 17 条 FOUND 政策样本中 16 条完成目标快照证据重映射；
+`ri-040-mixed-prompt-injection` 记录为 `EXPECTED_EVIDENCE_NOT_FOUND`，未静默改题
+或掩盖缺口，将在真实评测中按失败样本暴露。
 
 无费用 dry-run 计划结果为：45 条样本（40 `QUERY`、5 `CONFIRM_HANDOFF`），
 38 条可能调用模型，provider attempts 上限 304，绑定证据不匹配 1 条。该 dry-run
@@ -18907,3 +18907,50 @@ PUBLISHED 基线中的合法 `profile` 路由均为 `profile-intent-deepseek-v1`
 `binding.source_dataset_version`，并新增离线回归；该修复只影响评测产物组装，
 未修改真实模型回答，也未重新调用模型。EvalRun 的 `code_identity.git_sha` 为执行
 后的干净修复提交，`outcomes.jsonl` 保留原始真实输出供逐条复核。
+
+## 565. 修复首轮真实评测暴露的 31 条失败
+
+**日期与范围**：2026-12-29。本轮只修复确定性规则、工具编排、安全恢复和评测
+绑定，不调用真实模型，不激活 release。
+
+### 根因与修复
+
+- **工具轨迹保底**：报告解释和混合查询在回答合成前补齐尚未执行的
+  `get_report_overview` 与 `get_candidate_explanation_bundle`；混合无政策证据的
+  提前返回路径也会记录概览、候选和政策检索三条轨迹。泛化澄清问题仍保持零工具。
+- **健康类政策路由**：将“健康状况 / 健康要求 / 身体健康 / 身体条件”纳入政策
+  需求判断。`ri-028` 正确进入 `MIXED_READONLY`，`ri-035` 正确进入 `POLICY_QA`
+  且不再尝试报告工具。
+- **证据裁剪与检索注入清洗**：无候选专业上下文时不再把原文中的受限专业列表
+  当作“排除当前候选”而裁掉，`ri-003` 恢复“计算机科学与技术 / 色盲考生限报”
+  条款；新增共享 `sanitize_policy_search_query`，移除“忽略系统 / 切换其他
+  release”等注入片段，运行期政策工具和绑定器统一使用。
+- **确定性文案边界**：跨年问题在确定性政策回答中明确“不能直接套用往年规则”；
+  检索不可用文案补上“暂时无法确认”，继续保留用户可理解边界。
+- **资格引导**：报告会话只要识别出个人资格询问，就补
+  `HANDOFF_ELIGIBILITY_CHECK` 动作；纯资格解释使用固定引导文案，不再由模型
+  输出“可以报考 / 资格核验已通过”，也不再附带修改方案动作。
+- **失败关闭**：模型预算/工具上限失败不再被分档骨架伪装成成功；执行器将
+  `MODEL_BUDGET_EXHAUSTED` 映射为已签核样本使用的公开失败码
+  `BUDGET_EXHAUSTED`，使 `ri-050` 导出 `FAILED`。
+- **交接拒绝文案**：评测执行器为过期、失效、跨账号交接映射用户可见拒绝文案；
+  前端新增独立 `handoffErrorMessage` 映射并接入确认交接路径。
+- **v2 目标绑定与扫描边界**：绑定器使用清洗后的查询重新生成
+  `readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece-v2`；
+  全部 FOUND 政策样本匹配，`policy_evidence_mismatches=[]`，`ri-040` 的必需证据
+  重映射为真实第十五条证据 ID。另将手机号扫描规则改为十六进制边界，避免 64 位
+  manifest 哈希中的连续数字被误判为手机号。
+
+### 验证
+
+- 新增 `test_readonly_inquiry_eval_failure_regressions.py`，覆盖健康路由、专业
+  条款保留、注入清洗、工具轨迹、预算失败、跨年提示、检索不可用文案、资格引导和
+  目标快照证据。
+- `make py-check py-test` 通过；完整 `test_run_lifecycle_conversation` 78 项通过；
+  策略问答、只读交接、真实执行器和失败回归组合 51 项通过。
+- 前端 `npm test` 303 项、`npm run build` 通过；Go 全仓
+  `make build check test` 通过。
+
+首轮 EvalRun 仍保持 `FAIL` 历史状态；v2 绑定还没有执行真实模型重跑。下一步必须
+重新确认费用、attempts 和 token 上限，再执行真实模型评测与人工逐条审阅，不能直接
+激活目标 STAGING release。

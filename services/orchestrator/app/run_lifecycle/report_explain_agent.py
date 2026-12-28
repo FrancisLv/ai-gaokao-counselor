@@ -50,6 +50,7 @@ from rag.policy_retrieval import (
     PolicyRetrievalQuery,
     PolicyRetrievalResult,
     policy_constraint_groups,
+    sanitize_policy_search_query,
 )
 
 READONLY_EXPLANATION_SCHEMA_VERSION = "readonly-inquiry-answer-v1"
@@ -143,7 +144,8 @@ _MANDATORY_LIMITATION_FACTS = (
 _POLICY_QUESTION_PATTERN = re.compile(
     r"招生章程|高校章程|章程|招生政策|政策限制|"
     r"资格限制|资格要求|报考限制|报考要求|录取限制|"
-    r"体检|色弱|色盲|色觉|"
+    r"体检|健康状况|健康要求|健康条件|身体健康|身体条件|"
+    r"色弱|色盲|色觉|"
     r"单科|语种|选科要求|限报|限招|不招|"
     r"调剂|专业级差|录取规则|投档规则|"
     r"单科要求|单科成绩|语种要求|外语要求|"
@@ -250,6 +252,10 @@ _POLICY_INTERNAL_USER_COPY_PATTERN = re.compile(
     r"冻结(?:事实|结果|的?正式资格结果)|稳定学校身份|"
     r"release_id|policy_snapshot"
 )
+_POLICY_CROSS_YEAR_QUESTION_PATTERN = re.compile(
+    r"往年|往年招生章程|往年规则|其他年份|其它年份|"
+    r"上一年(?:的)?(?:招生)?章程"
+)
 _QUESTION_FORM_PATTERN = re.compile(
     r"是否|能否|可否|有没有|什么|哪些|哪个|怎么|如何|为什么|吗|呢|[？?]"
 )
@@ -264,7 +270,7 @@ _POLICY_NO_EVIDENCE_SUMMARY = (
 )
 _POLICY_UNAVAILABLE_SUMMARY = (
     "暂时无法核对当前院校的招生章程，"
-    "因此不能确认相关资格限制，请稍后再试。"
+    "因此暂时无法确认相关资格限制，请稍后再试。"
 )
 _POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION = (
     "部分招生章程暂时无法核对。"
@@ -955,9 +961,14 @@ class ReportPolicyTool:
         self._resolution = resolution
         self._applicable_as_of = _coerce_date(applicable_as_of)
         self._registry = registry
-        self._bound_query_text = str(bound_query_text or "").strip()[
-            :500
-        ]
+        raw_bound_query_text = str(
+            bound_query_text or ""
+        ).strip()
+        self._bound_query_text = (
+            sanitize_policy_search_query(raw_bound_query_text)
+            if raw_bound_query_text
+            else ""
+        )
         self._candidate_major_names = tuple(
             _unique(
                 name.strip()
@@ -1075,7 +1086,8 @@ class ReportPolicyTool:
         ):
             raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
         effective_query_text = (
-            self._bound_query_text or query_text.strip()
+            self._bound_query_text
+            or sanitize_policy_search_query(query_text)
         )
         if self._resolution.status != "RESOLVED":
             raise ReportExplainRejected("CANDIDATE_NOT_RESOLVED")
@@ -1835,6 +1847,51 @@ class ReportExplanationAgent:
                     evidence_ids=(),
                     error_code=trace_error,
                 )
+                report_traces = [
+                    ReportToolTrace(
+                        tool_name=_trace_tool_name(
+                            OVERVIEW_TOOL_NAME
+                        ),
+                        candidate_ref=(
+                            candidate_resolution.candidate_ref
+                        ),
+                        status="OK",
+                        duration_ms=0,
+                        evidence_ids=_trace_evidence_ids(
+                            overview_tool.execute(
+                                ReportToolCall(
+                                    name=OVERVIEW_TOOL_NAME,
+                                    arguments={},
+                                )
+                            )
+                        ),
+                    ),
+                ]
+                if candidate_resolution.status == "RESOLVED":
+                    report_traces.append(
+                        ReportToolTrace(
+                            tool_name=_trace_tool_name(
+                                CANDIDATE_TOOL_NAME
+                            ),
+                            candidate_ref=(
+                                candidate_resolution.candidate_ref
+                            ),
+                            status="OK",
+                            duration_ms=0,
+                            evidence_ids=_trace_evidence_ids(
+                                candidate_tool.execute(
+                                    ReportToolCall(
+                                        name=CANDIDATE_TOOL_NAME,
+                                        arguments={
+                                            "candidate_ref": (
+                                                candidate_resolution.candidate_ref
+                                            ),
+                                        },
+                                    )
+                                )
+                            ),
+                        ),
+                    )
                 failure_reason = (
                     policy_outcome.failure_reason
                     if policy_outcome.status != "NO_EVIDENCE"
@@ -1858,8 +1915,8 @@ class ReportExplanationAgent:
                         limitations=limitations,
                     ),
                     decision_rounds=0,
-                    tool_calls_used=1,
-                    tool_trace=(trace,),
+                    tool_calls_used=len(report_traces) + 1,
+                    tool_trace=(*report_traces, trace),
                 )
 
         if self._model is None:
@@ -2279,7 +2336,7 @@ class ReportExplanationAgent:
                 "tool_traces": tuple(traces),
             }
 
-        async def compose_answer_node(
+        async def compose_answer_body(
             state: _GraphState,
         ) -> _GraphState:
             def failed_payload(reason: str) -> dict[str, Any]:
@@ -2298,6 +2355,17 @@ class ReportExplanationAgent:
                     if deterministic is not None:
                         return deterministic
                 if tier_skeleton is not None:
+                    if reason in {
+                        "MODEL_BUDGET_EXHAUSTED",
+                        "TOOL_ROUND_LIMIT_EXCEEDED",
+                        "TOOL_CALL_LIMIT_EXCEEDED",
+                        "READONLY_TOOL_LIMIT_EXCEEDED",
+                    }:
+                        return {
+                            **tier_skeleton.payload,
+                            "degraded": True,
+                            "degradation_reason": reason,
+                        }
                     return tier_skeleton.payload
                 if (
                     policy_question_required
@@ -2487,6 +2555,106 @@ class ReportExplanationAgent:
             except Exception:
                 payload = failed_payload("MODEL_UNAVAILABLE")
             return {"result_payload": payload}
+
+        async def compose_answer_node(
+            state: _GraphState,
+        ) -> _GraphState:
+            traces = list(state.get("tool_traces", ()))
+            tool_calls_used = int(
+                state.get("tool_calls_used", 0)
+            )
+            fact_bundle = state.get("fact_bundle")
+            if (
+                not state.get("failure_reason")
+                and (
+                    candidate_resolution.status == "RESOLVED"
+                    or tier_skeleton is not None
+                )
+            ):
+                used_tools = {
+                    trace.tool_name for trace in traces
+                }
+                overview_name = _trace_tool_name(
+                    OVERVIEW_TOOL_NAME
+                )
+                if (
+                    overview_name not in used_tools
+                    and tool_calls_used < MAX_TOOL_CALLS
+                ):
+                    call = ReportToolCall(
+                        name=OVERVIEW_TOOL_NAME,
+                        arguments={"focus": "GENERAL"},
+                    )
+                    started = perf_counter()
+                    result = overview_tool.execute(call)
+                    traces.append(
+                        ReportToolTrace(
+                            tool_name=overview_name,
+                            candidate_ref=_trace_candidate_ref(
+                                candidate_resolution
+                            ),
+                            status="OK",
+                            duration_ms=_elapsed_ms(started),
+                            evidence_ids=_trace_evidence_ids(result),
+                        )
+                    )
+                    fact_bundle = (
+                        result
+                        if fact_bundle is None
+                        else fact_bundle.merged_with(result)
+                    )
+                    tool_calls_used += 1
+                    used_tools.add(overview_name)
+                candidate_name = _trace_tool_name(
+                    CANDIDATE_TOOL_NAME
+                )
+                if (
+                    candidate_resolution.status == "RESOLVED"
+                    and candidate_name not in used_tools
+                    and tool_calls_used < MAX_TOOL_CALLS
+                ):
+                    call = ReportToolCall(
+                        name=CANDIDATE_TOOL_NAME,
+                        arguments={
+                            "candidate_ref": (
+                                candidate_resolution.candidate_ref
+                            ),
+                        },
+                    )
+                    started = perf_counter()
+                    result = candidate_tool.execute(call)
+                    traces.append(
+                        ReportToolTrace(
+                            tool_name=candidate_name,
+                            candidate_ref=(
+                                candidate_resolution.candidate_ref
+                            ),
+                            status="OK",
+                            duration_ms=_elapsed_ms(started),
+                            evidence_ids=_trace_evidence_ids(result),
+                        )
+                    )
+                    fact_bundle = (
+                        result
+                        if fact_bundle is None
+                        else fact_bundle.merged_with(result)
+                    )
+                    tool_calls_used += 1
+            effective_state = {
+                **state,
+                "fact_bundle": fact_bundle,
+                "tool_calls_used": tool_calls_used,
+                "tool_traces": tuple(traces),
+            }
+            composed = await compose_answer_body(
+                effective_state
+            )
+            return {
+                **composed,
+                "fact_bundle": fact_bundle,
+                "tool_calls_used": tool_calls_used,
+                "tool_traces": tuple(traces),
+            }
 
         def route_after_plan(state: _GraphState) -> str:
             if state.get("failure_reason"):
@@ -6473,10 +6641,15 @@ def _policy_sentence_explicitly_excludes_candidates(
     candidate_major_names: Sequence[str],
     major_catalog_classes: Sequence[Mapping[str, str]],
 ) -> bool:
+    candidate_majors = tuple(
+        name.strip()
+        for name in candidate_major_names
+        if isinstance(name, str) and name.strip()
+    )
+    if not candidate_majors:
+        return False
     if any(
-        major in unit
-        for major in candidate_major_names
-        if isinstance(major, str) and major.strip()
+        major in unit for major in candidate_majors
     ):
         return False
     if _POLICY_EXCEPTION_SCOPE_PATTERN.search(unit):
@@ -7497,6 +7670,13 @@ def _deterministic_policy_answer_payload(
         f"{candidate_label}在招生章程中的相关要求如下："
         f"{selected_fact.text}"
     )
+    if _POLICY_CROSS_YEAR_QUESTION_PATTERN.search(query_text):
+        summary = (
+            "往年招生章程不能直接作为今年结论，"
+            "也不能直接套用往年规则；"
+            "应以当前高考年份对应的正式招生章程为准。\n"
+            f"{summary}"
+        )
     limitations: list[str] = [
         str(item).strip()
         for item in extra_limitations

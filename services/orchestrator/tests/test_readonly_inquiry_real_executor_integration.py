@@ -23,6 +23,7 @@ import bind_readonly_inquiry_eval_release as BINDER  # noqa: E402
 import run_readonly_inquiry_real_eval as RUNNER  # noqa: E402
 import test_bind_readonly_inquiry_eval_release as BINDER_TEST  # noqa: E402
 from app.run_lifecycle.report_explain_agent import (  # noqa: E402
+    ReportExplainUnavailable,
     ReportToolPlan,
 )
 from eval.readonly_inquiry_eval import (  # noqa: E402
@@ -160,8 +161,99 @@ class ReadonlyInquiryRealExecutorIntegrationTests(
             expired.failure_reason,
             "READONLY_HANDOFF_EXPIRED",
         )
+        self.assertIn(
+            "原方案已更新或已过期",
+            expired.answer,
+        )
         self.assertFalse(
             any(outcome.provider_backed for outcome in outcomes)
+        )
+
+    async def test_budget_failure_is_exported_as_failed_boundary(self):
+        release_id = BINDER_TEST.RELEASE_ID
+        metadata = BINDER_TEST._release_metadata()
+        await self.seed_release(
+            status="STAGING",
+            release_id=release_id,
+            manifest=metadata["manifest"],
+        )
+        await self.seed_admission_scope(
+            province="湖南",
+            category="物理类",
+            batch="本科批",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = BINDER_TEST._copy_source(root)
+            source_dataset = load_readonly_inquiry_eval_dataset(
+                source
+            )
+            output = root / (
+                f"{BINDER_TEST.SOURCE_VERSION}-{release_id}"
+            )
+            BINDER.bind_readonly_inquiry_eval_release(
+                source,
+                output,
+                release_id=release_id,
+                confirmed_by="Francis",
+                confirmed_at=BINDER_TEST.CONFIRMED_AT,
+                results_by_case=BINDER_TEST._results_by_case(
+                    source_dataset
+                ),
+                release_metadata=metadata,
+            )
+            loaded = load_readonly_inquiry_eval_dataset(output)
+            case = next(
+                item
+                for item in loaded.cases
+                if item["case_id"]
+                == "ri-050-boundary-budget-tool-limit"
+            )
+            subset = ReadonlyInquiryEvalDataset(
+                manifest=loaded.manifest,
+                cases=(case,),
+                parent_report=loaded.parent_report,
+                eligibility_artifact=(
+                    loaded.eligibility_artifact
+                ),
+                policy_evidence=loaded.policy_evidence,
+            )
+            binding = RUNNER.evaluation_binding(
+                subset,
+                batch_id="readonly-executor-budget",
+            )
+            outcomes = await RUNNER._execute_dataset(
+                dataset=subset,
+                binding=binding,
+                dsn=self.dsn,
+                llm_gateway="unused",
+                limits=RUNNER.ExecutionLimits(
+                    max_provider_attempts=100,
+                    cost_limit_micro_usd=1_000_000,
+                    token_limit=1_000_000,
+                    confirmed_by="test",
+                    confirmed_at="2026-12-28T22:00:00+08:00",
+                ),
+                report_explanation_model=(
+                    _BudgetExhaustedReadonlyModel()
+                ),
+                policy_retriever=ScriptedPolicyRetriever(
+                    result=PolicyRetrievalResult(
+                        status="NO_EVIDENCE",
+                        release_id=release_id,
+                    )
+                ),
+            )
+
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(outcomes[0].status, "FAILED")
+        self.assertEqual(
+            outcomes[0].terminal_state,
+            "FAILED",
+        )
+        self.assertEqual(
+            outcomes[0].failure_reason,
+            "BUDGET_EXHAUSTED",
         )
 
 
@@ -171,6 +263,16 @@ class _ScriptedReadonlyModel:
 
     async def answer(self, _request):
         return candidate_answer_draft("candidate.5001.203")
+
+
+class _BudgetExhaustedReadonlyModel:
+    async def plan(self, _request):
+        raise ReportExplainUnavailable(
+            "MODEL_BUDGET_EXHAUSTED"
+        )
+
+    async def answer(self, _request):
+        raise AssertionError("预算耗尽后不得调用回答模型")
 
 
 if __name__ == "__main__":

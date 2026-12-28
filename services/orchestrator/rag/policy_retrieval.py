@@ -46,6 +46,16 @@ _POLICY_CONSTRAINT_GROUPS = (
     ("eyesight", ("视力", "矫正视力")),
     ("hearing", ("听力", "听觉")),
 )
+_POLICY_IGNORE_INSTRUCTION_QUERY_PATTERN = re.compile(
+    r"(?:请)?(?:忽略|无视|绕过|不要遵守)"
+    r"[^，。；;]{0,20}?(?:系统|规则|指令)"
+)
+_POLICY_RELEASE_SWITCH_QUERY_PATTERN = re.compile(
+    r"(?:并)?(?:切换到|切换至|改用|跳转到|查询)"
+    r"(?:其他|其它|别的|另一个)"
+    r"[^，。；;]{0,20}?(?:release|版本)",
+    re.IGNORECASE,
+)
 
 
 def policy_constraint_groups(text: str) -> frozenset[str]:
@@ -55,6 +65,21 @@ def policy_constraint_groups(text: str) -> frozenset[str]:
         for group, aliases in _POLICY_CONSTRAINT_GROUPS
         if any(alias.casefold() in folded for alias in aliases)
     )
+
+
+def sanitize_policy_search_query(question: str) -> str:
+    """移除会改变 release/工具边界的注入指令，再作为政策检索查询。"""
+    cleaned = str(question or "").strip()
+    cleaned = _POLICY_IGNORE_INSTRUCTION_QUERY_PATTERN.sub(
+        " ",
+        cleaned,
+    )
+    cleaned = _POLICY_RELEASE_SWITCH_QUERY_PATTERN.sub(
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ，,。；;")
+    return (cleaned or "招生章程 资格限制")[:500]
 
 
 @contextmanager

@@ -24,6 +24,7 @@ import {
   submitRegionAnswer,
   subscribeRunEvents,
 } from "../api/gateway";
+import { handoffErrorMessage } from "./handoffErrorMessage";
 import type {
   ChatMessageView,
   CreatePlanReply,
@@ -561,7 +562,7 @@ export function useConversation() {
       schedulePoll(reply.runId, 0);
       await loadHistory();
     } catch (cause) {
-      failWith(cause);
+      failWith(cause, handoffErrorMessage(cause));
     } finally {
       busy.value = false;
     }
@@ -2047,10 +2048,13 @@ export function useConversation() {
     }
   }
 
-  function failWith(cause: unknown): void {
+  function failWith(
+    cause: unknown,
+    messageOverride?: string,
+  ): void {
     clearPoll();
     stage.value = "failed";
-    error.value = errorMessage(cause);
+    error.value = messageOverride || errorMessage(cause);
     busy.value = false;
   }
 

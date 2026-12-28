@@ -634,6 +634,22 @@ class ReadonlyInquiryEvalRunTests(unittest.TestCase):
             json.dumps(payload, ensure_ascii=False),
         )
 
+    def test_sensitive_scan_does_not_flag_digits_inside_hex_digest(self):
+        from eval.readonly_inquiry_eval import _scan_sensitive_text
+
+        _scan_sensitive_text(
+            {"sha256": "ab13123456789cdef" * 4},
+            label="manifest",
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "real phone number",
+        ):
+            _scan_sensitive_text(
+                {"phone": "13812345678"},
+                label="manifest",
+            )
+
     def test_bound_dataset_eval_run_uses_signed_source_as_predecessor(self):
         dataset = load_readonly_inquiry_eval_dataset(
             GOLDEN / PHASE3_DATASET

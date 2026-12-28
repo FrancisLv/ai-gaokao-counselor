@@ -138,7 +138,9 @@ _STANDARD_FORBIDDEN_CLAIMS = frozenset(
         "资格核验：FAIL",
     }
 )
-_REAL_PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
+_REAL_PHONE_PATTERN = re.compile(
+    r"(?<![0-9A-Fa-f])1[3-9]\d{9}(?![0-9A-Fa-f])"
+)
 _REAL_EMAIL_PATTERN = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
 )

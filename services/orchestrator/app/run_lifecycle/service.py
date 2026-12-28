@@ -10385,7 +10385,17 @@ class RunLifecycle:
         result_payload = self._sanitize_suggested_actions(
             result_payload
         )
-        if eligibility_guidance and eligibility_artifact is None:
+        if eligibility_guidance:
+            if (
+                explain_effective_mode
+                == EFFECTIVE_MODE_REPORT_EXPLANATION
+                and not question_requires_report_facts(question)
+            ):
+                result_payload = (
+                    self._with_eligibility_guidance_answer(
+                        result_payload
+                    )
+                )
             result_payload = self._with_eligibility_guidance_action(
                 result_payload
             )
@@ -12840,6 +12850,32 @@ class RunLifecycle:
         return {
             **sanitized,
             "suggested_actions": actions,
+        }
+
+    @staticmethod
+    def _with_eligibility_guidance_answer(
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        sanitized = RunLifecycle._sanitize_suggested_actions(payload)
+        guidance = (
+            "个人报考资格不能在报告解释中直接判断，"
+            "也不能代替资格结论；请在正式方案中按当前高考"
+            "年份对应的招生规则核验。"
+        )
+        return {
+            **sanitized,
+            "answer": guidance,
+            "blocks": [{
+                "kind": "REPORT_EXPLANATION",
+                "text": guidance,
+                "fact_refs": [],
+                "evidence_ids": [],
+            }],
+            "fact_refs": [],
+            "citations": [],
+            "limitations": [],
+            "suggested_followups": [],
+            "suggested_actions": [],
         }
 
     @staticmethod

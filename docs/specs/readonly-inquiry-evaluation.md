@@ -275,16 +275,21 @@ data/golden/
 - `eval_run_record.gate_status` 通过前向迁移
   `156_readonly_inquiry_eval_gate_statuses.sql` 支持上述明确阻断状态；EvalRun
   可由原始逐例结果重新计算并校验，禁止篡改指标或 gate。
-- 目标 STAGING 绑定已生成到
-  `data/golden/readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece`；
-  44 条政策证据成功重映射，`ri-040-mixed-prompt-injection` 记录为
-  `EXPECTED_EVIDENCE_NOT_FOUND`，真实评测仍按失败样本暴露。
+- 初版目标 STAGING 绑定
+  `data/golden/readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece`
+  保留为历史审计记录，其中 `ri-040-mixed-prompt-injection` 为
+  `EXPECTED_EVIDENCE_NOT_FOUND`。修复政策检索注入清洗后的 v2 绑定位于
+  `data/golden/readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece-v2`，
+  目标快照上的全部 FOUND 政策证据均已重映射，`policy_evidence_mismatches=[]`；
+  `ri-040` 重新命中北京工业大学第十五条，后续真实重跑必须使用 v2。
 - 2026-12-28 已按 Francis 确认的 `2,000,000 USD_MICRO / 304 attempts /
   5,000,000 tokens` 上限执行首轮 45 条真实模型评测：`eval_run_id` 为
   `eval_d8519f5c34e4a6fbc7ebad0263e41223b115206546eaada1296eea1dcfc78da2`，
   60 次 provider attempts、费用 `145,630 USD_MICRO`；14/45 通过，
-  `hard_gate=FAIL`、`release_gate=FAIL`。失败集中在工具轨迹期望、报告后路由和
-  模型安全降级，不能作为启用依据。
-- 当前尚未完成：修复首轮失败后重跑真实模型 EvalRun、真实回答人工逐条审阅、
+  `hard_gate=FAIL`、`release_gate=FAIL`。首轮暴露的 31 条失败已按类别完成修复：
+  补齐报告/混合查询必需工具轨迹、健康类政策路由、证据裁剪与注入清洗、跨年
+  稳定提示、资格引导、预算失败关闭和交接拒绝用户文案；失败修复后再做门禁重跑，
+  不能把首轮失败结果作为启用依据。
+- 当前尚未完成：使用 v2 绑定重跑真实模型 EvalRun、真实回答人工逐条审阅、
   前序基线对比与 `ACTIVATE`。这些门禁不得用
   `CONTRACT_STUB` 或旧 `report-explain-hunan-2025-v0.2.6` 签核替代。

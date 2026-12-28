@@ -114,6 +114,28 @@ _BLOCK_KINDS = frozenset({
     "STRUCTURED_FACT",
     "BOUNDARY_NOTICE",
 })
+_HANDOFF_REFUSAL_MESSAGES = {
+    "READONLY_HANDOFF_EXPIRED": (
+        "原方案已更新或已过期，请重新发起修改。"
+    ),
+    "READONLY_HANDOFF_STALE": (
+        "原方案已更新或已失效，请重新发起修改。"
+    ),
+    "RUN_FORBIDDEN": (
+        "无法确认这次方案修改，请从当前报告重新发起。"
+    ),
+}
+
+
+def handoff_refusal_message(reason: str) -> str:
+    return _HANDOFF_REFUSAL_MESSAGES.get(str(reason or ""), "")
+
+
+def _evaluation_failure_reason(reason: str) -> str:
+    normalized = str(reason or "").strip()
+    if normalized == "MODEL_BUDGET_EXHAUSTED":
+        return "BUDGET_EXHAUSTED"
+    return normalized
 
 
 @dataclass(frozen=True, slots=True)
@@ -1156,9 +1178,14 @@ async def _outcome_from_run(
     ):
         terminal_state = "FAILED"
         status = "FAILED"
-        failure_reason = degradation_reason
+        failure_reason = _evaluation_failure_reason(
+            degradation_reason
+        )
     elif status not in _CASE_STATUSES:
         status = "FAILED"
+    failure_reason = _evaluation_failure_reason(
+        failure_reason
+    )
 
     answer = str(raw.get("answer") or "")
     mixed_omission = int(
@@ -1558,6 +1585,7 @@ async def _execute_confirm_case(
             terminal_state="FAILED",
             status="REFUSED",
             failure_reason=exc.reason,
+            answer=handoff_refusal_message(exc.reason),
             provenance_execution_mode="REAL_MODEL",
             provenance_source=(
                 "readonly-inquiry-authorized-real-executor-v1"

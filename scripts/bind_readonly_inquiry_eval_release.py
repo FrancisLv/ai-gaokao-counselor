@@ -51,6 +51,7 @@ from rag.policy_retrieval import (  # noqa: E402
     EvidenceRef,
     PolicyRetrievalQuery,
     PolicyRetrievalResult,
+    sanitize_policy_search_query,
 )
 from report_explain_section_paths import (  # noqa: E402
     section_path_matches_expected,
@@ -293,7 +294,9 @@ def policy_retrieval_queries(
             case_id,
             PolicyRetrievalQuery(
                 principal_id=f"eval-binding:{release_id}",
-                query_text=str(case["question"]),
+                query_text=sanitize_policy_search_query(
+                    str(case["question"])
+                ),
                 scope=_policy_scope_for_case(case),
                 release_id=release_id,
                 mode="hybrid",
