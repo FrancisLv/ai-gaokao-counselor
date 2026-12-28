@@ -51,6 +51,7 @@ from app.run_lifecycle.wire import (
 from app.run_lifecycle.report_explanation import (
     normalize_report_explanation_view,
 )
+from app.run_lifecycle.policy_answer import normalize_policy_answer_view
 
 log = logging.getLogger(__name__)
 
@@ -260,6 +261,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                             mode=policy.mode or "hybrid",
                         ),
                         idempotency_key=request.idempotency_key,
+                        user_message=policy.query_text,
                     )
                 )
             except RunLifecycleError as exc:
@@ -1005,6 +1007,12 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                     view.report_explanation
                 )
             )
+        if view.policy_answer is not None:
+            reply.policy_answer.CopyFrom(
+                OrchestratorServicer._policy_answer_message(
+                    view.policy_answer
+                )
+            )
         if view.result_payload is not None:
             if view.result is not None and view.result.result_kind == "POLICY_EVIDENCE":
                 reply.policy_evidence.CopyFrom(
@@ -1043,6 +1051,37 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
         message.suggested_followups.extend(view.suggested_followups)
         for block in view.blocks:
             item = message.blocks.add(
+                kind=block.kind,
+                text=block.text,
+            )
+        for action in view.suggested_actions:
+            message.suggested_actions.add(
+                kind=action.kind,
+                label=action.label,
+                message_text=action.message_text,
+            )
+        return message
+
+    @staticmethod
+    def _policy_answer_message(
+        view,
+    ) -> "orchestrator_pb2.PolicyAnswer":
+        message = orchestrator_pb2.PolicyAnswer(
+            result_version=str(view.result_version),
+            run_id=str(view.run_id),
+            effective_mode=view.effective_mode,
+            schema_version=view.schema_version,
+            status=view.status,
+            degraded=view.degraded,
+            degradation_reason=view.degradation_reason,
+            answer=view.answer,
+        )
+        message.candidate_refs.extend(view.candidate_refs)
+        message.limitations.extend(view.limitations)
+        message.suggested_followups.extend(view.suggested_followups)
+        for block in view.blocks:
+            # 用户侧不回传内部 fact_refs / evidence_ids。
+            message.blocks.add(
                 kind=block.kind,
                 text=block.text,
             )
@@ -1135,6 +1174,12 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             if message.explanation is not None:
                 item.report_explanation.CopyFrom(
                     cls._report_explanation_message(message.explanation)
+                )
+            if message.policy_answer is not None:
+                item.policy_answer.CopyFrom(
+                    cls._policy_answer_message(
+                        message.policy_answer
+                    )
                 )
         for run in view.runs:
             item = reply.runs.add(
@@ -1321,6 +1366,29 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                     reply.report_explanation.CopyFrom(
                         OrchestratorServicer._report_explanation_message(
                             explanation_view
+                        )
+                    )
+            elif event.payload.get("result_kind") == "POLICY_ANSWER":
+                policy_answer = event.payload.get("policy_answer") or {}
+                try:
+                    answer_view = normalize_policy_answer_view(
+                        result_version=UUID(
+                            str(
+                                policy_answer.get(
+                                    "result_version"
+                                )
+                                or ""
+                            )
+                        ),
+                        run_id=event.run_id,
+                        payload=policy_answer,
+                    )
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    reply.policy_answer.CopyFrom(
+                        OrchestratorServicer._policy_answer_message(
+                            answer_view
                         )
                     )
             else:

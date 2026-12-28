@@ -126,7 +126,7 @@ class RunLifecycleRetrievalBindingTests(RunLifecyclePostgresTest):
                     category="不限",
                     batch="不限",
                     school_ids=("2002",),
-                    document_types=("policy",),
+                    document_types=("charter",),
                 ),
                 idempotency_key="policy-qa-submit",
             )
@@ -147,7 +147,7 @@ class RunLifecycleRetrievalBindingTests(RunLifecyclePostgresTest):
         self.assertEqual(binding.task_scope.category, "不限")
         self.assertEqual(binding.task_scope.batch, "不限")
         self.assertEqual(binding.school_ids, ("2002",))
-        self.assertEqual(binding.document_types, ("policy",))
+        self.assertEqual(binding.document_types, ("charter",))
 
         with self.assertRaises(RunLifecycleError) as raised:
             await lifecycle.GetRetrievalRunBinding(

@@ -7,7 +7,9 @@ import {
   confirmProfile,
   createPlan,
   createNaturalLanguagePlan,
+  createPolicyQuery,
   resumeIntake,
+  resumeReadonlyInquiryClarification,
   type GlobalHealthAnswer,
   type IntakeAnswer,
   getSession,
@@ -29,6 +31,8 @@ import type {
   ProfileFieldView,
   ProfileScopeOption,
   ProfileScopeResolution,
+  PolicyAnswer,
+  PolicyAnswerAction,
   ReportExplanation,
   ReportExplanationAction,
   RegionAnswer,
@@ -69,6 +73,7 @@ type ChatMessage = {
   text: string;
   kind: "TEXT" | "PROGRESS" | "RESULT" | "ERROR";
   explanation?: ReportExplanation;
+  policyAnswer?: PolicyAnswer;
   metadata?: Record<string, string>;
 };
 
@@ -251,6 +256,7 @@ export function useConversation() {
   const globalHealthPrerequisite = ref<GlobalHealthPrerequisiteView | null>(
     null,
   );
+  const policyMode = ref(false);
   const busy = ref(false);
   const error = ref("");
   const historyEntries = ref<SessionSummary[]>([]);
@@ -314,6 +320,7 @@ export function useConversation() {
   let regionAttempt: IdempotencyAttempt | null = null;
   let backfillAttempt: IdempotencyAttempt | null = null;
   let globalHealthAttempt: IdempotencyAttempt | null = null;
+  let policyClarificationAttempt: IdempotencyAttempt | null = null;
   let lastInterruptId = "";
   let intakeAttempt: IdempotencyAttempt | null = null;
   const canAnswerIntake = computed(() =>
@@ -426,6 +433,7 @@ export function useConversation() {
         text: item.content,
         kind: item.kind,
         explanation: item.reportExplanation,
+        policyAnswer: item.policyAnswer,
         metadata: item.metadata,
       }));
   }
@@ -442,6 +450,25 @@ export function useConversation() {
     const value = (action.messageText || action.label).trim();
     if (!value) return;
     prompt.value = value;
+  }
+
+  function applyPolicyAnswerAction(
+    action: PolicyAnswerAction,
+  ): void {
+    const value = (action.messageText || action.label).trim();
+    if (!value) return;
+    prompt.value = value;
+  }
+
+  function startPolicyQuery(): void {
+    if (stage.value !== "welcome") return;
+    history.replaceState({}, "", location.pathname);
+    policyMode.value = true;
+    stage.value = "done";
+    addMessage(
+      "assistant",
+      "请直接输入想查询的招生章程问题，例如：“北京工业大学 2025 年招生章程对色弱有什么限制？”我会按学校和年份查找已发布章程，不会生成或修改志愿方案。",
+    );
   }
 
   function restoreProfile(
@@ -550,6 +577,10 @@ export function useConversation() {
         "assistant",
         "听起来你现在可能处在很危险的状态。请先确保自己安全，立即联系身边可信赖的人，并联系当地急救或心理援助。在中国大陆可拨打 120 或 110。你可以告诉我现在是否安全、身边是否有人；志愿填报问题可以稍后再处理。",
       );
+      return;
+    }
+    if (policyMode.value) {
+      await sendPolicyPrompt(text);
       return;
     }
     if (serverIntakeEnabled) {
@@ -764,6 +795,72 @@ export function useConversation() {
     await submitIntakeAnswer(currentInterrupt.value?.kind === "PROFILE_CONFIRM"
       ? { rejectOrEditProfile: { patch: fields } }
       : { answerFields: { fields } });
+  }
+
+  async function sendPolicyPrompt(text: string): Promise<void> {
+    if (busy.value) return;
+    busy.value = true;
+    error.value = "";
+    try {
+      const activeRunId = receipt.value?.runId ?? "";
+      if (
+        activeRunId &&
+        currentInterrupt.value?.kind === "READONLY_INQUIRY_CLARIFY"
+      ) {
+        const request = {
+          runId: activeRunId,
+          interruptId: currentInterrupt.value.interruptId,
+          expectedStateVersion: Number(run.value?.stateVersion ?? 0),
+          text,
+        };
+        policyClarificationAttempt = stableIdempotencyAttempt(
+          policyClarificationAttempt,
+          JSON.stringify(request),
+          () => newKey("policy-clarify"),
+        );
+        await resumeReadonlyInquiryClarification({
+          ...request,
+          idempotencyKey: policyClarificationAttempt.key,
+        });
+        run.value = null;
+        lastInterruptId = "";
+        stage.value = "running";
+        schedulePoll(activeRunId, 0);
+        return;
+      }
+
+      const reply = await createPolicyQuery(
+        {
+          queryText: text,
+          province: "",
+          applicationYear: 0,
+          category: "",
+          batch: "",
+          schoolIds: "",
+          documentTypes: "",
+          mode: "hybrid",
+          sessionId: sessionId.value || undefined,
+        },
+        newKey("policy-query"),
+      );
+      sessionId.value = reply.sessionId;
+      receipt.value = {
+        runId: reply.runId,
+        sessionId: reply.sessionId,
+        status: reply.status,
+      };
+      rememberRun(receipt.value);
+      run.value = null;
+      lastInterruptId = "";
+      policyClarificationAttempt = null;
+      stage.value = "running";
+      schedulePoll(reply.runId, 0);
+      await loadHistory();
+    } catch (cause) {
+      failWith(cause);
+    } finally {
+      busy.value = false;
+    }
   }
 
   async function continueConversation(text: string): Promise<void> {
@@ -998,6 +1095,9 @@ export function useConversation() {
       if (disposed || receipt.value?.runId !== runId) return;
       if (run.value?.runId === runId && Number(nextRun.stateVersion) < Number(run.value.stateVersion)) return;
       run.value = nextRun;
+      if (nextRun.taskKind === "POLICY_QA") {
+        policyMode.value = true;
+      }
       if (["QUEUED", "RUNNING", "WAITING_HITL"].includes(nextRun.state)) {
         ensureEventStream(nextRun);
       }
@@ -1025,8 +1125,18 @@ export function useConversation() {
         regionAttempt = null;
         backfillAttempt = null;
         globalHealthAttempt = null;
+        policyClarificationAttempt = null;
         intakeFormVisible.value = false;
         restoreProfile(nextRun.currentInterrupt.fields ?? {});
+        if (
+          nextRun.currentInterrupt.kind ===
+          "READONLY_INQUIRY_CLARIFY"
+        ) {
+          clearPoll();
+          stage.value = "done";
+          await syncSession();
+          return;
+        }
         if (nextRun.currentInterrupt.regionClarification) {
           beginRegionClarification(
             nextRun.currentInterrupt.regionClarification,
@@ -1463,6 +1573,8 @@ export function useConversation() {
     regionAttempt = null;
     backfillAttempt = null;
     globalHealthAttempt = null;
+    policyClarificationAttempt = null;
+    policyMode.value = false;
     lastInterruptId = "";
     sessionStorage.removeItem(ACTIVE_RUN_KEY);
     history.replaceState({}, "", location.pathname);
@@ -1669,6 +1781,8 @@ export function useConversation() {
     regionAttempt = null;
     backfillAttempt = null;
     globalHealthAttempt = null;
+    policyClarificationAttempt = null;
+    policyMode.value = false;
     const url = new URL(location.href);
     url.searchParams.set("session", entry.sessionId);
     if (entry.latestRunId) url.searchParams.set("run", entry.latestRunId);
@@ -1707,6 +1821,7 @@ export function useConversation() {
         stage.value = "welcome";
         return;
       }
+      policyMode.value = latestRun.taskKind === "POLICY_QA";
       receipt.value = {
         runId: latestRun.runId,
         sessionId: entry.sessionId,
@@ -1916,6 +2031,8 @@ export function useConversation() {
     reportRun,
     askExplanationFollowUp,
     applyExplanationAction,
+    applyPolicyAnswerAction,
+    policyMode,
     sessionRuns,
     regionClarification,
     selectedRegionPresetIds,
@@ -1935,6 +2052,7 @@ export function useConversation() {
     profileFields,
     allSubjects: ALL_SUBJECTS,
     startConversation,
+    startPolicyQuery,
     sendPrompt,
     chooseProvince,
     chooseCategory,

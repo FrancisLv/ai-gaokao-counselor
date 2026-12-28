@@ -1,0 +1,326 @@
+"""受控只读查询统一裁决模块的外部行为测试。"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+import unittest
+
+
+class ReadonlyInquiryResolverTests(unittest.TestCase):
+    def _context(self, **overrides):
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlySchool,
+            ReadonlyScopeOption,
+            TrustedReadonlyContext,
+        )
+
+        values = {
+            "principal_id": "principal-readonly",
+            "session_id": None,
+            "release_id": "rel-readonly",
+            "supported_application_year": 2025,
+            "supported_provinces": ("湖南",),
+            "supported_categories": ("物理类", "历史类", "不限"),
+            "supported_batches": ("本科批", "不限"),
+            "schools": (
+                ReadonlySchool(
+                    school_id="30",
+                    name="北京工业大学",
+                    aliases=("北工大",),
+                ),
+                ReadonlySchool(
+                    school_id="1001",
+                    name="湖南测试大学",
+                ),
+            ),
+            "policy_scope_options_by_school": {
+                "30": (
+                    ReadonlyScopeOption(
+                        province="湖南",
+                        category="不限",
+                        batch="不限",
+                    ),
+                ),
+            },
+        }
+        values.update(overrides)
+        return TrustedReadonlyContext(**values)
+
+    def test_policy_query_with_school_and_year_resolves_without_report_tools(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学 203 专业组有哪些资格限制？",
+                    province="",
+                    application_year=2025,
+                    category="",
+                    batch="",
+                    school_ids=("30",),
+                ),
+                idempotency_key="readonly-policy-resolve",
+            ),
+            self._context(),
+        )
+
+        self.assertEqual(resolution.effective_mode, "POLICY_QA")
+        self.assertTrue(resolution.policy_required)
+        self.assertEqual(resolution.resolved_school_id, "30")
+        self.assertEqual(resolution.scope["application_year"], 2025)
+        self.assertEqual(resolution.scope["province"], "湖南")
+        self.assertEqual(resolution.scope["category"], "不限")
+        self.assertEqual(resolution.scope["batch"], "不限")
+        self.assertEqual(
+            resolution.authorized_tools,
+            ("search_bound_policy", "get_evidence_detail"),
+        )
+        self.assertIsNone(resolution.clarification)
+
+    def test_school_name_and_year_are_resolved_from_question_text(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学2025年招生章程对色弱有什么限制？",
+                    province="",
+                    application_year=None,
+                    category="",
+                    batch="",
+                ),
+                idempotency_key="readonly-text-resolve",
+            ),
+            self._context(),
+        )
+
+        self.assertEqual(resolution.resolved_school_id, "30")
+        self.assertEqual(resolution.scope["application_year"], 2025)
+        self.assertIsNone(resolution.clarification)
+
+    def test_missing_year_creates_a_clarification_without_tools(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学招生章程对色弱有什么限制？",
+                    province="",
+                    application_year=None,
+                    category="",
+                    batch="",
+                ),
+                idempotency_key="readonly-missing-year",
+            ),
+            self._context(),
+        )
+
+        self.assertEqual(resolution.effective_mode, "POLICY_QA")
+        self.assertIsNotNone(resolution.clarification)
+        self.assertEqual(
+            resolution.clarification["reason_code"],
+            "READONLY_APPLICABLE_SCOPE_REQUIRED",
+        )
+        self.assertIn(
+            "application_year",
+            resolution.clarification["missing_fields"],
+        )
+        self.assertEqual(resolution.authorized_tools, ())
+
+    def test_multiple_schools_are_not_silently_combined(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text=(
+                        "北京工业大学和湖南测试大学2025年"
+                        "招生章程各有什么限制？"
+                    ),
+                    province="湖南",
+                    application_year=2025,
+                    category="不限",
+                    batch="不限",
+                ),
+                idempotency_key="readonly-multi-school",
+            ),
+            self._context(),
+        )
+
+        self.assertEqual(
+            resolution.clarification["reason_code"],
+            "READONLY_MULTI_SUBJECT_UNSUPPORTED",
+        )
+        self.assertEqual(resolution.authorized_tools, ())
+
+    def test_same_name_schools_require_disambiguation(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+            ReadonlySchool,
+        )
+
+        context = self._context(
+            schools=(
+                ReadonlySchool(school_id="30", name="北京工业大学"),
+                ReadonlySchool(school_id="31", name="北京工业大学"),
+            ),
+        )
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学2025年招生章程是什么？",
+                    province="湖南",
+                    application_year=2025,
+                    category="不限",
+                    batch="不限",
+                ),
+                idempotency_key="readonly-ambiguous-school",
+            ),
+            context,
+        )
+
+        self.assertEqual(
+            resolution.clarification["reason_code"],
+            "READONLY_SCHOOL_AMBIGUOUS",
+        )
+        self.assertEqual(resolution.authorized_tools, ())
+
+    def test_client_and_model_proposals_cannot_expand_policy_tools(self):
+        from app.run_lifecycle import PolicyQaInput
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        command = SimpleNamespace(
+            principal_id="principal-readonly",
+            session_id=None,
+            task_kind="POLICY_QA",
+            input=PolicyQaInput(
+                query_text="北京工业大学2025年招生章程对色弱有什么限制？",
+                province="湖南",
+                application_year=2025,
+                category="不限",
+                batch="不限",
+                school_ids=("30",),
+            ),
+            idempotency_key="readonly-injected-fields",
+            effective_mode="REPORT_EXPLANATION",
+            authorized_tools=(
+                "get_report_overview",
+                "get_candidate_explanation_bundle",
+            ),
+            release_id="rel-client-forged",
+        )
+        resolution = ReadonlyInquiryResolver().resolve(
+            command,
+            self._context(
+                proposed_capabilities={
+                    "report_fact_required": True,
+                    "authorized_tools": [
+                        "get_report_overview",
+                        "search_bound_policy",
+                    ],
+                    "release_id": "rel-model-forged",
+                },
+            ),
+        )
+
+        self.assertEqual(resolution.effective_mode, "POLICY_QA")
+        self.assertEqual(
+            resolution.authorized_tools,
+            ("search_bound_policy", "get_evidence_detail"),
+        )
+        self.assertNotIn("get_report_overview", resolution.authorized_tools)
+        self.assertNotIn("release_id", resolution.as_dict())
+
+    def test_policy_keywords_force_policy_retrieval_for_report_question(self):
+        from app.run_lifecycle import StructuredProfileInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="EXPLAIN_RESULT",
+                input=StructuredProfileInput(),
+                idempotency_key="readonly-forced-policy",
+                parent_result_version=None,
+                user_message="北京工业大学203专业组的体检要求是什么？",
+            ),
+            self._context(
+                proposed_capabilities={
+                    "policy_required": False,
+                },
+            ),
+        )
+
+        self.assertTrue(resolution.policy_required)
+        self.assertEqual(resolution.effective_mode, "MIXED_READONLY")
+        self.assertIn("search_bound_policy", resolution.authorized_tools)
+        self.assertIn(
+            "get_candidate_explanation_bundle",
+            resolution.authorized_tools,
+        )
+
+    def test_personal_eligibility_wording_is_detected_without_granting_tools(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="我能不能报考北京工业大学203专业组？2025年招生章程有什么要求？",
+                    province="湖南",
+                    application_year=2025,
+                    category="不限",
+                    batch="不限",
+                    school_ids=("30",),
+                ),
+                idempotency_key="readonly-personal-eligibility",
+            ),
+            self._context(),
+        )
+
+        self.assertTrue(resolution.personal_eligibility_requested)
+        self.assertEqual(
+            resolution.authorized_tools,
+            ("search_bound_policy", "get_evidence_detail"),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

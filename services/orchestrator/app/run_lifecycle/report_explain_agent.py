@@ -817,6 +817,7 @@ class _PolicySearchOutcome:
     bundle: ReportFactBundle
     limitation: str = ""
     failure_reason: str = ""
+    degraded_reason: str = ""
 
 
 class ReportEvidenceRegistry:
@@ -1145,11 +1146,13 @@ class ReportPolicyTool:
                 ),
             )
         diagnostic_limitation = ""
+        diagnostic_degraded_reason = ""
         diagnostics = getattr(result, "diagnostics", None)
         degraded_reason = str(
             getattr(diagnostics, "degraded_reason", "") or ""
         ).strip()
         if degraded_reason:
+            diagnostic_degraded_reason = degraded_reason
             diagnostic_limitation = _policy_degradation_limitation(
                 degraded_reason
             )
@@ -1157,6 +1160,7 @@ class ReportPolicyTool:
             return _empty_policy_outcome(
                 status="NO_EVIDENCE",
                 limitation=diagnostic_limitation,
+                degraded_reason=diagnostic_degraded_reason,
             )
 
         raw_items = getattr(result, "evidence", ())
@@ -1201,6 +1205,7 @@ class ReportPolicyTool:
                     if rejected
                     else ""
                 ),
+            degraded_reason=diagnostic_degraded_reason,
             )
 
         academic_unit_names = await self._academic_unit_names()
@@ -1221,10 +1226,16 @@ class ReportPolicyTool:
                 content_sha256=evidence.content_sha256,
                 excerpt=str(document.excerpt or "").strip(),
                 applicable_candidate_refs=(
-                    self._resolution.candidate_ref,
+                    (self._resolution.candidate_ref,)
+                    if self._resolution.candidate_ref
+                    else ()
                 ),
                 applicable_candidate_labels=(
-                    self._resolution.candidate_labels[:1]
+                    (
+                        self._resolution.candidate_labels[:1]
+                        if self._resolution.candidate_ref
+                        else ()
+                    )
                 ),
             )
             registered = self._registry.register_policy(
@@ -1262,6 +1273,7 @@ class ReportPolicyTool:
                 candidate_major_names=self._candidate_major_names,
             ),
             limitation="；".join(_unique(limitations)),
+            degraded_reason=diagnostic_degraded_reason,
         )
         self._search_cache[effective_query_text] = outcome
         return outcome
@@ -6092,6 +6104,7 @@ def _empty_policy_outcome(
     status: str,
     limitation: str = "",
     failure_reason: str = "",
+    degraded_reason: str = "",
 ) -> _PolicySearchOutcome:
     return _PolicySearchOutcome(
         status=status,
@@ -6102,6 +6115,7 @@ def _empty_policy_outcome(
         ),
         limitation=limitation,
         failure_reason=failure_reason,
+        degraded_reason=degraded_reason,
     )
 
 

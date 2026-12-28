@@ -205,6 +205,7 @@ message ChatMessageView {
   google.protobuf.Timestamp created_at = 6;
   map<string, string> metadata = 7;
   ReportExplanation report_explanation = 8;
+  PolicyAnswer policy_answer = 9;
 }
 
 message ReportExplanationBlock {
@@ -241,6 +242,22 @@ message ReportExplanation {
   repeated string candidate_refs = 5;
   repeated string fact_refs = 6;
   repeated ReportExplanationCitation citations = 7;
+  repeated string limitations = 8;
+  repeated string suggested_followups = 9;
+  repeated ReportExplanationAction suggested_actions = 10;
+  bool degraded = 11;
+  string degradation_reason = 12;
+  string answer = 13;
+}
+
+message PolicyAnswer {
+  string result_version = 1;
+  string run_id = 2;
+  string effective_mode = 3;
+  string schema_version = 4;
+  string status = 5;
+  repeated ReportExplanationBlock blocks = 6;
+  repeated string candidate_refs = 7;
   repeated string limitations = 8;
   repeated string suggested_followups = 9;
   repeated ReportExplanationAction suggested_actions = 10;
@@ -346,6 +363,20 @@ message CancelRunRequest {
   string idempotency_key = 3;
 }
 
+message ReadonlyInquiryClarificationOption {
+  string option_id = 1;
+  string label = 2;
+}
+
+message ReadonlyInquiryClarificationView {
+  int32 schema_version = 1;
+  string reason_code = 2;
+  string question_key = 3;
+  repeated string missing_fields = 4;
+  repeated ReadonlyInquiryClarificationOption options = 5;
+  string question = 6;
+}
+
 message InterruptView {
   string interrupt_id = 1;
   string kind = 2;
@@ -362,6 +393,8 @@ message InterruptView {
   HistoricalDemoView historical_demo = 13;
   IntakeParseView intake_parse = 14;
   GlobalHealthPrerequisiteView global_health_prerequisite = 15;
+  ReadonlyInquiryClarificationView
+      readonly_inquiry_clarification = 16;
 }
 
 message GlobalHealthPolicyClauseView {
@@ -767,6 +800,7 @@ message RunViewReply {
   bool personalized_content_blocked = 23;
   string personalized_content_block_reason = 24;
   ReportExplanation report_explanation = 25;
+  PolicyAnswer policy_answer = 26;
 }
 
 message SessionRunView {
@@ -1011,5 +1045,6 @@ message RunEvent {
     PolicyEvidenceResult policy_evidence = 13;
     FormalResultSummary formal_result = 14;
     ReportExplanation report_explanation = 15;
+    PolicyAnswer policy_answer = 16;
   }
 }

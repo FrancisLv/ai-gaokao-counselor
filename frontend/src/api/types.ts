@@ -110,7 +110,8 @@ export interface InterruptView {
     | "INTAKE_ASK"
     | "PROFILE_CONFIRM"
     | "BACKFILL_ASK"
-    | "GLOBAL_HEALTH_PREREQUISITE";
+    | "GLOBAL_HEALTH_PREREQUISITE"
+    | "READONLY_INQUIRY_CLARIFY";
   state: string;
   profileVersion?: string;
   fields?: Record<string, ProfileFieldView>;
@@ -123,6 +124,21 @@ export interface InterruptView {
     messageKey: string;
   }>;
   globalHealthPrerequisite?: GlobalHealthPrerequisiteView;
+  readonlyInquiryClarification?: ReadonlyInquiryClarification;
+}
+
+export interface ReadonlyInquiryClarificationOption {
+  optionId: string;
+  label: string;
+}
+
+export interface ReadonlyInquiryClarification {
+  schemaVersion: number;
+  reasonCode: string;
+  questionKey: string;
+  missingFields: string[];
+  options: ReadonlyInquiryClarificationOption[];
+  question: string;
 }
 
 export interface GlobalHealthPolicyClauseView {
@@ -598,6 +614,49 @@ export interface ReportExplanation {
   answer: string;
 }
 
+export type PolicyAnswerStatus =
+  | "ANSWERED"
+  | "PARTIAL_ANSWERED"
+  | "INSUFFICIENT_EVIDENCE"
+  | "HANDOFF_REQUIRED"
+  | "OUT_OF_SCOPE"
+  | "REFUSED"
+  | "FAILED";
+
+export interface PolicyAnswerBlock {
+  kind:
+    | "POLICY_EXPLANATION"
+    | "STRUCTURED_FACT"
+    | "BOUNDARY_NOTICE";
+  text: string;
+  factRefs?: string[];
+  evidenceIds?: string[];
+}
+
+export interface PolicyAnswerAction {
+  kind: string;
+  label: string;
+  messageText?: string;
+  handoffId?: string;
+  expiresAt?: string;
+}
+
+export interface PolicyAnswer {
+  resultVersion: string;
+  runId: string;
+  effectiveMode: "POLICY_QA" | string;
+  schemaVersion: string;
+  status: PolicyAnswerStatus;
+  blocks: PolicyAnswerBlock[];
+  candidateRefs?: string[];
+  limitations?: string[];
+  suggestedFollowups?: string[];
+  suggestedActions?: PolicyAnswerAction[];
+  degraded: boolean;
+  degradationReason?: string;
+  answer: string;
+}
+
 export interface RunView {
   runId: string;
   sessionId: string;
@@ -625,6 +684,7 @@ export interface RunView {
   expiresAt?: string;
   conversationAnswer?: string;
   reportExplanation?: ReportExplanation;
+  policyAnswer?: PolicyAnswer;
   personalizedContentBlocked?: boolean;
   personalizedContentBlockReason?: string;
 }
@@ -633,11 +693,12 @@ export interface PolicyQueryForm {
   queryText: string;
   province: string;
   applicationYear: number;
-  category: "物理类" | "历史类" | "不限";
-  batch: "本科批" | "不限";
+  category: "物理类" | "历史类" | "不限" | "";
+  batch: "本科批" | "不限" | "";
   schoolIds: string;
   documentTypes: string;
   mode: "hybrid" | "vector" | "keyword";
+  sessionId?: string;
 }
 
 export interface RunEvent {
@@ -668,6 +729,7 @@ export interface ChatMessageView {
   createdAt?: string;
   metadata?: Record<string, string>;
   reportExplanation?: ReportExplanation;
+  policyAnswer?: PolicyAnswer;
 }
 
 export interface SessionSummary {

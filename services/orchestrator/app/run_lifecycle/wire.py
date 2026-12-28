@@ -109,6 +109,13 @@ def populate_interrupt(
             global_health,
             target.global_health_prerequisite,
         )
+    clarification = payload.get("clarification")
+    if isinstance(clarification, dict):
+        populate_readonly_inquiry_clarification(
+            target.readonly_inquiry_clarification,
+            clarification,
+            question=str(payload.get("question") or ""),
+        )
     if created_at is not None:
         target.created_at.FromDatetime(created_at)
     if expires_at is not None:
@@ -144,6 +151,34 @@ def populate_global_health_prerequisite(
     payload: dict[str, Any],
 ) -> None:
     ParseDict(payload, target)
+
+
+def populate_readonly_inquiry_clarification(
+    target,
+    payload: dict[str, Any],
+    *,
+    question: str = "",
+) -> None:
+    target.schema_version = int(
+        payload.get("schema_version") or 1
+    )
+    target.reason_code = str(
+        payload.get("reason_code") or ""
+    )
+    target.question_key = str(
+        payload.get("question_key") or ""
+    )
+    target.missing_fields.extend(
+        str(item)
+        for item in payload.get("missing_fields") or ()
+    )
+    for raw in payload.get("options") or ():
+        if not isinstance(raw, dict):
+            continue
+        item = target.options.add()
+        item.option_id = str(raw.get("option_id") or "")
+        item.label = str(raw.get("label") or "")
+    target.question = question
 
 
 def populate_interrupt_from_event(target, payload: dict[str, Any]) -> None:

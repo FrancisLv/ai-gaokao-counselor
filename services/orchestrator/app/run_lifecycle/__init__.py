@@ -25,6 +25,7 @@ from app.run_lifecycle.models import (
     InterruptView,
     NaturalLanguageInput,
     NaturalLanguageAnswer,
+    PolicyAnswerView,
     PolicyQaInput,
     RegionAnswer,
     RejectOrEditProfileAnswer,
@@ -51,6 +52,14 @@ from app.run_lifecycle.models import (
     WishlistDraftGroup,
     WishlistSummary,
 )
+from app.run_lifecycle.readonly_inquiry import (
+    ReadonlyInquiryError,
+    ReadonlyInquiryResolution,
+    ReadonlyInquiryResolver,
+    ReadonlySchool,
+    ReadonlyScopeOption,
+    TrustedReadonlyContext,
+)
 from app.run_lifecycle.service import RunLifecycle
 
 __all__ = [
@@ -73,6 +82,7 @@ __all__ = [
     "GlobalHealthPrerequisiteAnswer",
     "GlobalHealthPrerequisiteView",
     "GlobalHealthQuestionView",
+    "PolicyAnswerView",
     "PolicyQaInput",
     "PublishFormalResultCommand",
     "RegionAnswer",
@@ -81,6 +91,11 @@ __all__ = [
     "ReportExplanationBlockView",
     "ReportExplanationCitationView",
     "ReportExplanationView",
+    "ReadonlyInquiryError",
+    "ReadonlyInquiryResolution",
+    "ReadonlyInquiryResolver",
+    "ReadonlySchool",
+    "ReadonlyScopeOption",
     "ResultReference",
     "ResumeRunCommand",
     "RunEvent",
@@ -91,6 +106,7 @@ __all__ = [
     "SessionRunSummary",
     "StructuredProfileInput",
     "SubmitRunCommand",
+    "TrustedReadonlyContext",
     "WishlistDraft",
     "WishlistDraftReadResult",
     "WishlistHistoryReadResult",

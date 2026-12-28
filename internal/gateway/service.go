@@ -449,9 +449,14 @@ func (s *Service) CreatePolicyQuery(
 	if err != nil {
 		return nil, err
 	}
+	status := receiptStatus(reply)
+	if reply.GetAccepted() &&
+		reply.GetState() == orchestratorv1.RunState_WAITING_HITL {
+		status = "interrupted"
+	}
 	return &gatewayv1.CreatePolicyQueryReply{
 		SessionId: reply.GetSessionId(),
-		Status:    receiptStatus(reply),
+		Status:    status,
 		RunId:     reply.GetRunId(),
 	}, nil
 }

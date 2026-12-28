@@ -4,11 +4,13 @@ import { computed, nextTick, ref, watch } from "vue";
 import type {
   FormalReportSection,
   ProfileFieldView,
+  PolicyAnswerAction,
   ReportExplanationAction,
 } from "./api/types";
 import GlobalHealthPolicyClauses from "./components/GlobalHealthPolicyClauses.vue";
 import ReportCard from "./components/ReportCard.vue";
 import ReportExplanationCard from "./components/ReportExplanationCard.vue";
+import PolicyAnswerCard from "./components/PolicyAnswerCard.vue";
 import HistoricalScope from "./components/HistoricalScope.vue";
 import ProfileIntakeForm from "./components/ProfileIntakeForm.vue";
 import WorkspaceSidebar from "./components/WorkspaceSidebar.vue";
@@ -36,6 +38,7 @@ const riskOptions = ["均衡", "偏冲刺", "偏稳妥"];
 
 const isWelcome = computed(() => chat.stage === "welcome");
 const hasReport = computed(() => Boolean(chat.reportRun?.formalResult));
+const isPolicyMode = computed(() => Boolean(chat.policyMode));
 const showComposer = computed(
   () =>
     !["welcome", "preferences", "region", "running"].includes(
@@ -44,7 +47,9 @@ const showComposer = computed(
     !["backfill", "global-health", "blocked"].includes(chat.stage) &&
     (chat.stage !== "confirm" || chat.canAnswerIntake) &&
     !chat.intakeFormVisible &&
-    (chat.stage !== "failed" || hasReport.value),
+    (chat.stage !== "failed" ||
+      hasReport.value ||
+      isPolicyMode.value),
 );
 const reportSections = computed(
   () => chat.reportRun?.formalResult?.report.sections ?? [],
@@ -300,6 +305,11 @@ function choosePrompt(text: string): void {
   chat.startConversation(text);
 }
 
+function startPolicyQuery(): void {
+  chat.startPolicyQuery();
+  void nextTick(() => composerInput.value?.focus());
+}
+
 function useExplanationFollowUp(text: string): void {
   chat.askExplanationFollowUp(text);
   void nextTick(() => composerInput.value?.focus());
@@ -307,6 +317,11 @@ function useExplanationFollowUp(text: string): void {
 
 function useExplanationAction(action: ReportExplanationAction): void {
   chat.applyExplanationAction(action);
+  void nextTick(() => composerInput.value?.focus());
+}
+
+function usePolicyAnswerAction(action: PolicyAnswerAction): void {
+  chat.applyPolicyAnswerAction(action);
   void nextTick(() => composerInput.value?.focus());
 }
 
@@ -453,8 +468,19 @@ function showConfirmationField(
     <main class="chat-main">
       <header class="chat-topbar">
         <div>
-          <strong>{{ isWelcome ? "新的志愿规划" : `${chat.province || "报考范围"}志愿方案` }}</strong>
-          <small>
+          <strong>
+            {{
+              isWelcome
+                ? "新的志愿规划"
+                : isPolicyMode
+                  ? "招生章程问答"
+                  : `${chat.province || "报考范围"}志愿方案`
+            }}
+          </strong>
+          <small v-if="isPolicyMode">
+            按学校和报考年份查询已发布招生章程
+          </small>
+          <small v-else>
             {{ chat.province || "待确认省份" }} ·
             {{ chat.applicationYear || "待确认年份" }} ·
             {{ chat.batch || "待确认批次" }}
@@ -491,6 +517,10 @@ function showConfirmationField(
           >
             <b>我还没想好专业方向</b>
             <span>先聊兴趣和城市偏好</span>
+          </button>
+          <button type="button" @click="startPolicyQuery">
+            <b>直接问招生章程</b>
+            <span>按学校和年份查政策限制</span>
           </button>
         </div>
       </div>
@@ -533,6 +563,20 @@ function showConfirmationField(
                 :explanation="message.explanation"
                 @follow-up="useExplanationFollowUp"
                 @action="useExplanationAction"
+              />
+            </div>
+            <div
+              v-else-if="
+                message.kind !== 'RESULT' &&
+                message.policyAnswer
+              "
+              class="chat-message assistant"
+            >
+              <div class="avatar">愿</div>
+              <PolicyAnswerCard
+                :policy-answer="message.policyAnswer"
+                @follow-up="useExplanationFollowUp"
+                @action="usePolicyAnswerAction"
               />
             </div>
             <div
@@ -768,7 +812,12 @@ function showConfirmationField(
           <div v-if="chat.stage === 'running'" class="chat-message assistant">
             <div class="avatar">愿</div>
             <div class="progress-card">
-              <template v-if="chat.run?.taskKind === 'EXPLAIN_RESULT'">
+              <template v-if="chat.run?.taskKind === 'POLICY_QA'">
+                <div class="progress-row"><span class="status-dot done"></span>已确认学校和报考年份</div>
+                <div class="progress-row"><span class="status-dot done"></span>正在检索当前版本招生章程</div>
+                <div class="progress-row"><span class="status-dot active"></span>正在核对回答依据与边界</div>
+              </template>
+              <template v-else-if="chat.run?.taskKind === 'EXPLAIN_RESULT'">
                 <div class="progress-row"><span class="status-dot done"></span>已绑定当前报告版本</div>
                 <div class="progress-row"><span class="status-dot done"></span>正在核对报告结构、风险与待核验数据</div>
                 <div class="progress-row"><span class="status-dot active"></span>正在校验结构化解释</div>
@@ -1201,7 +1250,13 @@ function showConfirmationField(
           ref="composerInput"
           v-model="chat.prompt"
           aria-label="输入消息"
-          :placeholder="hasReport ? '继续询问报告，或输入「不要武汉」「只看计算机」「更稳一点」…' : '继续回答问题，或补充你的偏好…'"
+          :placeholder="
+            isPolicyMode
+              ? '输入学校、年份和想查的招生章程问题…'
+              : hasReport
+                ? '继续询问报告，或输入「不要武汉」「只看计算机」「更稳一点」…'
+                : '继续回答问题，或补充你的偏好…'
+          "
           rows="1"
           @keydown.enter.exact.prevent="submitPrompt"
         />

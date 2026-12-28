@@ -15,6 +15,7 @@ import (
 
 type fakeRunClient struct {
 	submitReq             *orchestratorv1.SubmitRunRequest
+	submitReply           *orchestratorv1.RunReceiptReply
 	resumeReq             *orchestratorv1.ResumeRunRequest
 	resumeKeys            []string
 	getReq                *orchestratorv1.GetRunRequest
@@ -56,6 +57,9 @@ func (f *fakeRunClient) SubmitRun(
 ) (*orchestratorv1.RunReceiptReply, error) {
 	f.submitReq = req
 	f.submitMeta, _ = metadata.FromOutgoingContext(ctx)
+	if f.submitReply != nil {
+		return f.submitReply, nil
+	}
 	return &orchestratorv1.RunReceiptReply{
 		Accepted:  true,
 		RunId:     "00000000-0000-0000-0000-000000000001",
@@ -567,6 +571,36 @@ func TestCreatePolicyQueryUsesTypedPolicyInput(t *testing.T) {
 	}
 	if reply.GetRunId() == "" {
 		t.Fatal("CreatePolicyQuery 未返回 run_id")
+	}
+}
+
+func TestCreatePolicyQueryReturnsInterruptedForClarification(t *testing.T) {
+	client := &fakeRunClient{
+		submitReply: &orchestratorv1.RunReceiptReply{
+			Accepted:     true,
+			RunId:        "00000000-0000-0000-0000-000000000011",
+			SessionId:    "00000000-0000-0000-0000-000000000012",
+			State:        orchestratorv1.RunState_WAITING_HITL,
+			Stage:        "READONLY_INQUIRY_CLARIFY",
+			StateVersion: 2,
+		},
+	}
+	svc := NewService(client)
+	ctx := trustedContext("principal-policy")
+
+	reply, err := svc.CreatePolicyQuery(
+		ctx,
+		&gatewayv1.CreatePolicyQueryRequest{
+			QueryText:      "北京工业大学招生章程有哪些要求？",
+			SchoolIds:      []string{"30"},
+			IdempotencyKey: "policy-clarify-submit",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.GetStatus() != "interrupted" {
+		t.Fatalf("status = %q", reply.GetStatus())
 	}
 }
 

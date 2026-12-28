@@ -925,6 +925,7 @@ class GlobalHealthPrerequisiteGateTests(RunLifecyclePostgresTest):
                     application_year=2025,
                     category="物理类",
                     batch="本科批",
+                    school_ids=("1001",),
                 ),
                 idempotency_key="policy-stopped-query",
             )

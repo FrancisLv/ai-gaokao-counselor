@@ -359,6 +359,25 @@ describe("conversation-first plan flow", () => {
     wrapper.unmount();
   });
 
+  it("opens a direct policy-question entry without starting profile intake", async () => {
+    const wrapper = mount(App);
+
+    const policyButton = wrapper
+      .findAll(".welcome-prompts button")
+      .find((button) => button.text().includes("直接问招生章程"));
+    expect(policyButton).toBeTruthy();
+    await policyButton!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("请直接输入想查询的招生章程问题");
+    expect(
+      wrapper
+        .get('textarea[aria-label="输入消息"]')
+        .attributes("placeholder"),
+    ).toContain("招生章程");
+    wrapper.unmount();
+  });
+
   it("interprets wanting to study physics as a major interest, not a category", async () => {
     vi.stubGlobal(
       "fetch",

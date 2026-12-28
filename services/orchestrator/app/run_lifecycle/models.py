@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, NotRequired, TypedDict
 from uuid import UUID
@@ -157,6 +157,25 @@ class PolicyEvidencePayload(TypedDict, total=False):
     relevance_filtered_candidates: int
     relevance_policy_version: str | None
     evidence: list[PolicyEvidenceItemPayload]
+
+
+class PolicyAnswerPayload(TypedDict, total=False):
+    result_version: str
+    result_kind: str
+    run_id: str
+    effective_mode: str
+    schema_version: str
+    status: str
+    blocks: list[dict[str, Any]]
+    candidate_refs: list[str]
+    fact_refs: list[str]
+    citations: list[dict[str, Any]]
+    limitations: list[str]
+    suggested_followups: list[str]
+    suggested_actions: list[dict[str, Any]]
+    degraded: bool
+    degradation_reason: str
+    answer: str
 
 
 class FormalResultPayload(TypedDict):
@@ -370,6 +389,7 @@ class ChatMessage:
     metadata: dict[str, Any]
     created_at: datetime
     explanation: "ReportExplanationView | None" = None
+    policy_answer: "PolicyAnswerView | None" = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,6 +419,8 @@ class ReportExplanationActionView:
     kind: str
     label: str
     message_text: str = ""
+    handoff_id: str = ""
+    expires_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,6 +432,23 @@ class ReportExplanationView:
     candidate_refs: tuple[str, ...]
     fact_refs: tuple[str, ...]
     citations: tuple[ReportExplanationCitationView, ...]
+    limitations: tuple[str, ...]
+    suggested_followups: tuple[str, ...]
+    suggested_actions: tuple[ReportExplanationActionView, ...]
+    degraded: bool
+    degradation_reason: str
+    answer: str
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyAnswerView:
+    result_version: UUID
+    run_id: UUID
+    effective_mode: str
+    schema_version: str
+    status: str
+    blocks: tuple[ReportExplanationBlockView, ...]
+    candidate_refs: tuple[str, ...]
     limitations: tuple[str, ...]
     suggested_followups: tuple[str, ...]
     suggested_actions: tuple[ReportExplanationActionView, ...]
@@ -579,6 +618,7 @@ class RunView:
     result_payload: (
         AlgorithmPreviewPayload
         | PolicyEvidencePayload
+        | PolicyAnswerPayload
         | FormalResultPayload
         | ExplainResultPayload
         | None
@@ -592,6 +632,8 @@ class RunView:
     personalized_content_blocked: bool = False
     personalized_content_block_reason: str = ""
     report_explanation: ReportExplanationView | None = None
+    policy_answer: PolicyAnswerView | None = None
+    runtime_resolution: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

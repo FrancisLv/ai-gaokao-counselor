@@ -533,6 +533,89 @@ func TestGetRunReturnsPolicyEvidenceThroughHTTP(t *testing.T) {
 	}
 }
 
+func TestGetRunReturnsPolicyAnswerThroughHTTP(t *testing.T) {
+	client := &fakeRunClient{
+		getReply: &orchestratorv1.RunViewReply{
+			RunId:        "00000000-0000-0000-0000-000000000001",
+			SessionId:    "00000000-0000-0000-0000-000000000002",
+			TaskKind:     orchestratorv1.TaskKind_POLICY_QA,
+			State:        orchestratorv1.RunState_SUCCEEDED,
+			Stage:        "POLICY_ANSWER_READY",
+			StateVersion: 3,
+			ReleaseId:    "rel-policy",
+			Result: &orchestratorv1.ResultReference{
+				ResultVersion: "00000000-0000-0000-0000-000000000003",
+				ResultKind:    "POLICY_ANSWER",
+			},
+			PolicyAnswer: &orchestratorv1.PolicyAnswer{
+				ResultVersion: "00000000-0000-0000-0000-000000000003",
+				RunId:         "00000000-0000-0000-0000-000000000001",
+				EffectiveMode: "POLICY_QA",
+				SchemaVersion: "readonly-inquiry-answer-v1",
+				Status:        "ANSWERED",
+				Blocks: []*orchestratorv1.ReportExplanationBlock{
+					{
+						Kind: "POLICY_EXPLANATION",
+						Text: "色弱考生不得报考医学类专业。",
+					},
+					{
+						Kind: "BOUNDARY_NOTICE",
+						Text: "以上仅说明招生章程要求，不代表判断个人是否符合报考条件。",
+					},
+				},
+				Limitations: []string{
+					"以上仅说明招生章程要求，不代表判断个人是否符合报考条件。",
+				},
+				Answer: "色弱考生不得报考医学类专业。",
+			},
+		},
+	}
+	ts := newGatewayHTTPServer(t, client)
+	req, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/runs/00000000-0000-0000-0000-000000000001",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateRequest(req, "principal-policy")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var got map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	answer, ok := got["policyAnswer"].(map[string]any)
+	if !ok {
+		t.Fatalf("policyAnswer = %#v", got["policyAnswer"])
+	}
+	if answer["status"] != "ANSWERED" ||
+		answer["effectiveMode"] != "POLICY_QA" {
+		t.Fatalf("policyAnswer = %#v", answer)
+	}
+	blocks, _ := answer["blocks"].([]any)
+	if len(blocks) != 2 {
+		t.Fatalf("blocks = %#v", answer["blocks"])
+	}
+	for _, raw := range blocks {
+		block, _ := raw.(map[string]any)
+		if refs, _ := block["factRefs"].([]any); len(refs) > 0 {
+			t.Fatalf("leaked factRefs: %#v", block)
+		}
+		if ids, _ := block["evidenceIds"].([]any); len(ids) > 0 {
+			t.Fatalf("leaked evidenceIds: %#v", block)
+		}
+	}
+}
+
 func TestCancelRunReturnsReceiptThroughHTTP(t *testing.T) {
 	client := &fakeRunClient{}
 	ts := newGatewayHTTPServer(t, client)

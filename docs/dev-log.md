@@ -18520,3 +18520,37 @@ ADR、实施契约、评测契约和四张 GitHub tickets。本轮只完成文�
 - 核对 ADR、实施契约和评测契约的链接、字段编号和阶段范围一致；
 - 核对 GitHub 父 issue 下存在 #147～#150 四个子 issue，阻塞关系与阶段顺序一致；
 - 本轮没有运行应用测试或真实模型；代码实施由 #147 起按依赖推进。
+
+## 557. 实施 #147：统一只读裁决与独立政策问答
+
+**日期与范围**：2026-12-28。按 `docs/specs/readonly-inquiry-agent.md` 完成第一阶段，
+新增独立政策问答的受控输入、检索、回答、澄清与前端展示；不新增 `TaskKind`，不把
+客户端或模型输入当作模式、release、对象或工具授权。
+
+### 实现
+
+- 新增 `ReadonlyInquiryResolver` / `TrustedReadonlyContext`：确定性识别 `POLICY_QA`、
+  `REPORT_EXPLANATION`、`MIXED_READONLY`，按模式生成只读工具闭集；多学校、同名歧义、
+  缺学校/年份/必要适用域时只返回结构化澄清，不执行工具。
+- 前向迁移 `155_readonly_inquiry_agent.sql`：增加服务端独占的
+  `run.runtime_resolution`，允许 `POLICY_ANSWER` 和 `READONLY_INQUIRY_CLARIFY`，
+  并建立供第三阶段使用的 `run_handoff` 表；历史 `POLICY_EVIDENCE` 保持只读兼容。
+- `RunLifecycle`：`POLICY_QA` 先解析学校、年份和适用域，缺信息时直接进入
+  `WAITING_HITL`；回答后就地恢复同一 run，持久化不可变 `POLICY_ANSWER`，保存用户问题与
+  assistant 回答；assistant 消息 metadata 仅记录 `result_kind/result_version`。
+- 新增 `PolicyAnswerAgent`：政策关键词强制先执行绑定检索；无证据不调用回答模型；
+  模型不可用、预算/调用失败或输出越界时回退为确定性章程摘录；始终保留“仅说明通用要求、
+  不判断个人资格”的边界，不输出 PASS/FAIL、录取保证、候选或概率。
+- Proto、gateway 与前端：新增 `PolicyAnswer`、`RunViewReply.policy_answer=26`、
+  `ChatMessageView.policy_answer=9`、结构化只读澄清视图；补充 `PolicyAnswerCard`
+  和独立招生章程入口。用户侧块只含正文，不返回内部 `fact_refs/evidence_ids/citations`。
+
+### 验证
+
+- resolver 8 项、`test_policy_qa_lifecycle` 15 项、gRPC transport 3 项、
+  `test_run_lifecycle_migration` 8 项、gateway 定向测试和 Go 全仓 `build/check/test`
+  均通过；
+- `make py-check py-test` 通过（811 项，49 项需外部测试库按预期跳过）；
+- 前端全量 292 项测试与 `vue-tsc --noEmit` 通过；
+- 额外验证了真实模型约束下的硬性要求回答、模型不可用/非法输出回退、无证据不调用模型、
+  跨主体/跨 session/跨 release 拒绝和历史 `POLICY_EVIDENCE` 回放。

@@ -124,7 +124,7 @@ service Gateway {
     option (google.api.http) = { post: "/v1/plans" body: "*" };
   }
 
-  // 提交一次政策证据检索；不生成最终政策答案。
+  // 提交一次受控只读政策问答；需要澄清时返回 interrupted。
   rpc CreatePolicyQuery(CreatePolicyQueryRequest)
       returns (CreatePolicyQueryReply) {
     option (google.api.http) = {

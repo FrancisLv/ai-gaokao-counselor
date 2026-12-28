@@ -9,7 +9,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, AsyncIterator, Protocol
 from uuid import UUID, uuid4
@@ -114,6 +114,7 @@ from app.run_lifecycle.models import (
     InterruptView,
     NaturalLanguageInput,
     NaturalLanguageAnswer,
+    PolicyAnswerView,
     PolicyQaInput,
     RegionAnswer,
     ReportExplanationView,
@@ -163,6 +164,20 @@ from app.run_lifecycle.release_runtime import (
 from app.run_lifecycle.report_explanation import (
     build_deterministic_report_explanation,
     normalize_report_explanation_view,
+)
+from app.run_lifecycle.policy_answer import (
+    PolicyAnswerAgent,
+    normalize_policy_answer_view,
+)
+from app.run_lifecycle.readonly_inquiry import (
+    READONLY_INQUIRY_RESOLVER_VERSION,
+    READONLY_INQUIRY_SCHEMA_VERSION,
+    ReadonlyInquiryError,
+    ReadonlyInquiryResolution,
+    ReadonlyInquiryResolver,
+    ReadonlySchool,
+    ReadonlyScopeOption,
+    TrustedReadonlyContext,
 )
 from app.run_lifecycle.report_explain_agent import (
     ReportExplanationAgent,
@@ -651,15 +666,7 @@ class RunLifecycle:
         if command.task_kind == "EXPLAIN_RESULT" and not command.user_message.strip():
             raise RunLifecycleError("MESSAGE_REQUIRED")
         if isinstance(command.input, PolicyQaInput):
-            if not command.input.query_text.strip():
-                raise RunLifecycleError("RETRIEVAL_QUERY_REQUIRED")
-            if (
-                command.input.application_year is None
-                or not command.input.province
-                or not command.input.category
-                or not command.input.batch
-            ):
-                raise RunLifecycleError("RETRIEVAL_SCOPE_REQUIRED")
+            self._validate_policy_qa_input(command.input)
         request_payload = self._submit_request_payload(command)
         request_hash = self._request_hash(request_payload)
         scope_key = f"session:{command.session_id}" if command.session_id else "session:new"
@@ -814,6 +821,53 @@ class RunLifecycle:
                             "EXPLAIN_RESULT_IN_PROGRESS",
                             _EXPLAIN_RESULT_IN_PROGRESS_MESSAGE,
                         )
+                runtime_resolution: dict[str, Any] = {}
+                task_input_payload: dict[str, Any] = asdict(
+                    command.input
+                )
+                readonly_resolution: ReadonlyInquiryResolution | None = None
+                if (
+                    command.task_kind == "POLICY_QA"
+                    and isinstance(command.input, PolicyQaInput)
+                ):
+                    try:
+                        readonly_resolution = (
+                            await self._resolve_readonly_policy_query(
+                                conn,
+                                command=command,
+                                session_id=session_id,
+                                release_id=release,
+                                policy_input=command.input,
+                            )
+                        )
+                    except ReadonlyInquiryError as exc:
+                        raise RunLifecycleError(
+                            exc.reason,
+                            str(exc),
+                        ) from exc
+                    runtime_resolution = readonly_resolution.as_dict()
+                    if readonly_resolution.clarification is None:
+                        task_input_payload = (
+                            self._normalized_policy_qa_task_input(
+                                command.input,
+                                readonly_resolution,
+                            )
+                        )
+                readonly_clarification = (
+                    readonly_resolution is not None
+                    and readonly_resolution.clarification is not None
+                )
+                initial_state = (
+                    "WAITING_HITL"
+                    if readonly_clarification
+                    else "QUEUED"
+                )
+                initial_stage = (
+                    "READONLY_INQUIRY_CLARIFY"
+                    if readonly_clarification
+                    else "INTAKE"
+                )
+                initial_state_version = 2 if readonly_clarification else 1
                 run_id = uuid4()
                 await conn.execute(
                     """
@@ -821,11 +875,11 @@ class RunLifecycle:
                         run_id, session_id, principal_id, parent_result_version,
                         task_kind, task_input,
                         state, stage, state_version, release_id,
-                        data_revision_set_id
+                        data_revision_set_id, runtime_resolution
                     )
                     VALUES (
                         %s, %s, %s, %s, %s, %s,
-                        'QUEUED', 'INTAKE', 1, %s, %s
+                        %s, %s, %s, %s, %s, %s
                     )
                     """,
                     (
@@ -834,14 +888,24 @@ class RunLifecycle:
                         command.principal_id,
                         command.parent_result_version,
                         command.task_kind,
-                        Jsonb(asdict(command.input)),
+                        Jsonb(task_input_payload),
+                        initial_state,
+                        initial_stage,
+                        initial_state_version,
                         release,
                         data_revision_set_id,
+                        Jsonb(runtime_resolution),
                     ),
                 )
-                if command.user_message.strip() and not any(
+                initial_user_message = command.user_message.strip()
+                if (
+                    not initial_user_message
+                    and isinstance(command.input, PolicyQaInput)
+                ):
+                    initial_user_message = command.input.query_text.strip()
+                if initial_user_message and not any(
                     message.role == "USER"
-                    and message.content.strip() == command.user_message.strip()
+                    and message.content.strip() == initial_user_message
                     for message in command.messages
                 ):
                     await self._store_messages(
@@ -855,7 +919,7 @@ class RunLifecycle:
                                 ),
                                 role="USER",
                                 kind="TEXT",
-                                content=command.user_message.strip(),
+                                content=initial_user_message,
                             ),
                         ),
                     )
@@ -871,29 +935,56 @@ class RunLifecycle:
                     command=command,
                     run_id=run_id,
                 )
-                await conn.execute(
-                    """
-                    INSERT INTO run_event (
-                        run_id, event_seq, event_type, stage, state_version,
-                        payload_version, payload
+                if readonly_clarification:
+                    assert readonly_resolution is not None
+                    assert readonly_resolution.clarification is not None
+                    await self._store_readonly_clarification(
+                        conn,
+                        run_id=run_id,
+                        session_id=session_id,
+                        release_id=release,
+                        resolution=readonly_resolution,
+                        user_message=initial_user_message,
                     )
-                    VALUES (%s, 1, 'STATE_CHANGED', 'INTAKE', 1, 1, %s)
-                    """,
-                    (
-                        run_id,
-                        Jsonb({"from_state": None, "to_state": "QUEUED"}),
-                    ),
-                )
-                receipt = RunReceipt(
-                    accepted=True,
-                    reason=None,
-                    run_id=run_id,
-                    session_id=session_id,
-                    state="QUEUED",
-                    stage="INTAKE",
-                    state_version=1,
-                    first_event_seq=1,
-                )
+                    receipt = RunReceipt(
+                        accepted=True,
+                        reason=None,
+                        run_id=run_id,
+                        session_id=session_id,
+                        state="WAITING_HITL",
+                        stage="READONLY_INQUIRY_CLARIFY",
+                        state_version=2,
+                        first_event_seq=1,
+                    )
+                else:
+                    await conn.execute(
+                        """
+                        INSERT INTO run_event (
+                            run_id, event_seq, event_type, stage, state_version,
+                            payload_version, payload
+                        )
+                        VALUES (%s, 1, 'STATE_CHANGED', 'INTAKE', 1, 1, %s)
+                        """,
+                        (
+                            run_id,
+                            Jsonb(
+                                {
+                                    "from_state": None,
+                                    "to_state": "QUEUED",
+                                }
+                            ),
+                        ),
+                    )
+                    receipt = RunReceipt(
+                        accepted=True,
+                        reason=None,
+                        run_id=run_id,
+                        session_id=session_id,
+                        state="QUEUED",
+                        stage="INTAKE",
+                        state_version=1,
+                        first_event_seq=1,
+                    )
                 await self._save_receipt(
                     conn,
                     principal_id=command.principal_id,
@@ -905,7 +996,7 @@ class RunLifecycle:
                     target_run_id=run_id,
                 )
                 accepted_receipt = receipt
-            if self._auto_profile:
+            if self._auto_profile and accepted_receipt.state == "QUEUED":
                 await self._ensure_profile_runtime()
                 await self._process_profile_run(run_id)
             return accepted_receipt
@@ -925,6 +1016,7 @@ class RunLifecycle:
                            r.confirmed_profile_version,
                            r.parent_result_version,
                            r.active_execution_remaining_ms, r.cancel_requested_at,
+                           r.runtime_resolution,
                            r.result_version, r.result_kind,
                            rr.payload AS result_payload,
                            package.package_sha256,
@@ -1042,6 +1134,7 @@ class RunLifecycle:
                 )
             conversation_answer = None
             report_explanation = None
+            policy_answer = None
             if (
                 not personalized_content_blocked
                 and result is not None
@@ -1070,6 +1163,18 @@ class RunLifecycle:
                     )
                     if report_explanation is not None:
                         conversation_answer = report_explanation.answer
+            if (
+                not personalized_content_blocked
+                and result is not None
+                and result.result_kind == "POLICY_ANSWER"
+            ):
+                result_payload = row["result_payload"] or {}
+                policy_answer = normalize_policy_answer_view(
+                    result_version=result.result_version,
+                    run_id=row["run_id"],
+                    payload=result_payload,
+                )
+                conversation_answer = policy_answer.answer
             current_interrupt = None
             if row["interrupt_id"] is not None:
                 current_interrupt = InterruptView(
@@ -1114,11 +1219,15 @@ class RunLifecycle:
                     else None
                 ),
                 report_explanation=report_explanation,
+                policy_answer=policy_answer,
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
                 expires_at=row["expires_at"],
                 personalized_content_blocked=personalized_content_blocked,
                 personalized_content_block_reason=content_block_reason,
+                runtime_resolution=dict(
+                    row.get("runtime_resolution") or {}
+                ),
             )
         finally:
             await conn.close()
@@ -1225,7 +1334,11 @@ class RunLifecycle:
                            explanation_result.payload
                                AS explanation_payload,
                            message_run.parent_result_version
-                               AS explanation_parent_result_version
+                               AS explanation_parent_result_version,
+                           policy_answer_result.result_version
+                               AS policy_answer_result_version,
+                           policy_answer_result.payload
+                               AS policy_answer_payload
                     FROM chat_message message
                     LEFT JOIN run message_run
                       ON message_run.run_id = message.run_id
@@ -1234,6 +1347,11 @@ class RunLifecycle:
                      AND explanation_result.result_kind = 'EXPLAIN_RESULT'
                      AND explanation_result.result_version::text =
                          message.metadata ->> 'explanation_result_version'
+                    LEFT JOIN run_result policy_answer_result
+                      ON policy_answer_result.run_id = message.run_id
+                     AND policy_answer_result.result_kind = 'POLICY_ANSWER'
+                     AND policy_answer_result.result_version::text =
+                         message.metadata ->> 'result_version'
                     WHERE message.session_id = %s
                     ORDER BY message.message_seq
                     """,
@@ -1285,6 +1403,7 @@ class RunLifecycle:
                 ):
                     continue
                 explanation = None
+                policy_answer = None
                 content = row["content"]
                 if (
                     row["explanation_result_version"] is not None
@@ -1314,6 +1433,21 @@ class RunLifecycle:
                     )
                     if explanation is not None:
                         content = explanation.answer
+                if (
+                    row["policy_answer_result_version"] is not None
+                    and row["policy_answer_payload"] is not None
+                    and row["run_id"] is not None
+                ):
+                    policy_answer = normalize_policy_answer_view(
+                        result_version=row[
+                            "policy_answer_result_version"
+                        ],
+                        run_id=row["run_id"],
+                        payload=dict(
+                            row["policy_answer_payload"] or {}
+                        ),
+                    )
+                    content = policy_answer.answer
                 messages.append(
                     ChatMessage(
                         message_id=row["message_id"],
@@ -1325,6 +1459,7 @@ class RunLifecycle:
                         metadata=dict(row["metadata"] or {}),
                         created_at=row["created_at"],
                         explanation=explanation,
+                        policy_answer=policy_answer,
                     )
                 )
             return ChatSessionView(
@@ -5044,7 +5179,8 @@ class RunLifecycle:
                         await conn.execute(
                             """
                             SELECT run_id, session_id, state, stage, state_version,
-                                   release_id, working_profile_version
+                                   release_id, working_profile_version,
+                                   task_input, runtime_resolution
                             FROM run
                             WHERE run_id = %s AND principal_id = %s
                             FOR UPDATE
@@ -5118,7 +5254,12 @@ class RunLifecycle:
                         raise RunLifecycleError("RELEASE_REVOKED")
 
                     if isinstance(command.answer, NaturalLanguageAnswer) and (
-                        interrupt["kind"] not in {"INTAKE_ASK", "PROFILE_CONFIRM"}
+                        interrupt["kind"]
+                        not in {
+                            "INTAKE_ASK",
+                            "PROFILE_CONFIRM",
+                            "READONLY_INQUIRY_CLARIFY",
+                        }
                         or interrupt["payload"].get("region_clarification")
                     ):
                         raise RunLifecycleError("NATURAL_LANGUAGE_ANSWER_NOT_ALLOWED")
@@ -5134,7 +5275,76 @@ class RunLifecycle:
                     ):
                         raise RunLifecycleError("RUN_STATE_CONFLICT")
                     interrupt_version = interrupt["payload"].get("profile_version")
-                    if interrupt["kind"] == "PROFILE_CONFIRM":
+                    is_readonly_clarification = (
+                        interrupt["kind"]
+                        == "READONLY_INQUIRY_CLARIFY"
+                    )
+                    readonly_task_input: dict[str, Any] | None = None
+                    readonly_runtime_resolution: dict[str, Any] | None = None
+                    if is_readonly_clarification:
+                        if not isinstance(
+                            command.answer,
+                            (NaturalLanguageAnswer, AnswerFields),
+                        ):
+                            raise RunLifecycleError(
+                                "RUN_STATE_CONFLICT"
+                            )
+                        if command.profile_version is not None:
+                            raise RunLifecycleError(
+                                "PROFILE_VERSION_CONFLICT"
+                            )
+                        existing_input = PolicyQaInput(
+                            **dict(run["task_input"] or {})
+                        )
+                        merged_input = (
+                            await self._merge_readonly_clarification_answer(
+                                conn,
+                                existing=existing_input,
+                                interrupt_payload=dict(
+                                    interrupt["payload"] or {}
+                                ),
+                                answer=command.answer,
+                                release_id=run["release_id"],
+                                session_id=run["session_id"],
+                                principal_id=command.principal_id,
+                            )
+                        )
+                        resolution = (
+                            await self._resolve_readonly_policy_query(
+                                conn,
+                                command=SubmitRunCommand(
+                                    principal_id=command.principal_id,
+                                    session_id=run["session_id"],
+                                    task_kind="POLICY_QA",
+                                    input=merged_input,
+                                    idempotency_key=command.idempotency_key,
+                                    user_message=merged_input.query_text,
+                                ),
+                                session_id=run["session_id"],
+                                release_id=run["release_id"],
+                                policy_input=merged_input,
+                            )
+                        )
+                        if resolution.clarification is not None:
+                            raise RunLifecycleError(
+                                str(
+                                    resolution.clarification.get(
+                                        "reason_code"
+                                    )
+                                    or "READONLY_APPLICABLE_SCOPE_REQUIRED"
+                                ),
+                                self._readonly_clarification_question(
+                                    resolution.clarification
+                                ),
+                            )
+                        readonly_task_input = (
+                            self._normalized_policy_qa_task_input(
+                                merged_input,
+                                resolution,
+                            )
+                        )
+                        readonly_runtime_resolution = resolution.as_dict()
+                    elif interrupt["kind"] == "PROFILE_CONFIRM":
                         if not isinstance(
                             command.answer,
                             (ConfirmProfileAnswer, RejectOrEditProfileAnswer, NaturalLanguageAnswer),
@@ -5166,7 +5376,7 @@ class RunLifecycle:
                             raise RunLifecycleError(
                                 "PROFILE_VERSION_CONFLICT"
                             )
-                    else:
+                    elif not is_readonly_clarification:
                         if (
                             command.profile_version is None
                             or command.profile_version != run["working_profile_version"]
@@ -5183,6 +5393,8 @@ class RunLifecycle:
                     target_state = "QUEUED"
                     target_stage = run["stage"]
                     terminal_reason = None
+                    if is_readonly_clarification:
+                        target_stage = "READONLY_INQUIRY_QUEUED"
                     if is_global_health_interrupt:
                         await conn.execute(
                             """
@@ -5323,6 +5535,23 @@ class RunLifecycle:
                             run["state_version"],
                         ),
                     )
+                    if is_readonly_clarification:
+                        await conn.execute(
+                            """
+                            UPDATE run
+                            SET task_input = %s,
+                                runtime_resolution = %s,
+                                updated_at = NOW()
+                            WHERE run_id = %s
+                            """,
+                            (
+                                Jsonb(readonly_task_input or {}),
+                                Jsonb(
+                                    readonly_runtime_resolution or {}
+                                ),
+                                run["run_id"],
+                            ),
+                        )
                     await conn.execute(
                         """
                         INSERT INTO run_event (
@@ -5389,6 +5618,8 @@ class RunLifecycle:
                                 content=(
                                     command.answer.text
                                     if isinstance(command.answer, NaturalLanguageAnswer)
+                                    else "补充招生章程查询范围"
+                                    if is_readonly_clarification
                                     else "提交健康前置确认"
                                     if isinstance(
                                         command.answer,
@@ -5406,7 +5637,9 @@ class RunLifecycle:
                                 role="ASSISTANT",
                                 kind="TEXT",
                                 content=(
-                                    (
+                                    "已补充查询范围，正在核对招生章程。"
+                                    if is_readonly_clarification
+                                    else (
                                         "健康前置确认处于停止推荐状态，"
                                         "本次不会生成个性化推荐。"
                                         if target_state == "BLOCKED"
@@ -5466,6 +5699,7 @@ class RunLifecycle:
                            state_version, release_id, working_profile_version,
                            confirmed_profile_version, lease_owner, lease_epoch,
                            data_revision_set_id,
+                           runtime_resolution,
                            lease_expires_at, active_execution_remaining_ms,
                            active_execution_started_at, created_at
                     FROM run
@@ -5527,6 +5761,7 @@ class RunLifecycle:
                               state_version, release_id, working_profile_version,
                               confirmed_profile_version, lease_owner, lease_epoch,
                               data_revision_set_id,
+                              runtime_resolution,
                               lease_expires_at, active_execution_remaining_ms,
                               active_execution_started_at, created_at
                     """,
@@ -5861,15 +6096,6 @@ class RunLifecycle:
         conn,
         row: dict[str, Any],
     ) -> None:
-        if self._policy_retriever is None:
-            await self._park_claim(
-                conn,
-                row,
-                target_state="FAILED",
-                stage="RETRIEVING",
-                terminal_reason="DEPENDENCY_UNAVAILABLE",
-            )
-            return
         try:
             input_data = dict(row["task_input"])
             policy_input = PolicyQaInput(
@@ -5882,40 +6108,10 @@ class RunLifecycle:
                 document_types=tuple(input_data.get("document_types") or ()),
                 mode=str(input_data.get("mode") or "hybrid"),
             )
-            if not policy_input.query_text.strip():
-                raise RunLifecycleError("RETRIEVAL_QUERY_REQUIRED")
-            if (
-                policy_input.application_year is None
-                or not policy_input.province
-                or not policy_input.category
-                or not policy_input.batch
-            ):
-                raise RunLifecycleError("RETRIEVAL_SCOPE_REQUIRED")
-            result = await self._policy_retriever.retrieve(
-                PolicyRetrievalQuery(
-                    principal_id=row["principal_id"],
-                    query_text=policy_input.query_text,
-                    scope=ApplicabilityScope(
-                        province=policy_input.province,
-                        application_year=int(policy_input.application_year),
-                        category=policy_input.category,
-                        batch=policy_input.batch,
-                    ),
-                    release_id=row["release_id"],
-                    mode=policy_input.mode,
-                    school_ids=policy_input.school_ids,
-                    document_types=policy_input.document_types,
-                )
+            self._validate_policy_qa_input(policy_input)
+            resolution = self._validated_runtime_resolution(
+                row.get("runtime_resolution")
             )
-        except PolicyRetrievalError as exc:
-            await self._park_claim(
-                conn,
-                row,
-                target_state="FAILED",
-                stage="RETRIEVING",
-                terminal_reason=exc.reason,
-            )
-            return
         except RunLifecycleError as exc:
             await self._park_claim(
                 conn,
@@ -5923,28 +6119,324 @@ class RunLifecycle:
                 target_state="FAILED",
                 stage="RETRIEVING",
                 terminal_reason=exc.reason,
+                error_message=str(exc),
             )
             return
-        except Exception:
+        try:
+            release_runtime = await load_release_runtime_config(
+                conn,
+                row["release_id"],
+            )
+        except ReleaseRuntimeConfigError as exc:
             await self._park_claim(
                 conn,
                 row,
                 target_state="FAILED",
                 stage="RETRIEVING",
-                terminal_reason="RETRIEVAL_UNAVAILABLE",
+                terminal_reason=ReleaseRuntimeConfigError.reason,
+                error_message=str(exc),
             )
             return
+        school_name = await self._readonly_school_name(
+            conn,
+            release_id=row["release_id"],
+            school_id=resolution.resolved_school_id,
+        )
+        result_version = uuid4()
+        try:
+            outcome = await PolicyAnswerAgent(
+                self._report_explanation_model,
+                policy_retriever=self._policy_retriever,
+            ).answer(
+                result_version=result_version,
+                run_id=row["run_id"],
+                principal_id=row["principal_id"],
+                session_id=row["session_id"],
+                release_id=row["release_id"],
+                query_text=policy_input.query_text,
+                resolution=resolution,
+                school_name=school_name,
+                applicable_as_of=None,
+                conversation_context=None,
+                report_explain_contract_version=(
+                    release_runtime.report_explain_contract_version
+                ),
+            )
+        except RunLifecycleError as exc:
+            await self._park_claim(
+                conn,
+                row,
+                target_state="FAILED",
+                stage="RETRIEVING",
+                terminal_reason=exc.reason,
+                error_message=str(exc),
+            )
+            return
+        except Exception as exc:
+            logger.warning(
+                "policy answer agent failed: %s",
+                type(exc).__name__,
+            )
+            await self._park_claim(
+                conn,
+                row,
+                target_state="FAILED",
+                stage="RETRIEVING",
+                terminal_reason="READONLY_POLICY_ANSWER_FAILED",
+            )
+            return
+        await self._record_readonly_tool_traces(
+            conn,
+            run_id=row["run_id"],
+            state_version=row["state_version"],
+            traces=outcome.tool_trace,
+        )
+        await self._publish_policy_answer(
+            conn,
+            row=row,
+            result_version=result_version,
+            payload=outcome.payload,
+        )
 
-        if result.status not in {"FOUND", "NO_EVIDENCE"}:
-            await self._park_claim(
-                conn,
-                row,
-                target_state="FAILED",
-                stage="RETRIEVING",
-                terminal_reason=result.status,
+    @staticmethod
+    def _validated_runtime_resolution(
+        raw: Any,
+    ) -> ReadonlyInquiryResolution:
+        if not isinstance(raw, Mapping) or not raw:
+            raise RunLifecycleError(
+                "READONLY_RUNTIME_RESOLUTION_INVALID"
             )
+        resolution = ReadonlyInquiryResolution.from_dict(raw)
+        if (
+            resolution.schema_version
+            != READONLY_INQUIRY_SCHEMA_VERSION
+            or resolution.resolver_version
+            != READONLY_INQUIRY_RESOLVER_VERSION
+        ):
+            raise RunLifecycleError(
+                "READONLY_RUNTIME_RESOLUTION_INVALID"
+            )
+        if (
+            resolution.effective_mode != "POLICY_QA"
+            or not resolution.policy_required
+            or resolution.clarification is not None
+        ):
+            raise RunLifecycleError(
+                "READONLY_RUNTIME_RESOLUTION_INVALID"
+            )
+        allowed = {
+            "search_bound_policy",
+            "get_evidence_detail",
+        }
+        if not set(resolution.authorized_tools).issubset(allowed):
+            raise RunLifecycleError("READONLY_TOOL_NOT_AUTHORIZED")
+        if "search_bound_policy" not in resolution.authorized_tools:
+            raise RunLifecycleError("READONLY_TOOL_NOT_AUTHORIZED")
+        if not resolution.resolved_school_id:
+            raise RunLifecycleError(
+                "READONLY_RUNTIME_RESOLUTION_INVALID"
+            )
+        return resolution
+
+    async def _readonly_school_name(
+        self,
+        conn,
+        *,
+        release_id: str,
+        school_id: str,
+    ) -> str:
+        if not school_id:
+            return ""
+        row = await (
+            await conn.execute(
+                """
+                SELECT COALESCE(
+                    (
+                        SELECT university.name
+                        FROM university
+                        WHERE university.school_id = %s
+                        ORDER BY university.id DESC
+                        LIMIT 1
+                    ),
+                    (
+                        SELECT docs.issuer
+                        FROM release_policy_doc mapping
+                        JOIN policy_doc docs
+                          ON docs.id = mapping.doc_id
+                        WHERE mapping.release_id = %s
+                          AND docs.school_id = %s
+                          AND btrim(COALESCE(docs.issuer, '')) <> ''
+                        ORDER BY docs.id
+                        LIMIT 1
+                    ),
+                    ''
+                ) AS name
+                """,
+                (
+                    school_id,
+                    release_id,
+                    school_id,
+                ),
+            )
+        ).fetchone()
+        return str(row["name"] or "").strip() if row else ""
+
+    async def _record_readonly_tool_traces(
+        self,
+        conn,
+        *,
+        run_id: UUID,
+        state_version: int,
+        traces: tuple[ReportToolTrace, ...] = (),
+    ) -> None:
+        if not traces:
             return
-        await self._publish_policy_evidence(conn, row=row, result=result)
+        async with conn.transaction():
+            for trace in traces:
+                await append_event(
+                    conn,
+                    run_id=run_id,
+                    event_type="PROGRESS",
+                    stage="RETRIEVING",
+                    state_version=state_version,
+                    payload=trace.event_payload(),
+                )
+
+    async def _publish_policy_answer(
+        self,
+        conn,
+        *,
+        row: dict[str, Any],
+        result_version: UUID,
+        payload: dict[str, Any],
+    ) -> None:
+        async with conn.transaction():
+            current = await (
+                await conn.execute(
+                    """
+                    SELECT state, state_version, lease_owner, lease_epoch,
+                           release_id, data_revision_set_id,
+                           cancel_requested_at
+                    FROM run
+                    WHERE run_id = %s
+                    FOR UPDATE
+                    """,
+                    (row["run_id"],),
+                )
+            ).fetchone()
+            if (
+                current is None
+                or current["state"] != "RUNNING"
+                or current["lease_owner"] != self._worker_owner
+                or current["lease_epoch"] != row["lease_epoch"]
+                or current["release_id"] != row["release_id"]
+                or current["cancel_requested_at"] is not None
+            ):
+                raise RunLifecycleError("RUN_STATE_CONFLICT")
+            next_version = current["state_version"] + 1
+            await conn.execute(
+                """
+                INSERT INTO run_result (
+                    result_version, run_id, release_id,
+                    confirmed_profile_version, result_kind, payload,
+                    verification_summary, unverified_conditions,
+                    data_revision_set_id
+                )
+                VALUES (
+                    %s, %s, %s, NULL, 'POLICY_ANSWER',
+                    %s, %s, %s, %s
+                )
+                """,
+                (
+                    result_version,
+                    row["run_id"],
+                    row["release_id"],
+                    Jsonb(payload),
+                    Jsonb([]),
+                    Jsonb([]),
+                    current["data_revision_set_id"],
+                ),
+            )
+            updated = await (
+                await conn.execute(
+                    """
+                    UPDATE run
+                    SET state = 'SUCCEEDED',
+                        stage = 'POLICY_ANSWER_READY',
+                        terminal_reason = NULL,
+                        state_version = %s,
+                        result_version = %s,
+                        result_kind = 'POLICY_ANSWER',
+                        lease_owner = NULL,
+                        lease_expires_at = NULL,
+                        active_execution_started_at = NULL,
+                        updated_at = NOW()
+                    WHERE run_id = %s
+                      AND state = 'RUNNING'
+                      AND state_version = %s
+                      AND lease_owner = %s
+                      AND lease_epoch = %s
+                    RETURNING run_id
+                    """,
+                    (
+                        next_version,
+                        result_version,
+                        row["run_id"],
+                        current["state_version"],
+                        self._worker_owner,
+                        row["lease_epoch"],
+                    ),
+                )
+            ).fetchone()
+            if updated is None:
+                raise RunLifecycleError("RUN_STATE_CONFLICT")
+            await append_event(
+                conn,
+                run_id=row["run_id"],
+                event_type="STATE_CHANGED",
+                stage="POLICY_ANSWER_READY",
+                state_version=next_version,
+                payload={
+                    "from_state": "RUNNING",
+                    "to_state": "SUCCEEDED",
+                },
+            )
+            await append_event(
+                conn,
+                run_id=row["run_id"],
+                event_type="RESULT",
+                stage="POLICY_ANSWER_READY",
+                state_version=next_version,
+                payload={
+                    "result_version": str(result_version),
+                    "result_kind": "POLICY_ANSWER",
+                    "policy_answer": payload,
+                },
+                payload_version=1,
+            )
+            await self._store_messages(
+                conn,
+                session_id=row["session_id"],
+                run_id=row["run_id"],
+                messages=(
+                    ChatMessageInput(
+                        client_message_id=(
+                            f"server:{row['run_id']}:policy-answer"
+                        ),
+                        role="ASSISTANT",
+                        kind="TEXT",
+                        content=str(payload.get("answer") or ""),
+                        metadata={
+                            "result_kind": "POLICY_ANSWER",
+                            "result_version": str(result_version),
+                        },
+                    ),
+                ),
+            )
+            await conn.execute(
+                "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
+                (row["session_id"],),
+            )
 
     async def _publish_policy_evidence(
         self,
@@ -10234,6 +10726,672 @@ class RunLifecycle:
         ).fetchone()
         return str(revision_set["revision_set_id"] or "") if revision_set else ""
 
+    @staticmethod
+    def _validate_policy_qa_input(policy: PolicyQaInput) -> None:
+        query_text = policy.query_text.strip()
+        if not query_text:
+            raise RunLifecycleError("RETRIEVAL_QUERY_REQUIRED")
+        if len(query_text) > 500:
+            raise RunLifecycleError("READONLY_QUERY_INVALID")
+        if policy.document_types and (
+            tuple(policy.document_types) != ("charter",)
+        ):
+            raise RunLifecycleError(
+                "READONLY_QUERY_INVALID",
+                "document_types 仅支持 charter",
+            )
+        if any(
+            not isinstance(school_id, str)
+            or not school_id.strip()
+            for school_id in policy.school_ids
+        ):
+            raise RunLifecycleError("RETRIEVAL_SCOPE_INVALID")
+        raw_year = policy.application_year
+        if raw_year not in (None, 0):
+            if int(raw_year) <= 0:
+                raise RunLifecycleError("RETRIEVAL_SCOPE_INVALID")
+
+    async def _resolve_readonly_policy_query(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        command: SubmitRunCommand,
+        session_id: UUID,
+        release_id: str,
+        policy_input: PolicyQaInput,
+    ) -> ReadonlyInquiryResolution:
+        if (
+            policy_input.application_year not in (None, 0)
+            and int(policy_input.application_year)
+            != self._supported_application_year
+        ):
+            raise RunLifecycleError("APPLICATION_YEAR_UNSUPPORTED")
+        if policy_input.province and (
+            policy_input.province
+            not in {"湖南"}
+        ):
+            raise RunLifecycleError(
+                "RETRIEVAL_SCOPE_INVALID",
+                "当前仅支持湖南政策适用域",
+            )
+        if (
+            policy_input.category
+            and policy_input.category
+            not in {"物理类", "历史类", "不限"}
+        ):
+            raise RunLifecycleError(
+                "RETRIEVAL_SCOPE_INVALID",
+                "科类不受支持",
+            )
+        if policy_input.batch and policy_input.batch not in {
+            "本科批",
+            "不限",
+        }:
+            raise RunLifecycleError(
+                "RETRIEVAL_SCOPE_INVALID",
+                "批次不受支持",
+            )
+        context = await self._readonly_trusted_context(
+            conn,
+            principal_id=command.principal_id,
+            session_id=session_id,
+            release_id=release_id,
+        )
+        if policy_input.school_ids:
+            defaults = dict(
+                context.policy_scope_default_by_school
+            )
+            changed = False
+            for school_id in policy_input.school_ids:
+                school_id = str(school_id or "").strip()
+                if (
+                    school_id
+                    and not context.policy_scope_options_by_school.get(
+                        school_id
+                    )
+                    and school_id not in defaults
+                ):
+                    defaults[school_id] = ReadonlyScopeOption(
+                        province="湖南",
+                        category="不限",
+                        batch="不限",
+                        application_year=(
+                            context.supported_application_year
+                        ),
+                    )
+                    changed = True
+            if changed:
+                context = replace(
+                    context,
+                    policy_scope_default_by_school=defaults,
+                )
+        try:
+            return ReadonlyInquiryResolver().resolve(
+                command,
+                context,
+            )
+        except ReadonlyInquiryError as exc:
+            raise RunLifecycleError(exc.reason, str(exc)) from exc
+
+    async def _readonly_trusted_context(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        principal_id: str,
+        session_id: UUID,
+        release_id: str,
+    ) -> TrustedReadonlyContext:
+        policy_schools = await (
+            await conn.execute(
+                """
+                SELECT DISTINCT
+                       docs.school_id,
+                       btrim(COALESCE(docs.issuer, '')) AS issuer
+                FROM release_policy_doc mapping
+                JOIN policy_doc docs
+                  ON docs.id = mapping.doc_id
+                WHERE mapping.release_id = %s
+                  AND docs.school_id IS NOT NULL
+                  AND btrim(docs.school_id) <> ''
+                """,
+                (release_id,),
+            )
+        ).fetchall()
+        university_rows = await (
+            await conn.execute(
+                """
+                SELECT school_id,
+                       name,
+                       COALESCE(enrollment_code, '') AS enrollment_code
+                FROM university
+                WHERE school_id IS NOT NULL
+                  AND btrim(school_id) <> ''
+                ORDER BY school_id
+                """
+            )
+        ).fetchall()
+        schools_by_id: dict[str, ReadonlySchool] = {}
+        for row in university_rows:
+            school_id = str(row["school_id"]).strip()
+            name = str(row["name"] or "").strip()
+            if not school_id or not name:
+                continue
+            schools_by_id[school_id] = ReadonlySchool(
+                school_id=school_id,
+                name=name,
+                university_code=str(
+                    row["enrollment_code"] or ""
+                ).strip(),
+            )
+        for row in policy_schools:
+            school_id = str(row["school_id"] or "").strip()
+            issuer = str(row["issuer"] or "").strip()
+            if (
+                school_id
+                and school_id not in schools_by_id
+                and issuer
+            ):
+                schools_by_id[school_id] = ReadonlySchool(
+                    school_id=school_id,
+                    name=issuer,
+                )
+
+        applicability_rows = await (
+            await conn.execute(
+                """
+                SELECT docs.school_id,
+                       applicability.regions,
+                       applicability.categories,
+                       applicability.batches
+                FROM release_policy_doc mapping
+                JOIN policy_doc docs
+                  ON docs.id = mapping.doc_id
+                JOIN policy_applicability applicability
+                  ON applicability.doc_id = docs.id
+                WHERE mapping.release_id = %s
+                  AND docs.school_id IS NOT NULL
+                  AND btrim(docs.school_id) <> ''
+                  AND docs.document_type = 'charter'
+                  AND EXTRACT(
+                          YEAR FROM applicability.valid_from
+                      ) <= %s
+                  AND (
+                      applicability.valid_to IS NULL
+                      OR EXTRACT(
+                          YEAR FROM applicability.valid_to
+                      ) >= %s
+                  )
+                """,
+                (
+                    release_id,
+                    self._supported_application_year,
+                    self._supported_application_year,
+                ),
+            )
+        ).fetchall()
+        supported_provinces = ("湖南",)
+        supported_categories = ("物理类", "历史类", "不限")
+        supported_batches = ("本科批", "不限")
+        options_by_school: dict[
+            str,
+            tuple[ReadonlyScopeOption, ...],
+        ] = {}
+        for row in applicability_rows:
+            school_id = str(row["school_id"] or "").strip()
+            if not school_id:
+                continue
+            regions = set(row["regions"] or ())
+            categories = set(row["categories"] or ())
+            batches = set(row["batches"] or ())
+            provinces = (
+                supported_provinces
+                if "全国" in regions
+                else tuple(
+                    item
+                    for item in supported_provinces
+                    if item in regions
+                )
+            )
+            categories_allowed = (
+                ("不限",)
+                if "不限" in categories
+                else tuple(
+                    item
+                    for item in supported_categories
+                    if item != "不限" and item in categories
+                )
+            )
+            batches_allowed = (
+                ("不限",)
+                if "不限" in batches
+                else tuple(
+                    item
+                    for item in supported_batches
+                    if item != "不限" and item in batches
+                )
+            )
+            current = list(options_by_school.get(school_id, ()))
+            seen = {
+                (
+                    item.province,
+                    item.category,
+                    item.batch,
+                    item.application_year,
+                )
+                for item in current
+            }
+            for province in provinces:
+                for category in categories_allowed:
+                    for batch in batches_allowed:
+                        key = (
+                            province,
+                            category,
+                            batch,
+                            self._supported_application_year,
+                        )
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        current.append(
+                            ReadonlyScopeOption(
+                                province=province,
+                                category=category,
+                                batch=batch,
+                                application_year=(
+                                    self._supported_application_year
+                                ),
+                            )
+                        )
+            options_by_school[school_id] = tuple(current)
+
+        defaults: dict[str, ReadonlyScopeOption] = {}
+        for school_id in schools_by_id:
+            if not options_by_school.get(school_id):
+                defaults[school_id] = ReadonlyScopeOption(
+                    province="湖南",
+                    category="不限",
+                    batch="不限",
+                    application_year=self._supported_application_year,
+                )
+        return TrustedReadonlyContext(
+            principal_id=principal_id,
+            session_id=session_id,
+            release_id=release_id,
+            supported_application_year=(
+                self._supported_application_year
+            ),
+            supported_provinces=supported_provinces,
+            supported_categories=supported_categories,
+            supported_batches=supported_batches,
+            schools=tuple(schools_by_id.values()),
+            policy_scope_options_by_school=options_by_school,
+            policy_scope_default_by_school=defaults,
+        )
+
+    @staticmethod
+    def _normalized_policy_qa_task_input(
+        policy_input: PolicyQaInput,
+        resolution: ReadonlyInquiryResolution,
+    ) -> dict[str, Any]:
+        scope = resolution.scope
+        return {
+            "query_text": policy_input.query_text.strip(),
+            "province": str(scope.get("province") or ""),
+            "application_year": (
+                int(scope["application_year"])
+                if scope.get("application_year")
+                else None
+            ),
+            "category": str(scope.get("category") or ""),
+            "batch": str(scope.get("batch") or ""),
+            "school_ids": (
+                (resolution.resolved_school_id,)
+                if resolution.resolved_school_id
+                else tuple(policy_input.school_ids)
+            ),
+            "document_types": (
+                tuple(policy_input.document_types)
+                or ("charter",)
+            ),
+            "mode": policy_input.mode or "hybrid",
+        }
+
+    async def _store_readonly_clarification(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        run_id: UUID,
+        session_id: UUID,
+        release_id: str,
+        resolution: ReadonlyInquiryResolution,
+        user_message: str,
+    ) -> None:
+        clarification = resolution.clarification or {}
+        question = self._readonly_clarification_question(clarification)
+        interrupt_id = uuid4()
+        now = self._clock()
+        expires_at = now + timedelta(minutes=30)
+        payload = {
+            "schema_version": READONLY_INQUIRY_SCHEMA_VERSION,
+            "resolver_version": READONLY_INQUIRY_RESOLVER_VERSION,
+            **clarification,
+            "clarification": clarification,
+            "question": question,
+            "release_id": release_id,
+        }
+        await conn.execute(
+            """
+            INSERT INTO run_interrupt (
+                interrupt_id, run_id, kind, state, question_key,
+                payload_version, payload, answer_schema_version,
+                checkpoint_id, created_at, expires_at
+            )
+            VALUES (
+                %s, %s, 'READONLY_INQUIRY_CLARIFY', 'OPEN', %s,
+                1, %s, 1, 'readonly-inquiry-clarify', %s, %s
+            )
+            """,
+            (
+                interrupt_id,
+                run_id,
+                str(
+                    clarification.get("question_key")
+                    or "readonly-inquiry:clarify"
+                ),
+                Jsonb(payload),
+                now,
+                expires_at,
+            ),
+        )
+        await conn.execute(
+            """
+            INSERT INTO run_event (
+                run_id, event_seq, event_type, stage, state_version,
+                payload_version, payload
+            )
+            VALUES (%s, 1, 'STATE_CHANGED', 'READONLY_INQUIRY_CLARIFY',
+                    2, 1, %s)
+            """,
+            (
+                run_id,
+                Jsonb(
+                    {
+                        "from_state": None,
+                        "to_state": "WAITING_HITL",
+                        "reason_code": clarification.get("reason_code"),
+                    }
+                ),
+            ),
+        )
+        await conn.execute(
+            """
+            INSERT INTO run_event (
+                run_id, event_seq, event_type, stage, state_version,
+                payload_version, payload
+            )
+            VALUES (%s, 2, 'INTERRUPT', 'READONLY_INQUIRY_CLARIFY',
+                    2, 1, %s)
+            """,
+            (
+                run_id,
+                Jsonb(
+                    {
+                        "interrupt_id": str(interrupt_id),
+                        "kind": "READONLY_INQUIRY_CLARIFY",
+                        "state": "OPEN",
+                        "question_key": str(
+                            clarification.get("question_key")
+                            or "readonly-inquiry:clarify"
+                        ),
+                        "payload_version": 1,
+                        "payload": payload,
+                        "created_at": now.isoformat(),
+                        "expires_at": expires_at.isoformat(),
+                    }
+                ),
+            ),
+        )
+        await self._store_messages(
+            conn,
+            session_id=session_id,
+            run_id=run_id,
+            messages=(
+                ChatMessageInput(
+                    client_message_id=(
+                        f"server:{run_id}:{interrupt_id}:readonly"
+                    ),
+                    role="ASSISTANT",
+                    kind="PROGRESS",
+                    content=question,
+                    metadata={
+                        "interrupt_kind": (
+                            "READONLY_INQUIRY_CLARIFY"
+                        ),
+                        "reason_code": str(
+                            clarification.get("reason_code") or ""
+                        ),
+                    },
+                ),
+            ),
+        )
+        await conn.execute(
+            "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
+            (session_id,),
+        )
+
+    @staticmethod
+    def _readonly_clarification_question(
+        clarification: Mapping[str, Any],
+    ) -> str:
+        reason_code = str(
+            clarification.get("reason_code") or ""
+        )
+        if reason_code == "READONLY_MULTI_SUBJECT_UNSUPPORTED":
+            return "当前一次只支持查询一个学校的招生章程，请明确你要查询哪一所学校。"
+        if reason_code == "READONLY_SCHOOL_AMBIGUOUS":
+            return "找到了多个同名学校，请选择你要查询的学校或补充院校代码。"
+        if reason_code == "READONLY_SCHOOL_NOT_FOUND":
+            return "暂时无法确认你提到的学校，请补充学校全称或院校代码。"
+        missing = [
+            str(item)
+            for item in clarification.get("missing_fields", ())
+            if isinstance(item, str)
+        ]
+        labels = {
+            "school": "学校",
+            "application_year": "报考年份",
+            "province": "高考省份",
+            "category": "科类",
+            "batch": "批次",
+        }
+        need = "、".join(
+            labels.get(item, item) for item in missing
+        )
+        return (
+            f"为了准确核对招生章程，请补充{need}。"
+            if need
+            else "请补充查询学校、报考年份或必要范围。"
+        )
+
+    async def _merge_readonly_clarification_answer(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        existing: PolicyQaInput,
+        interrupt_payload: Mapping[str, Any],
+        answer: NaturalLanguageAnswer | AnswerFields,
+        release_id: str,
+        session_id: UUID,
+        principal_id: str,
+    ) -> PolicyQaInput:
+        context = await self._readonly_trusted_context(
+            conn,
+            principal_id=principal_id,
+            session_id=session_id,
+            release_id=release_id,
+        )
+        text = ""
+        fields: Mapping[str, Any] = {}
+        if isinstance(answer, NaturalLanguageAnswer):
+            text = answer.text.strip()
+        elif isinstance(answer, AnswerFields):
+            fields = answer.fields
+
+        def field_value(key: str) -> Any:
+            raw = fields.get(key)
+            if isinstance(raw, Mapping):
+                return raw.get("value")
+            return raw
+
+        option_labels: list[str] = []
+        raw_options = interrupt_payload.get("options")
+        if isinstance(raw_options, Sequence) and not isinstance(
+            raw_options,
+            (str, bytes, bytearray),
+        ):
+            for raw in raw_options:
+                if not isinstance(raw, Mapping):
+                    continue
+                option_id = str(raw.get("option_id") or "").strip()
+                label = str(raw.get("label") or "").strip()
+                if not label:
+                    continue
+                if (
+                    option_id
+                    and (
+                        text == option_id
+                        or option_id in text
+                    )
+                ) or label in text:
+                    option_labels.append(label)
+        parse_text = " ".join((text, *option_labels)).strip()
+
+        school_ids: tuple[str, ...] = tuple(existing.school_ids)
+        raw_school_ids = field_value("school_ids")
+        if isinstance(raw_school_ids, (list, tuple)):
+            candidates = tuple(
+                str(item).strip()
+                for item in raw_school_ids
+                if str(item).strip()
+            )
+            if candidates:
+                school_ids = candidates
+        raw_school_id = str(
+            field_value("school_id")
+            or field_value("school")
+            or ""
+        ).strip()
+        if len(school_ids) != 1 and raw_school_id:
+            by_id = [
+                school.school_id
+                for school in context.schools
+                if school.school_id == raw_school_id
+            ]
+            if by_id:
+                school_ids = (by_id[0],)
+            else:
+                matched_ids = {
+                    school.school_id
+                    for school in context.schools
+                    if (
+                        school.name in raw_school_id
+                        or raw_school_id in school.name
+                        or any(
+                            alias in raw_school_id
+                            for alias in school.aliases
+                        )
+                    )
+                }
+                if len(matched_ids) == 1:
+                    school_ids = (next(iter(matched_ids)),)
+        if len(school_ids) != 1 and parse_text:
+            matched_ids = {
+                school.school_id
+                for school in context.schools
+                if (
+                    school.school_id in parse_text
+                    or school.name in parse_text
+                    or any(
+                        alias and alias in parse_text
+                        for alias in school.aliases
+                    )
+                )
+            }
+            if len(matched_ids) == 1:
+                school_ids = (next(iter(matched_ids)),)
+
+        application_year = existing.application_year
+        raw_year = field_value("application_year")
+        if raw_year not in (None, "", 0):
+            try:
+                application_year = int(raw_year)
+            except (TypeError, ValueError) as exc:
+                raise RunLifecycleError(
+                    "READONLY_QUERY_INVALID"
+                ) from exc
+        elif parse_text:
+            years = {
+                int(match)
+                for match in re.findall(
+                    r"(?<!\d)((?:19|20)\d{2})(?!\d)",
+                    parse_text,
+                )
+            }
+            if len(years) == 1:
+                application_year = next(iter(years))
+
+        province = existing.province
+        category = existing.category
+        batch = existing.batch
+        for option_label in option_labels:
+            parts = [
+                item.strip()
+                for item in option_label.split("·")
+            ]
+            if len(parts) == 3:
+                province = province or parts[0]
+                category = category or parts[1]
+                batch = batch or parts[2]
+        for field_name, supported in (
+            ("province", ("湖南",)),
+            ("category", ("物理类", "历史类", "不限")),
+            ("batch", ("本科批", "不限")),
+        ):
+            raw_value = str(field_value(field_name) or "").strip()
+            if raw_value in supported:
+                if field_name == "province":
+                    province = raw_value
+                elif field_name == "category":
+                    category = raw_value
+                else:
+                    batch = raw_value
+                continue
+            if parse_text:
+                hit = next(
+                    (
+                        item
+                        for item in supported
+                        if item in parse_text
+                    ),
+                    "",
+                )
+                if hit:
+                    if field_name == "province":
+                        province = province or hit
+                    elif field_name == "category":
+                        category = category or hit
+                    else:
+                        batch = batch or hit
+
+        return replace(
+            existing,
+            province=province,
+            application_year=application_year,
+            category=category,
+            batch=batch,
+            school_ids=school_ids,
+        )
+
     async def _ensure_run_admission_revision(
         self,
         conn: psycopg.AsyncConnection,
@@ -10532,6 +11690,55 @@ class RunLifecycle:
                         ),
                     )
             raise RunLifecycleError("RELEASE_UNAVAILABLE")
+        if isinstance(scope_input, PolicyQaInput) and (
+            province
+            or category
+            or batch != "不限"
+            or application_year is not None
+        ):
+            scope_exists = await (
+                await conn.execute(
+                    """
+                    SELECT 1
+                    FROM release_scope scope
+                    WHERE scope.release_id = %s
+                      AND (%s = '' OR scope.province = %s)
+                      AND (
+                          %s = 0
+                          OR scope.application_year = %s
+                      )
+                      AND (
+                          %s = ''
+                          OR %s = '不限'
+                          OR scope.category = %s
+                      )
+                      AND (
+                          %s = '不限'
+                          OR %s = '不限'
+                          OR scope.batch = %s
+                      )
+                    LIMIT 1
+                    """,
+                    (
+                        row["release_id"],
+                        province,
+                        province,
+                        application_year or 0,
+                        application_year or 0,
+                        category,
+                        category,
+                        category,
+                        batch,
+                        batch,
+                        batch,
+                    ),
+                )
+            ).fetchone()
+            if scope_exists is None:
+                raise RunLifecycleError(
+                    "RELEASE_SCOPE_UNAVAILABLE",
+                    "当前没有可用于该政策查询范围的已发布数据版本",
+                )
         return row["release_id"]
 
     async def _resolve_session(self, conn: psycopg.AsyncConnection, command: SubmitRunCommand) -> UUID:
@@ -10688,6 +11895,10 @@ class RunLifecycle:
             score = command.input.score
             if category and score is not None:
                 title = f"{category} {score} 分志愿方案"
+        elif isinstance(command.input, PolicyQaInput):
+            query_text = command.input.query_text.strip()
+            if query_text:
+                title = query_text[:40]
         await conn.execute(
             """
             UPDATE chat_session

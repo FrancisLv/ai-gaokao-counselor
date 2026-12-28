@@ -94,6 +94,7 @@ class RunLifecycleGrpcTests(RunLifecyclePostgresTest):
                     category="物理类",
                     batch="本科批",
                     mode="keyword",
+                    school_ids=["1001"],
                 ),
                 idempotency_key="grpc-policy-qa",
             ),
@@ -111,20 +112,19 @@ class RunLifecycleGrpcTests(RunLifecyclePostgresTest):
 
         self.assertTrue(receipt.accepted)
         self.assertEqual(view.task_kind, pb.POLICY_QA)
-        self.assertEqual(view.result.result_kind, "POLICY_EVIDENCE")
+        self.assertEqual(view.result.result_kind, "POLICY_ANSWER")
         self.assertEqual(
-            view.policy_evidence.retrieval_status,
-            "NO_EVIDENCE",
+            view.policy_answer.status,
+            "INSUFFICIENT_EVIDENCE",
         )
         self.assertEqual(
-            view.policy_evidence.relevance_filtered_candidates,
-            2,
+            view.policy_answer.effective_mode,
+            "POLICY_QA",
         )
-        self.assertEqual(
-            view.policy_evidence.relevance_policy_version,
-            "m4a-relevance-v1",
+        self.assertIn(
+            "BOUNDARY_NOTICE",
+            [block.kind for block in view.policy_answer.blocks],
         )
-        self.assertEqual(len(view.policy_evidence.evidence), 0)
         events = client.WatchRun(
             pb.WatchRunRequest(
                 run_id=receipt.run_id,
@@ -139,21 +139,84 @@ class RunLifecycleGrpcTests(RunLifecyclePostgresTest):
                 result_event = event
         events.cancel()
         self.assertEqual(
-            result_event.policy_evidence.retrieval_status,
-            "NO_EVIDENCE",
+            result_event.policy_answer,
+            view.policy_answer,
+        )
+        session = await client.GetSession(
+            pb.GetSessionRequest(session_id=receipt.session_id),
+            metadata=metadata,
+        )
+        answer_messages = [
+            message
+            for message in session.messages
+            if message.HasField("policy_answer")
+        ]
+        self.assertEqual(len(answer_messages), 1)
+        self.assertEqual(
+            answer_messages[0].policy_answer,
+            view.policy_answer,
+        )
+
+    async def test_grpc_policy_qa_clarification_is_typed(self):
+        from app.run_lifecycle import RunLifecycle
+        from app.server import OrchestratorServicer
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            policy_retriever=NoEvidencePolicyRetriever(),
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        server = grpc.aio.server()
+        pb_grpc.add_OrchestratorServicer_to_server(
+            OrchestratorServicer(lifecycle=lifecycle),
+            server,
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        await server.start()
+        self.addAsyncCleanup(server.stop, None)
+        channel = grpc.aio.insecure_channel(f"127.0.0.1:{port}")
+        self.addAsyncCleanup(channel.close)
+        client = pb_grpc.OrchestratorStub(channel)
+        metadata = (("x-principal-id", "principal-policy"),)
+
+        receipt = await client.SubmitRun(
+            pb.SubmitRunRequest(
+                task_kind=pb.POLICY_QA,
+                policy_input=pb.PolicyQaInput(
+                    query_text="北京工业大学招生章程有哪些要求？",
+                    province="湖南",
+                    category="不限",
+                    batch="不限",
+                    school_ids=["30"],
+                ),
+                idempotency_key="grpc-policy-clarify",
+            ),
+            metadata=metadata,
+        )
+        view = await client.GetRun(
+            pb.GetRunRequest(run_id=receipt.run_id),
+            metadata=metadata,
+        )
+
+        self.assertEqual(view.state, pb.WAITING_HITL)
+        self.assertEqual(
+            view.current_interrupt.kind,
+            "READONLY_INQUIRY_CLARIFY",
+        )
+        clarification = (
+            view.current_interrupt.readonly_inquiry_clarification
         )
         self.assertEqual(
-            result_event.policy_evidence.relevance_filtered_candidates,
-            2,
+            clarification.reason_code,
+            "READONLY_APPLICABLE_SCOPE_REQUIRED",
         )
-        self.assertEqual(
-            result_event.policy_evidence.relevance_policy_version,
-            "m4a-relevance-v1",
+        self.assertIn(
+            "application_year",
+            list(clarification.missing_fields),
         )
-        self.assertEqual(
-            result_event.policy_evidence,
-            view.policy_evidence,
-        )
+        self.assertIn("报考年份", clarification.question)
 
     async def test_legacy_start_graph_delegates_to_submit_run(self):
         import json

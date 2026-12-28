@@ -2296,9 +2296,36 @@ export async function createPolicyQuery(
         .map((value) => value.trim())
         .filter(Boolean),
       mode: query.mode,
+      session_id: query.sessionId ?? "",
       idempotency_key: idempotencyKey,
     }),
   });
+  return parseResponse<CreatePlanReply>(response);
+}
+
+export async function resumeReadonlyInquiryClarification(command: {
+  runId: string;
+  interruptId: string;
+  expectedStateVersion: number;
+  text: string;
+  idempotencyKey: string;
+}): Promise<CreatePlanReply> {
+  const response = await fetch(
+    `/v1/runs/${encodeURIComponent(command.runId)}:resume`,
+    {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({
+        runId: command.runId,
+        interruptId: command.interruptId,
+        expectedStateVersion: command.expectedStateVersion,
+        idempotencyKey: command.idempotencyKey,
+        naturalLanguageAnswer: {
+          text: command.text,
+        },
+      }),
+    },
+  );
   return parseResponse<CreatePlanReply>(response);
 }
 

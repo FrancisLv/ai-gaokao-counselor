@@ -1,0 +1,586 @@
+"""独立政策问答的受控执行与结果投影。"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+import json
+from time import perf_counter
+from typing import Any
+from uuid import UUID
+
+from app.run_lifecycle.models import (
+    PolicyAnswerView,
+    ReportExplanationActionView,
+    ReportExplanationBlockView,
+)
+from app.run_lifecycle.readonly_inquiry import (
+    EFFECTIVE_MODE_POLICY_QA,
+    READONLY_INQUIRY_ANSWER_SCHEMA_VERSION,
+    ReadonlyInquiryResolution,
+)
+from app.run_lifecycle.report_explain_agent import (
+    POLICY_SEARCH_TOOL_NAME,
+    CandidateResolution,
+    ReportAnswerRequest,
+    ReportEvidenceRegistry,
+    ReportExplanationModel,
+    ReportExplainUnavailable,
+    ReportFactBundle,
+    ReportPolicyRetriever,
+    ReportPolicyTool,
+    ReportToolCall,
+    ReportToolTrace,
+    _POLICY_CHARTER_SCOPE_LIMITATION,
+    _POLICY_NO_EVIDENCE_SUMMARY,
+    _POLICY_UNAVAILABLE_SUMMARY,
+    _deterministic_policy_answer_payload,
+    _elapsed_ms,
+    _policy_trace_status,
+    _render_model_answer,
+    _trace_evidence_ids,
+    _validated_policy_scope,
+)
+from app.run_lifecycle.report_explain_contract import (
+    CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
+)
+
+
+POLICY_ANSWER_STATUS_ANSWERED = "ANSWERED"
+POLICY_ANSWER_STATUS_PARTIAL = "PARTIAL_ANSWERED"
+POLICY_ANSWER_STATUS_INSUFFICIENT = "INSUFFICIENT_EVIDENCE"
+POLICY_ANSWER_STATUSES = frozenset({
+    POLICY_ANSWER_STATUS_ANSWERED,
+    POLICY_ANSWER_STATUS_PARTIAL,
+    POLICY_ANSWER_STATUS_INSUFFICIENT,
+    "HANDOFF_REQUIRED",
+    "OUT_OF_SCOPE",
+    "REFUSED",
+    "FAILED",
+})
+POLICY_ANSWER_BLOCK_KINDS = frozenset({
+    "POLICY_EXPLANATION",
+    "STRUCTURED_FACT",
+    "BOUNDARY_NOTICE",
+})
+_MODEL_BLOCK_KIND_MAP = {
+    "SUMMARY": "POLICY_EXPLANATION",
+    "REASON": "POLICY_EXPLANATION",
+    "FACT": "POLICY_EXPLANATION",
+}
+_UNKNOWN_PARENT_VERSION = UUID(int=0)
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyAnswerOutcome:
+    payload: dict[str, Any]
+    tool_calls_used: int = 1
+    tool_trace: tuple[ReportToolTrace, ...] = ()
+
+
+class PolicyAnswerAgent:
+    """执行单学校单年份的绑定政策检索与受控回答。
+
+    确定性检索先于回答模型执行；无证据时不调用模型。最多使用一次检索
+    和一次回答模型调用，严格处于两轮/六次工具上限内。
+    """
+
+    def __init__(
+        self,
+        model: ReportExplanationModel | None,
+        *,
+        policy_retriever: ReportPolicyRetriever | None,
+    ) -> None:
+        self._model = model
+        self._policy_retriever = policy_retriever
+
+    async def answer(
+        self,
+        *,
+        result_version: UUID,
+        run_id: UUID,
+        principal_id: str,
+        session_id: UUID,
+        release_id: str,
+        query_text: str,
+        resolution: ReadonlyInquiryResolution,
+        school_name: str = "",
+        applicable_as_of: date | None = None,
+        conversation_context: Mapping[str, Any] | None = None,
+        report_explain_contract_version: str = (
+            CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
+        ),
+    ) -> PolicyAnswerOutcome:
+        if (
+            resolution.effective_mode != EFFECTIVE_MODE_POLICY_QA
+            or not resolution.policy_required
+        ):
+            raise ValueError("POLICY_ANSWER_MODE_INVALID")
+        if resolution.clarification is not None:
+            raise ValueError("POLICY_ANSWER_CLARIFICATION_UNRESOLVED")
+        if not resolution.resolved_school_id:
+            raise ValueError("POLICY_ANSWER_SCHOOL_REQUIRED")
+        scope = _validated_policy_scope(dict(resolution.scope))
+        if scope is None:
+            raise ValueError("POLICY_ANSWER_SCOPE_INVALID")
+
+        candidate_resolution = CandidateResolution(
+            status="RESOLVED",
+            candidate_ref="",
+            candidate_labels=(
+                (school_name.strip(),)
+                if school_name.strip()
+                else ()
+            ),
+            school_id=resolution.resolved_school_id,
+        )
+        registry = ReportEvidenceRegistry(
+            release_id=release_id,
+            payload={},
+        )
+        policy_tool = ReportPolicyTool(
+            retriever=self._policy_retriever,
+            principal_id=principal_id,
+            release_id=release_id,
+            scope=dict(resolution.scope),
+            resolution=candidate_resolution,
+            applicable_as_of=applicable_as_of,
+            registry=registry,
+            bound_query_text=query_text,
+        )
+        call = ReportToolCall(
+            name=POLICY_SEARCH_TOOL_NAME,
+            arguments={"query_text": query_text.strip()[:500]},
+        )
+        started = perf_counter()
+        outcome = await policy_tool.search(call)
+        trace_status, trace_error = _policy_trace_status(outcome)
+        trace = ReportToolTrace(
+            tool_name=POLICY_SEARCH_TOOL_NAME,
+            candidate_ref="",
+            status=trace_status,
+            duration_ms=_elapsed_ms(started),
+            evidence_ids=_trace_evidence_ids(outcome.bundle),
+            error_code=trace_error,
+        )
+
+        if outcome.status != "FOUND":
+            payload = _insufficient_policy_answer(
+                result_version=result_version,
+                run_id=run_id,
+                status=outcome.status,
+                failure_reason=outcome.failure_reason,
+                degraded_reason=outcome.degraded_reason,
+                limitation=outcome.limitation,
+                personal_eligibility_requested=(
+                    resolution.personal_eligibility_requested
+                ),
+            )
+            return PolicyAnswerOutcome(
+                payload=payload,
+                tool_calls_used=1,
+                tool_trace=(trace,),
+            )
+
+        bundle = outcome.bundle
+        if not bundle.facts:
+            payload = _insufficient_policy_answer(
+                result_version=result_version,
+                run_id=run_id,
+                status="SCOPE_MISMATCH",
+                failure_reason="POLICY_EVIDENCE_REQUIRED",
+                degraded_reason=outcome.degraded_reason,
+                limitation=outcome.limitation,
+                personal_eligibility_requested=(
+                    resolution.personal_eligibility_requested
+                ),
+            )
+            return PolicyAnswerOutcome(
+                payload=payload,
+                tool_calls_used=1,
+                tool_trace=(trace,),
+            )
+
+        failure_reason = ""
+        if self._model is None:
+            failure_reason = "READONLY_MODEL_NOT_CONFIGURED"
+        else:
+            try:
+                draft = await self._model.answer(
+                    ReportAnswerRequest(
+                        principal_id=principal_id,
+                        session_id=str(session_id),
+                        run_id=str(run_id),
+                        release_id=release_id,
+                        parent_result_version="",
+                        question=query_text,
+                        facts_json=bundle.facts_json(),
+                        conversation_context_json=json.dumps(
+                            dict(conversation_context or {}),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                            sort_keys=True,
+                        ),
+                        report_explain_contract_version=(
+                            report_explain_contract_version
+                        ),
+                    )
+                )
+                rendered = _render_model_answer(
+                    draft=draft,
+                    fact_bundle=bundle,
+                    result_version=result_version,
+                    parent_result_version=_UNKNOWN_PARENT_VERSION,
+                    require_policy_evidence=True,
+                    extra_limitations=(
+                        (outcome.limitation,)
+                        if outcome.limitation
+                        else ()
+                    ),
+                )
+                if outcome.degraded_reason:
+                    payload = _policy_answer_from_rendered(
+                        rendered=rendered,
+                        result_version=result_version,
+                        run_id=run_id,
+                        status=POLICY_ANSWER_STATUS_PARTIAL,
+                        degraded=True,
+                        degradation_reason=outcome.degraded_reason,
+                    )
+                else:
+                    payload = _policy_answer_from_rendered(
+                        rendered=rendered,
+                        result_version=result_version,
+                        run_id=run_id,
+                        status=POLICY_ANSWER_STATUS_ANSWERED,
+                        degraded=False,
+                        degradation_reason="",
+                    )
+                return PolicyAnswerOutcome(
+                    payload=payload,
+                    tool_calls_used=1,
+                    tool_trace=(trace,),
+                )
+            except ReportExplainUnavailable as exc:
+                failure_reason = exc.reason or "MODEL_UNAVAILABLE"
+            except TimeoutError:
+                failure_reason = "MODEL_TIMEOUT"
+            except Exception as exc:
+                failure_reason = (
+                    str(getattr(exc, "reason", "") or "").strip()
+                    or type(exc).__name__
+                )
+
+        deterministic = _deterministic_policy_answer_payload(
+            result_version=result_version,
+            parent_result_version=_UNKNOWN_PARENT_VERSION,
+            fact_bundle=bundle,
+            resolution=candidate_resolution,
+            failure_reason=failure_reason,
+            query_text=query_text,
+            extra_limitations=(
+                (outcome.limitation,)
+                if outcome.limitation
+                else ()
+            ),
+            degraded=bool(failure_reason or outcome.degraded_reason),
+        )
+        if deterministic is None:
+            payload = _insufficient_policy_answer(
+                result_version=result_version,
+                run_id=run_id,
+                status="INSUFFICIENT_EVIDENCE",
+                failure_reason=failure_reason,
+                degraded_reason=outcome.degraded_reason,
+                limitation=outcome.limitation,
+                personal_eligibility_requested=(
+                    resolution.personal_eligibility_requested
+                ),
+            )
+        else:
+            payload = _policy_answer_from_rendered(
+                rendered=deterministic,
+                result_version=result_version,
+                run_id=run_id,
+                status=(
+                    POLICY_ANSWER_STATUS_PARTIAL
+                    if outcome.degraded_reason
+                    else POLICY_ANSWER_STATUS_ANSWERED
+                ),
+                degraded=bool(failure_reason or outcome.degraded_reason),
+                degradation_reason=(
+                    outcome.degraded_reason
+                    or failure_reason
+                    or "POLICY_DETERMINISTIC_FALLBACK"
+                ),
+            )
+        return PolicyAnswerOutcome(
+            payload=payload,
+            tool_calls_used=1,
+            tool_trace=(trace,),
+        )
+
+
+def _policy_answer_from_rendered(
+    *,
+    rendered: Mapping[str, Any],
+    result_version: UUID,
+    run_id: UUID,
+    status: str,
+    degraded: bool,
+    degradation_reason: str,
+) -> dict[str, Any]:
+    blocks: list[dict[str, Any]] = []
+    for raw in rendered.get("blocks", ()):
+        if not isinstance(raw, Mapping):
+            continue
+        raw_kind = str(raw.get("kind") or "").strip()
+        kind = _MODEL_BLOCK_KIND_MAP.get(raw_kind, raw_kind)
+        text = str(raw.get("text") or "").strip()
+        if kind not in POLICY_ANSWER_BLOCK_KINDS or not text:
+            continue
+        blocks.append({
+            "kind": kind,
+            "text": text,
+            "fact_refs": _string_list(raw.get("fact_refs")),
+            "evidence_ids": _string_list(raw.get("evidence_ids")),
+        })
+    if not any(
+        block["kind"] == "BOUNDARY_NOTICE"
+        for block in blocks
+    ):
+        blocks.append({
+            "kind": "BOUNDARY_NOTICE",
+            "text": _POLICY_CHARTER_SCOPE_LIMITATION,
+            "fact_refs": [],
+            "evidence_ids": [],
+        })
+    limitations = _string_list(rendered.get("limitations"))
+    answer = "\n".join(block["text"] for block in blocks)
+    for limitation in limitations:
+        if limitation not in answer:
+            answer += f"\n{limitation}"
+    return {
+        "result_version": str(result_version),
+        "result_kind": "POLICY_ANSWER",
+        "run_id": str(run_id),
+        "effective_mode": EFFECTIVE_MODE_POLICY_QA,
+        "schema_version": READONLY_INQUIRY_ANSWER_SCHEMA_VERSION,
+        "status": status,
+        "blocks": blocks,
+        "candidate_refs": [],
+        "fact_refs": _string_list(rendered.get("fact_refs")),
+        "citations": [
+            dict(item)
+            for item in rendered.get("citations", ())
+            if isinstance(item, Mapping)
+        ],
+        "limitations": limitations,
+        "suggested_followups": _string_list(
+            rendered.get("suggested_followups")
+        ),
+        "suggested_actions": [],
+        "degraded": bool(degraded),
+        "degradation_reason": degradation_reason if degraded else "",
+        "answer": answer,
+    }
+
+
+def _insufficient_policy_answer(
+    *,
+    result_version: UUID,
+    run_id: UUID,
+    status: str,
+    failure_reason: str,
+    degraded_reason: str,
+    limitation: str,
+    personal_eligibility_requested: bool,
+) -> dict[str, Any]:
+    degraded = bool(failure_reason or degraded_reason) or status not in {
+        "NO_EVIDENCE",
+        "INSUFFICIENT_EVIDENCE",
+    }
+    if status in {"SCOPE_MISMATCH", "UNSUPPORTED_SCOPE"}:
+        summary = (
+            "现有招生章程与当前查询范围不完全匹配，"
+            "因此暂时不能确认相关要求，也不能据此认为没有限制。"
+        )
+    elif degraded or failure_reason:
+        summary = _POLICY_UNAVAILABLE_SUMMARY
+    else:
+        summary = _POLICY_NO_EVIDENCE_SUMMARY
+    limitations = []
+    if limitation:
+        limitations.append(limitation)
+    if not personal_eligibility_requested:
+        limitations.append(_POLICY_CHARTER_SCOPE_LIMITATION)
+    else:
+        limitations.append(
+            "这里只说明学校招生章程中的通用要求，"
+            "不判断个人是否符合报考条件；个人资格需在正式方案中核验。"
+        )
+    answer = "\n".join((summary, *limitations))
+    return {
+        "result_version": str(result_version),
+        "result_kind": "POLICY_ANSWER",
+        "run_id": str(run_id),
+        "effective_mode": EFFECTIVE_MODE_POLICY_QA,
+        "schema_version": READONLY_INQUIRY_ANSWER_SCHEMA_VERSION,
+        "status": "INSUFFICIENT_EVIDENCE",
+        "blocks": [{
+            "kind": "BOUNDARY_NOTICE",
+            "text": summary,
+            "fact_refs": [],
+            "evidence_ids": [],
+        }],
+        "candidate_refs": [],
+        "fact_refs": [],
+        "citations": [],
+        "limitations": list(dict.fromkeys(limitations)),
+        "suggested_followups": [],
+        "suggested_actions": [],
+        "degraded": degraded,
+        "degradation_reason": (
+            degraded_reason
+            or failure_reason
+            or ("READONLY_POLICY_NO_EVIDENCE" if not degraded else "")
+        ),
+        "answer": answer,
+    }
+
+
+def normalize_policy_answer_view(
+    *,
+    result_version: UUID,
+    run_id: UUID,
+    payload: Mapping[str, Any] | None,
+) -> PolicyAnswerView:
+    raw = payload if isinstance(payload, Mapping) else {}
+    answer = str(raw.get("answer") or "").strip()
+    status = str(raw.get("status") or "").strip()
+    degraded = bool(raw.get("degraded", False))
+    degradation_reason = str(raw.get("degradation_reason") or "").strip()
+    if status not in POLICY_ANSWER_STATUSES:
+        status = (
+            POLICY_ANSWER_STATUS_ANSWERED
+            if answer
+            else POLICY_ANSWER_STATUS_INSUFFICIENT
+        )
+        degraded = True
+        degradation_reason = (
+            degradation_reason or "INVALID_POLICY_ANSWER_PAYLOAD"
+        )
+
+    blocks: list[ReportExplanationBlockView] = []
+    for item in _mapping_sequence(raw.get("blocks")):
+        kind = str(item.get("kind") or "").strip()
+        text = str(item.get("text") or "").strip()
+        if kind not in POLICY_ANSWER_BLOCK_KINDS or not text:
+            continue
+        blocks.append(
+            ReportExplanationBlockView(
+                kind=kind,
+                text=text,
+                fact_refs=_string_tuple(item.get("fact_refs")),
+                evidence_ids=_string_tuple(item.get("evidence_ids")),
+            )
+        )
+    if not blocks and answer:
+        blocks.append(
+            ReportExplanationBlockView(
+                kind="BOUNDARY_NOTICE",
+                text=answer,
+            )
+        )
+    if not answer and blocks:
+        answer = "\n".join(block.text for block in blocks)
+    if (
+        status
+        in {
+            POLICY_ANSWER_STATUS_ANSWERED,
+            POLICY_ANSWER_STATUS_PARTIAL,
+        }
+        and not blocks
+    ):
+        status = POLICY_ANSWER_STATUS_INSUFFICIENT
+        degraded = True
+        degradation_reason = (
+            degradation_reason or "EMPTY_POLICY_ANSWER"
+        )
+
+    actions: list[ReportExplanationActionView] = []
+    for item in _mapping_sequence(raw.get("suggested_actions")):
+        kind = str(item.get("kind") or "").strip()
+        label = str(item.get("label") or "").strip()
+        if not kind or not label:
+            continue
+        expires_at = _parse_datetime(item.get("expires_at"))
+        actions.append(
+            ReportExplanationActionView(
+                kind=kind,
+                label=label,
+                message_text=str(item.get("message_text") or "").strip(),
+                handoff_id=str(item.get("handoff_id") or "").strip(),
+                expires_at=expires_at,
+            )
+        )
+
+    return PolicyAnswerView(
+        result_version=result_version,
+        run_id=run_id,
+        effective_mode=str(
+            raw.get("effective_mode") or EFFECTIVE_MODE_POLICY_QA
+        ),
+        schema_version=str(
+            raw.get("schema_version")
+            or READONLY_INQUIRY_ANSWER_SCHEMA_VERSION
+        ),
+        status=status,
+        blocks=tuple(blocks),
+        candidate_refs=_string_tuple(raw.get("candidate_refs")),
+        limitations=_string_tuple(raw.get("limitations")),
+        suggested_followups=_string_tuple(
+            raw.get("suggested_followups")
+        ),
+        suggested_actions=tuple(actions),
+        degraded=degraded,
+        degradation_reason=degradation_reason,
+        answer=answer,
+    )
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(
+        value,
+        (str, bytes, bytearray),
+    ):
+        return []
+    return list(dict.fromkeys(
+        str(item).strip()
+        for item in value
+        if isinstance(item, str) and item.strip()
+    ))
+
+
+def _string_tuple(value: Any) -> tuple[str, ...]:
+    return tuple(_string_list(value))
+
+
+def _mapping_sequence(value: Any) -> list[Mapping[str, Any]]:
+    if not isinstance(value, Sequence) or isinstance(
+        value,
+        (str, bytes, bytearray),
+    ):
+        return []
+    return [item for item in value if isinstance(item, Mapping)]
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
