@@ -432,7 +432,7 @@ func (s *Service) accountView(account AuthenticatedAccount) *gatewayv1.AccountVi
 		Subjects:        append([]string(nil), account.Subjects...),
 		AvailableApplicationYears: append(
 			[]int32(nil),
-			s.supportedApplicationYears...,
+			s.availableApplicationYears...,
 		),
 	}
 }

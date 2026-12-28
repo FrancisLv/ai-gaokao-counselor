@@ -19,15 +19,17 @@ import (
 )
 
 const (
-	profileScopeNeedProvince        = "NEED_PROVINCE"
-	profileScopeNeedCategory        = "NEED_CATEGORY"
-	profileScopeNeedBatch           = "NEED_BATCH"
-	profileScopeReady               = "READY"
-	profileScopeUnsupportedYear     = "UNSUPPORTED_YEAR"
-	profileScopeProvinceNotFound    = "PROVINCE_UNAVAILABLE"
-	profileScopeScopeNotFound       = "SCOPE_UNAVAILABLE"
-	profileScopeUnavailable         = "UNAVAILABLE"
-	DefaultSupportedApplicationYear = 2025
+	profileScopeNeedProvince         = "NEED_PROVINCE"
+	profileScopeNeedCategory         = "NEED_CATEGORY"
+	profileScopeNeedBatch            = "NEED_BATCH"
+	profileScopeReady                = "READY"
+	profileScopeUnsupportedYear      = "UNSUPPORTED_YEAR"
+	profileScopeProvinceNotFound     = "PROVINCE_UNAVAILABLE"
+	profileScopeScopeNotFound        = "SCOPE_UNAVAILABLE"
+	profileScopeUnavailable          = "UNAVAILABLE"
+	DefaultSupportedApplicationYear  = 2025
+	applicationYearOptionPastYears   = 1
+	applicationYearOptionFutureYears = 5
 )
 
 type ProfileScopeResolveInput struct {
@@ -85,11 +87,17 @@ func NewPostgresProfileScopeResolver(
 	}
 }
 
-func (r *PostgresProfileScopeResolver) SupportedApplicationYears() []int32 {
+func (r *PostgresProfileScopeResolver) AvailableApplicationYears() []int32 {
 	if r == nil || r.supportedYear <= 0 {
 		return nil
 	}
-	return []int32{int32(r.supportedYear)}
+	firstYear := r.supportedYear - applicationYearOptionPastYears
+	lastYear := r.supportedYear + applicationYearOptionFutureYears
+	years := make([]int32, 0, lastYear-firstYear+1)
+	for year := firstYear; year <= lastYear; year++ {
+		years = append(years, int32(year))
+	}
+	return years
 }
 
 func (r *PostgresProfileScopeResolver) ResolveProfileScope(

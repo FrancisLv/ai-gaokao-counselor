@@ -4068,6 +4068,22 @@ body:has(.account-page) {
   box-shadow: 0 0 0 4px rgb(36 87 214 / 9%);
 }
 
+.account-page .settings-card select.exam-year-select {
+  width: 168px;
+  max-width: 100%;
+  padding-right: 36px;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5l5-5' fill='none' stroke='%23657083' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position: right 13px center;
+  background-repeat: no-repeat;
+  background-size: 11px 7px;
+  cursor: pointer;
+}
+
+.account-page .settings-card select.exam-year-select:hover {
+  border-color: #b8c4dc;
+}
+
 .account-page .settings-card input:disabled {
   background: #f7f9fb;
   color: #7a8495;

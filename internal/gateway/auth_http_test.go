@@ -652,7 +652,7 @@ func TestAccountExamContextCanBeUpdated(t *testing.T) {
 	}
 }
 
-func TestAccountViewIncludesSupportedApplicationYears(t *testing.T) {
+func TestAccountViewIncludesSelectableApplicationYears(t *testing.T) {
 	service := newServiceWithIdentity(
 		&fakeRunClient{},
 		&fakeIdentity{},
@@ -668,8 +668,15 @@ func TestAccountViewIncludesSupportedApplicationYears(t *testing.T) {
 		Nickname:  "考生",
 	})
 
-	if got := view.GetAvailableApplicationYears(); len(got) != 1 || got[0] != 2025 {
-		t.Fatalf("available application years = %v, want [2025]", got)
+	want := []int32{2024, 2025, 2026, 2027, 2028, 2029, 2030}
+	got := view.GetAvailableApplicationYears()
+	if len(got) != len(want) {
+		t.Fatalf("available application years = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("available application years = %v, want %v", got, want)
+		}
 	}
 }
 

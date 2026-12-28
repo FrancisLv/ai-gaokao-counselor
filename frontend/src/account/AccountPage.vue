@@ -28,6 +28,7 @@ import WorkspaceSidebar from "../components/WorkspaceSidebar.vue";
 
 const FIRST_SUBJECTS = ["物理", "历史"];
 const SECOND_SUBJECTS = ["化学", "生物", "政治", "地理"];
+const FALLBACK_EXAM_YEARS = [2024, 2025, 2026, 2027, 2028, 2029, 2030];
 
 const account = ref<Account | null>(null);
 const nickname = ref("");
@@ -95,7 +96,7 @@ function applyExamContext(value: Account): void {
     availableYears.push(value.applicationYear);
   }
   if (!availableYears.length) {
-    availableYears.push(2025);
+    availableYears.push(...FALLBACK_EXAM_YEARS);
   }
   availableExamYears.value = [...new Set(availableYears)].sort(
     (left, right) => left - right,
@@ -369,6 +370,7 @@ async function updateGlobalHealth(
                 <select
                   v-model.number="examYear"
                   aria-label="高考年份"
+                  class="exam-year-select"
                 >
                   <option disabled :value="null">请选择高考年份</option>
                   <option
