@@ -463,6 +463,7 @@ _EXPLAIN_PARENT_STALE_LIMITATION = (
 _EXPLAIN_RELEASE_REVOKED_LIMITATION = (
     "该解释所依据的数据版本已撤销，不能作为当前结论。"
 )
+EVALUATION_PRINCIPAL_PREFIX = "eval:"
 
 logger = logging.getLogger(__name__)
 
@@ -552,6 +553,7 @@ class RunLifecycle:
         *,
         auto_profile: bool = False,
         worker_owner: str | None = None,
+        worker_principal_id: str | None = None,
         lease_duration: timedelta = timedelta(seconds=30),
         clock: Callable[[], datetime] | None = None,
         algo_client: AlgoClient | None = None,
@@ -575,6 +577,10 @@ class RunLifecycle:
         self._dsn = dsn
         self._auto_profile = auto_profile
         self._worker_owner = worker_owner or f"orchestrator-{uuid4()}"
+        self._worker_principal_id = (
+            str(worker_principal_id or "").strip()
+            or None
+        )
         self._lease_duration = lease_duration
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._algo_client = algo_client
@@ -5373,14 +5379,26 @@ class RunLifecycle:
     async def _run_due_work_once(self) -> None:
         """内部 scheduler adapter 的单次扫描；不是公开 seam。"""
         now = self._clock()
+        if self._worker_principal_id is not None:
+            run_principal_filter = "principal_id = %s"
+            hitl_principal_filter = "r.principal_id = %s"
+            principal_params: tuple[str, ...] = (
+                self._worker_principal_id,
+            )
+        else:
+            run_principal_filter = "principal_id NOT LIKE %s"
+            hitl_principal_filter = "r.principal_id NOT LIKE %s"
+            principal_params = (
+                f"{EVALUATION_PRINCIPAL_PREFIX}%",
+            )
         conn = await self._connect()
         try:
             runnable = await (
                 await conn.execute(
-                    """
+                    f"""
                     SELECT run_id
                     FROM run
-                    WHERE (
+                    WHERE ((
                         state = 'QUEUED'
                     ) OR (
                         state = 'RUNNING'
@@ -5388,26 +5406,28 @@ class RunLifecycle:
                             lease_expires_at IS NULL
                             OR lease_expires_at <= %s
                         )
-                    )
+                    ))
+                      AND {run_principal_filter}
                     ORDER BY created_at, run_id
                     LIMIT 20
                     """,
-                    (now,),
+                    (now, *principal_params),
                 )
             ).fetchall()
             expired_hitl = await (
                 await conn.execute(
-                    """
+                    f"""
                     SELECT r.run_id, r.principal_id
                     FROM run r
                     JOIN run_interrupt i ON i.run_id = r.run_id
                     WHERE r.state = 'WAITING_HITL'
                       AND i.state = 'OPEN'
                       AND i.expires_at <= %s
+                      AND {hitl_principal_filter}
                     ORDER BY i.expires_at, r.run_id
                     LIMIT 20
                     """,
-                    (now,),
+                    (now, *principal_params),
                 )
             ).fetchall()
         finally:

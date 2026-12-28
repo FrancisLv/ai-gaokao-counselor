@@ -17,25 +17,16 @@ FROM llm_provider_attempt attempt
 JOIN llm_logical_call call
   ON call.logical_call_pk = attempt.logical_call_pk
 WHERE call.principal_id = $1
-  AND call.session_id = $2::uuid
-  AND call.release_id = $3
-  AND call.role = $4
+  AND call.release_id = $2
 `
 
 type CountEvaluationProviderAttemptsParams struct {
 	PrincipalID string
-	Column2     pgtype.UUID
 	ReleaseID   string
-	Role        string
 }
 
 func (q *Queries) CountEvaluationProviderAttempts(ctx context.Context, arg CountEvaluationProviderAttemptsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countEvaluationProviderAttempts,
-		arg.PrincipalID,
-		arg.Column2,
-		arg.ReleaseID,
-		arg.Role,
-	)
+	row := q.db.QueryRow(ctx, countEvaluationProviderAttempts, arg.PrincipalID, arg.ReleaseID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

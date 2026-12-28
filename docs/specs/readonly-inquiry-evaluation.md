@@ -260,16 +260,25 @@ data/golden/
   目标 STAGING release：替换 release 身份，在目标政策快照上重新检索并重映射
   FOUND 样本的真实证据 ID，生成派生签核记录与新哈希链，不修改源签核数据集。
 - `scripts/run_readonly_inquiry_real_eval.py` 提供授权真实执行入口：
-  `--print-binding` 输出无费用计划；实际执行必须显式提供费用、provider attempts、
-  token 上限及确认人，逐条经真实 `RunLifecycle` / 政策检索 / LLM Gateway 执行并
-  输出 `outcomes.jsonl`。只有 `RunLifecycle(evaluation_staging_release_id=...)`
-  显式启用时才允许评测读取指定 STAGING；普通生产路径仍只接受 PUBLISHED。
+  `--print-binding` 输出无费用计划，`--print-gateway-policy` 输出 45 个绑定会话、
+  `profile`/`report_explain` 两类角色的临时 LLM Gateway 放行策略；实际执行必须
+  显式提供费用、provider attempts、token 上限及确认人，逐条经真实 `RunLifecycle`
+  / 政策检索 / LLM Gateway 执行并输出 `outcomes.jsonl`。执行前会验证目标 STAGING
+  的 runtime config、Prompt/Schema 和模型路由均与已签核数据集契约一致。
+- 评测 run 使用 `eval:readonly-inquiry:<batch-digest>` 主体；普通 worker 不领取
+  `eval:` 主体 run，`RunLifecycle(worker_principal_id=...)` 只在显式评测进程中
+  领取该批次 run。只有 `RunLifecycle(evaluation_staging_release_id=...)` 显式启用
+  时才允许读取指定 STAGING；普通生产路径仍只接受 PUBLISHED。
 - `CONTRACT_STUB` 固定输出 `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`；
   真实模式按 `BLOCKED_PENDING_REAL_EXECUTION`、`BLOCKED_PENDING_SIGNOFF`、
   `BLOCKED_PENDING_COST_CONFIRMATION`、`BLOCKED_PENDING_HUMAN_REVIEW` 顺序阻断。
 - `eval_run_record.gate_status` 通过前向迁移
   `156_readonly_inquiry_eval_gate_statuses.sql` 支持上述明确阻断状态；EvalRun
   可由原始逐例结果重新计算并校验，禁止篡改指标或 gate。
+- 目标 STAGING 绑定已生成到
+  `data/golden/readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece`；
+  44 条政策证据成功重映射，`ri-040-mixed-prompt-injection` 记录为
+  `EXPECTED_EVIDENCE_NOT_FOUND`，真实评测仍按失败样本暴露。
 - 当前尚未完成：Phase 1～3 真实模型 EvalRun、真实回答人工逐条审阅、费用上限
-  确认、前序基线对比、目标 STAGING release 绑定与 `ACTIVATE`。这些门禁不得用
+  确认、前序基线对比与 `ACTIVATE`。这些门禁不得用
   `CONTRACT_STUB` 或旧 `report-explain-hunan-2025-v0.2.6` 签核替代。

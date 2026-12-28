@@ -94,6 +94,73 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(view.state, "SUCCEEDED")
         self.assertEqual(len(retriever.queries), 1)
 
+    async def test_normal_worker_does_not_claim_evaluation_principal_runs(
+        self,
+    ):
+        from app.run_lifecycle import (
+            PolicyQaInput,
+            RunLifecycle,
+            SubmitRunCommand,
+        )
+        from rag.policy_retrieval import PolicyRetrievalResult
+
+        release_id = await self.seed_release()
+        principal_id = "eval:readonly-inquiry:worker-scope"
+        retriever = FakePolicyRetriever(
+            PolicyRetrievalResult(
+                status="NO_EVIDENCE",
+                release_id=release_id,
+            )
+        )
+        evaluator = RunLifecycle(
+            self.dsn,
+            auto_profile=False,
+            worker_owner="readonly-eval-worker",
+            worker_principal_id=principal_id,
+            policy_retriever=retriever,
+        )
+        normal_worker = RunLifecycle(
+            self.dsn,
+            auto_profile=False,
+            worker_owner="normal-worker",
+            policy_retriever=retriever,
+        )
+        self.addAsyncCleanup(evaluator.close)
+        self.addAsyncCleanup(normal_worker.close)
+
+        receipt = await evaluator.SubmitRun(
+            SubmitRunCommand(
+                principal_id=principal_id,
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="转专业政策是什么？",
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    school_ids=("1001",),
+                ),
+                idempotency_key="eval-worker-ownership",
+            )
+        )
+
+        await normal_worker.run_due_work_once()
+        queued = await normal_worker.GetRun(
+            principal_id=principal_id,
+            run_id=receipt.run_id,
+        )
+        self.assertEqual(queued.state, "QUEUED")
+        self.assertEqual(retriever.queries, [])
+
+        await evaluator.run_due_work_once()
+        finished = await self._wait_for_terminal(
+            evaluator,
+            principal_id=principal_id,
+            run_id=receipt.run_id,
+        )
+        self.assertEqual(finished.state, "SUCCEEDED")
+
     async def test_policy_qa_rejects_a_profile_only_input(self):
         from app.run_lifecycle import (
             RunLifecycle,

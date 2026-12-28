@@ -627,10 +627,17 @@ message 不得拼接供应商原始正文。
 只在新的 `STAGING` release 中补齐所选契约版本所需记录；模型 key 仍只存在于
 LLM Gateway。
 
-为在正式激活前执行解释质量证据，`cmd/llm-gateway` 支持默认关闭的独立评测启动参数：
-只有同时显式指定 `evaluation-release-id`、`evaluation-principal-id`、
-`evaluation-session-id` 与正数 `evaluation-max-provider-attempts`，且调用角色恰为
-`report_explain` 时，才允许读取对应 `STAGING` release 的已注册 Prompt/Schema。
-普通启动不传这些参数时仍拒绝全部 `STAGING` 调用；评测模式将单次逻辑调用限制为
-1 次 provider attempt，并在预算事务锁内按 release/主体/会话/角色统计
-`llm_provider_attempt`，达到硬上限后在 provider 调用前拒绝。
+为在正式激活前执行解释或只读查询质量证据，`cmd/llm-gateway` 支持默认关闭的
+独立评测放行策略。普通启动不配置策略时仍拒绝全部 `STAGING` 调用。
+
+- 单会话报告解释评测继续支持
+  `evaluation-release-id`、`evaluation-principal-id`、`evaluation-session-id`
+  与正数 `evaluation-max-provider-attempts`，角色固定为 `report_explain`。
+- 多会话批次评测使用 `evaluation-policy-file`，JSON 显式列出 `release_id`、
+  `principal_id`、`session_ids`、`roles` 和 `max_provider_attempts`；策略文件不能
+  与单会话参数混用。
+
+两种模式均只放行精确 release、精确评测主体和绑定身份；批次模式还必须同时命中
+会话集合和角色集合。评测模式将单次逻辑调用限制为 1 次 provider attempt，并在
+预算事务锁内按 release 与主体统计跨全部绑定会话和角色的 `llm_provider_attempt`
+总数，达到硬上限后在任何 provider 调用前拒绝。

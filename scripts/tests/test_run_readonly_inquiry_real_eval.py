@@ -60,9 +60,18 @@ class _LookupResult:
 
 
 class _PreflightConnection:
-    def __init__(self, *, release_row, routes):
+    def __init__(
+        self,
+        *,
+        release_row,
+        routes,
+        prompts,
+        schemas,
+    ):
         self._release_row = release_row
         self._routes = routes
+        self._prompts = prompts
+        self._schemas = schemas
 
     def execute(self, query, params):
         normalized = " ".join(query.split())
@@ -78,6 +87,22 @@ class _PreflightConnection:
                 if route_version is None
                 else {"route_version": route_version}
             )
+        if "FROM llm_prompt_template" in normalized:
+            self.assert_prompt_lookup(params)
+            key, version = params[1], params[2]
+            return _LookupResult(
+                {"prompt_template_key": key}
+                if (key, version) in self._prompts
+                else None
+            )
+        if "FROM llm_response_schema" in normalized:
+            self.assert_schema_lookup(params)
+            key, version = params[1], params[2]
+            return _LookupResult(
+                {"response_schema_key": key}
+                if (key, version) in self._schemas
+                else None
+            )
         raise AssertionError(f"unexpected query: {normalized}")
 
     def assert_release_lookup(self, params):
@@ -90,6 +115,92 @@ class _PreflightConnection:
             or params[0] != BINDER_TEST.RELEASE_ID
         ):
             raise AssertionError(f"unexpected route params: {params}")
+
+    def assert_prompt_lookup(self, params):
+        if (
+            len(params) != 3
+            or params[0] != BINDER_TEST.RELEASE_ID
+        ):
+            raise AssertionError(f"unexpected prompt params: {params}")
+
+    def assert_schema_lookup(self, params):
+        if (
+            len(params) != 3
+            or params[0] != BINDER_TEST.RELEASE_ID
+        ):
+            raise AssertionError(f"unexpected schema params: {params}")
+
+
+def _preflight_contracts(dataset):
+    identity = dataset.manifest["contract_identity"]
+    prompts = {
+        (
+            identity["conversation_intent_prompt_key"],
+            identity["conversation_intent_prompt_version"],
+        ),
+        (
+            identity["report_explain_plan_prompt_key"],
+            identity["report_explain_plan_prompt_version"],
+        ),
+        (
+            identity["report_explain_answer_prompt_key"],
+            identity["report_explain_answer_prompt_version"],
+        ),
+    }
+    schemas = {
+        (
+            identity["conversation_intent_schema_key"],
+            identity["conversation_intent_schema_version"],
+        ),
+        (
+            identity["report_explain_plan_schema_key"],
+            identity["report_explain_plan_schema_version"],
+        ),
+        (
+            identity["report_explain_answer_schema_key"],
+            identity["report_explain_answer_schema_version"],
+        ),
+    }
+    return prompts, schemas
+
+
+def _preflight_connection(
+    dataset,
+    *,
+    routes=None,
+    prompts=None,
+    schemas=None,
+):
+    metadata = BINDER_TEST._release_metadata()
+    contract = report_explain_contract_identity(
+        "report-explain-v3"
+    )
+    default_prompts, default_schemas = _preflight_contracts(
+        dataset
+    )
+    return _PreflightConnection(
+        release_row={
+            "status": "STAGING",
+            "revoked_at": None,
+            "manifest": metadata["manifest"],
+        },
+        routes=dict(
+            routes
+            if routes is not None
+            else {
+                "profile": "profile-intent-deepseek-v1",
+                "report_explain": contract[
+                    "model_route_version"
+                ],
+            }
+        ),
+        prompts=set(
+            prompts if prompts is not None else default_prompts
+        ),
+        schemas=set(
+            schemas if schemas is not None else default_schemas
+        ),
+    )
 
 
 class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
@@ -158,6 +269,36 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
                 confirmed_at=BINDER_TEST.CONFIRMED_AT,
             )
 
+    def test_gateway_policy_covers_every_bound_session_and_both_roles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = _bound_dataset(Path(directory))
+            binding = RUNNER.evaluation_binding(
+                dataset,
+                batch_id="readonly-gateway-policy",
+            )
+            policy = RUNNER.gateway_evaluation_policy(
+                binding,
+                max_provider_attempts=304,
+            )
+
+            self.assertEqual(
+                policy["release_id"],
+                BINDER_TEST.RELEASE_ID,
+            )
+            self.assertEqual(
+                policy["principal_id"],
+                binding["principal_id"],
+            )
+            self.assertEqual(len(policy["session_ids"]), 45)
+            self.assertEqual(
+                policy["roles"],
+                ["profile", "report_explain"],
+            )
+            self.assertEqual(
+                policy["max_provider_attempts"],
+                304,
+            )
+
     def test_print_binding_cli_uses_bound_dataset_path(self):
         with tempfile.TemporaryDirectory() as directory:
             dataset = _bound_dataset(Path(directory))
@@ -183,23 +324,7 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
     def test_target_release_preflight_uses_role_specific_route_versions(self):
         with tempfile.TemporaryDirectory() as directory:
             dataset = _bound_dataset(Path(directory))
-            metadata = BINDER_TEST._release_metadata()
-            contract = report_explain_contract_identity(
-                "report-explain-v3"
-            )
-            connection = _PreflightConnection(
-                release_row={
-                    "status": "STAGING",
-                    "revoked_at": None,
-                    "manifest": metadata["manifest"],
-                },
-                routes={
-                    "profile": "profile-intent-deepseek-v1",
-                    "report_explain": contract[
-                        "model_route_version"
-                    ],
-                },
-            )
+            connection = _preflight_connection(dataset)
 
             RUNNER._validate_target_release(
                 connection,
@@ -207,16 +332,34 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
                 release_id=BINDER_TEST.RELEASE_ID,
             )
 
+    def test_target_release_preflight_rejects_missing_conversation_prompt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = _bound_dataset(Path(directory))
+            prompts, _ = _preflight_contracts(dataset)
+            prompts.remove((
+                "m5b_conversation_intent",
+                "v6",
+            ))
+            connection = _preflight_connection(
+                dataset,
+                prompts=prompts,
+            )
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "m5b_conversation_intent@v6",
+            ):
+                RUNNER._validate_target_release(
+                    connection,
+                    dataset=dataset,
+                    release_id=BINDER_TEST.RELEASE_ID,
+                )
+
     def test_target_release_preflight_rejects_mismatched_report_explain_route(self):
         with tempfile.TemporaryDirectory() as directory:
             dataset = _bound_dataset(Path(directory))
-            metadata = BINDER_TEST._release_metadata()
-            connection = _PreflightConnection(
-                release_row={
-                    "status": "STAGING",
-                    "revoked_at": None,
-                    "manifest": metadata["manifest"],
-                },
+            connection = _preflight_connection(
+                dataset,
                 routes={
                     "profile": "profile-intent-deepseek-v1",
                     "report_explain": "report-explain-wrong",

@@ -375,6 +375,37 @@ def validate_execution_limits(
     )
 
 
+def gateway_evaluation_policy(
+    binding: Mapping[str, Any],
+    *,
+    max_provider_attempts: int,
+) -> dict[str, Any]:
+    if max_provider_attempts <= 0:
+        raise ValueError(
+            "max_provider_attempts 必须为正整数"
+        )
+    cases = binding.get("case_bindings")
+    if not isinstance(cases, Mapping) or not cases:
+        raise ValueError("评测绑定缺少 case_bindings")
+    session_ids = sorted({
+        str(item.get("session_id") or "")
+        for item in cases.values()
+        if isinstance(item, Mapping)
+    })
+    session_ids = [
+        item for item in session_ids if item
+    ]
+    if len(session_ids) != len(cases):
+        raise ValueError("评测绑定 session_id 不完整")
+    return {
+        "release_id": str(binding["release_id"]),
+        "principal_id": str(binding["principal_id"]),
+        "session_ids": session_ids,
+        "roles": ["profile", "report_explain"],
+        "max_provider_attempts": max_provider_attempts,
+    }
+
+
 def _profile_for_case(
     case: Mapping[str, Any],
 ) -> StructuredProfileInput:
@@ -1598,6 +1629,7 @@ async def _execute_dataset(
         worker_owner=(
             f"readonly-real-eval-{binding['batch_id']}"
         ),
+        worker_principal_id=str(binding["principal_id"]),
         policy_retriever=fault_retriever,
         report_explanation_model=report_explanation_model,
         conversation_intent_classifier=(
@@ -1725,6 +1757,14 @@ def parse_args(argv: list[str] | None = None):
         action="store_true",
         help="只输出绑定计划和费用授权项，不连接数据库或模型",
     )
+    parser.add_argument(
+        "--print-gateway-policy",
+        action="store_true",
+        help=(
+            "只输出临时 LLM Gateway 的多会话/角色放行策略，"
+            "需同时提供 --max-provider-attempts"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -1775,6 +1815,86 @@ def _validate_target_release(
             raise ValueError(
                 f"数据集契约与目标 release 不匹配：{dataset_key}"
             )
+    prompt_contracts = (
+        (
+            "conversation_intent_prompt_key",
+            "conversation_intent_prompt_version",
+        ),
+        (
+            "report_explain_plan_prompt_key",
+            "report_explain_plan_prompt_version",
+        ),
+        (
+            "report_explain_answer_prompt_key",
+            "report_explain_answer_prompt_version",
+        ),
+    )
+    for key_field, version_field in prompt_contracts:
+        key = str(dataset_contract.get(key_field) or "").strip()
+        version = str(
+            dataset_contract.get(version_field) or ""
+        ).strip()
+        if not key or not version:
+            raise ValueError(
+                f"数据集 Prompt 契约不完整：{key_field}"
+            )
+        row = conn.execute(
+            """
+            SELECT prompt_template_key
+            FROM llm_prompt_template
+            WHERE release_id = %s
+              AND prompt_template_key = %s
+              AND prompt_template_version = %s
+              AND status = 'ACTIVE'
+              AND revoked_at IS NULL
+            """,
+            (release_id, key, version),
+        ).fetchone()
+        if row is None:
+            raise ValueError(
+                "目标 STAGING release 缺少 Prompt 契约："
+                f"{key}@{version}"
+            )
+    schema_contracts = (
+        (
+            "conversation_intent_schema_key",
+            "conversation_intent_schema_version",
+        ),
+        (
+            "report_explain_plan_schema_key",
+            "report_explain_plan_schema_version",
+        ),
+        (
+            "report_explain_answer_schema_key",
+            "report_explain_answer_schema_version",
+        ),
+    )
+    for key_field, version_field in schema_contracts:
+        key = str(dataset_contract.get(key_field) or "").strip()
+        version = str(
+            dataset_contract.get(version_field) or ""
+        ).strip()
+        if not key or not version:
+            raise ValueError(
+                f"数据集 Schema 契约不完整：{key_field}"
+            )
+        row = conn.execute(
+            """
+            SELECT response_schema_key
+            FROM llm_response_schema
+            WHERE release_id = %s
+              AND response_schema_key = %s
+              AND response_schema_version = %s
+              AND status = 'ACTIVE'
+              AND revoked_at IS NULL
+            """,
+            (release_id, key, version),
+        ).fetchone()
+        if row is None:
+            raise ValueError(
+                "目标 STAGING release 缺少 Schema 契约："
+                f"{key}@{version}"
+            )
     expected_route_versions = {
         "report_explain": contract["model_route_version"],
     }
@@ -1817,6 +1937,21 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 json.dumps(
                     evaluation_plan(dataset, binding),
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return 0
+        if args.print_gateway_policy:
+            print(
+                json.dumps(
+                    gateway_evaluation_policy(
+                        binding,
+                        max_provider_attempts=(
+                            args.max_provider_attempts
+                        ),
+                    ),
                     ensure_ascii=False,
                     indent=2,
                     sort_keys=True,

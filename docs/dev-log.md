@@ -18850,3 +18850,27 @@ PUBLISHED 基线中的合法 `profile` 路由均为 `profile-intent-deepseek-v1`
 改为按角色判断：`profile` 只要求存在有效路由，`report_explain` 必须匹配数据集契约
 指定的 `report-explain-deepseek-v1`；新增离线回归测试锁定角色专用版本校验，并在
 验收库上确认预检通过。
+
+随后按 Francis 确认的同一授权额度启动真实评测，但结果暴露出三项基础设施缺口，
+因此该批 45 条结果全部在 provider 调用前失败，实际 provider attempts 与费用均为
+0；失败结果保留在 `data/eval/readonly-inquiry-20261228-pilot/outcomes.jsonl`，
+不复用该批身份：
+
+- 目标 STAGING 缺少代码当前要求的 `m5b_conversation_intent@v6` 与
+  `m5b_conversation_intent_v1@v5`，仅有 `v5` / `v4`。已通过
+  `seed_llm_release.py --release-id rel_vp_235c2554254305a01f673ece` 只向该
+  未发布 STAGING 补注册当前契约；PUBLISHED 基线未修改，STAGING 仍未激活。真实
+  执行器预检也新增 Prompt/Schema 逐项检查，缺项时在任何模型调用前拒绝。
+- `cmd/llm-gateway` 原评测策略只支持单个 session 与 `report_explain` 角色，无法
+  覆盖 45 个独立会话和 `profile`/`report_explain` 两个角色。已扩展为绑定
+  `session_ids` 与 `roles` 集合的批次策略，并新增 `evaluation-policy-file`；策略内
+  的 attempt 上限改为按 release/评测主体跨全部绑定会话和角色统一计数。
+- 验收库的常驻 orchestrator 抢走了评测脚本创建的普通 `QUEUED` run，事件中的
+  worker owner 为 `orchestrator-...` 而非评测进程，造成 2 条样本误报
+  `RELEASE_REVOKED`。`RunLifecycle` 新增 `worker_principal_id` 精确领取约束；
+  普通 worker 默认不领取保留的 `eval:` 主体 run，真实评测进程只领取本批
+  `eval:readonly-inquiry:<digest>` 主体。
+
+对应回归覆盖 Gateway 多会话/多角色放行与跨会话全局 attempts 上限、
+`evaluation-policy-file` 解析、STAGING 缺失 Prompt 的预检拒绝，以及普通 worker
+不抢占评测主体 run。首次失败结果不含真实模型回答，不得作为质量或发布证据。

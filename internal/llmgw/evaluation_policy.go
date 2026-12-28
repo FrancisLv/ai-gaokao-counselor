@@ -2,6 +2,8 @@ package llmgw
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -10,34 +12,62 @@ import (
 	llmgwdb "github.com/choucisan/ai-gaokao-counselor/internal/llmgw/dbgen"
 )
 
-// EvaluationPolicy 只为一个显式授权的 STAGING 报告解释评测会话放行。
+// EvaluationPolicy 只为显式授权的 STAGING 评测 release、主体、会话与角色放行。
 // 正常服务不配置该策略时，STAGING release 仍会在 provider 调用前拒绝。
 type EvaluationPolicy struct {
-	ReleaseID           string
-	PrincipalID         string
-	SessionID           string
-	Role                string
-	MaxProviderAttempts int64
+	ReleaseID           string   `json:"release_id"`
+	PrincipalID         string   `json:"principal_id"`
+	SessionIDs          []string `json:"session_ids"`
+	Roles               []string `json:"roles"`
+	MaxProviderAttempts int64    `json:"max_provider_attempts"`
+}
+
+// NormalizeEvaluationPolicy 去空白、去重并固定身份集合顺序。
+func NormalizeEvaluationPolicy(
+	policy EvaluationPolicy,
+) (EvaluationPolicy, error) {
+	policy.ReleaseID = strings.TrimSpace(policy.ReleaseID)
+	policy.PrincipalID = strings.TrimSpace(policy.PrincipalID)
+	if policy.ReleaseID == "" {
+		return EvaluationPolicy{}, fmt.Errorf("evaluation release_id is required")
+	}
+	if policy.PrincipalID == "" {
+		return EvaluationPolicy{}, fmt.Errorf("evaluation principal_id is required")
+	}
+	policy.SessionIDs = normalizedPolicyValues(
+		policy.SessionIDs,
+		false,
+	)
+	if len(policy.SessionIDs) == 0 {
+		return EvaluationPolicy{}, fmt.Errorf("evaluation session_ids are required")
+	}
+	policy.Roles = normalizedPolicyValues(policy.Roles, true)
+	if len(policy.Roles) == 0 {
+		return EvaluationPolicy{}, fmt.Errorf("evaluation roles are required")
+	}
+	if policy.MaxProviderAttempts < 1 {
+		return EvaluationPolicy{}, fmt.Errorf(
+			"evaluation max_provider_attempts must be positive",
+		)
+	}
+	return policy, nil
 }
 
 func WithEvaluationPolicy(policy EvaluationPolicy) Option {
 	return func(service *Service) {
-		policy.ReleaseID = strings.TrimSpace(policy.ReleaseID)
-		policy.PrincipalID = strings.TrimSpace(policy.PrincipalID)
-		policy.SessionID = strings.TrimSpace(policy.SessionID)
-		policy.Role = strings.ToLower(strings.TrimSpace(policy.Role))
-		if policy.ReleaseID == "" || policy.PrincipalID == "" ||
-			policy.SessionID == "" || policy.Role == "" ||
-			policy.MaxProviderAttempts < 1 {
+		normalized, err := NormalizeEvaluationPolicy(policy)
+		if err != nil {
 			return
 		}
-		service.evaluation = policy
+		service.evaluation = normalized
 	}
 }
 
 func (p EvaluationPolicy) enabled() bool {
-	return p.ReleaseID != "" && p.PrincipalID != "" &&
-		p.SessionID != "" && p.Role != "" &&
+	return strings.TrimSpace(p.ReleaseID) != "" &&
+		strings.TrimSpace(p.PrincipalID) != "" &&
+		len(p.SessionIDs) > 0 &&
+		len(p.Roles) > 0 &&
 		p.MaxProviderAttempts > 0
 }
 
@@ -45,8 +75,8 @@ func (p EvaluationPolicy) allows(request governedRequest) bool {
 	return p.enabled() &&
 		request.ReleaseID == p.ReleaseID &&
 		request.PrincipalID == p.PrincipalID &&
-		request.SessionID == p.SessionID &&
-		request.Role == p.Role
+		slices.Contains(p.SessionIDs, request.SessionID) &&
+		slices.Contains(p.Roles, request.Role)
 }
 
 func (s *Service) enforceEvaluationAttemptLimit(
@@ -61,8 +91,6 @@ func (s *Service) enforceEvaluationAttemptLimit(
 		"llmgw-evaluation-attempts",
 		s.evaluation.ReleaseID,
 		s.evaluation.PrincipalID,
-		s.evaluation.SessionID,
-		s.evaluation.Role,
 	}, "|")
 	if _, err := tx.Exec(
 		ctx,
@@ -77,9 +105,7 @@ func (s *Service) enforceEvaluationAttemptLimit(
 		ctx,
 		llmgwdb.CountEvaluationProviderAttemptsParams{
 			PrincipalID: request.PrincipalID,
-			Column2:     databaseUUID(request.SessionID),
 			ReleaseID:   request.ReleaseID,
-			Role:        request.Role,
 		},
 	)
 	if err != nil {
@@ -96,4 +122,25 @@ func (s *Service) enforceEvaluationAttemptLimit(
 		)
 	}
 	return nil
+}
+
+func normalizedPolicyValues(values []string, lower bool) []string {
+	normalized := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, raw := range values {
+		value := strings.TrimSpace(raw)
+		if lower {
+			value = strings.ToLower(value)
+		}
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		normalized = append(normalized, value)
+	}
+	slices.Sort(normalized)
+	return normalized
 }

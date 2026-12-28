@@ -351,8 +351,8 @@ func TestChatAllowsOnlyExplicitStagingEvaluationWithinAttemptCap(t *testing.T) {
 		llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
 			ReleaseID:           fixture.releaseID,
 			PrincipalID:         fixture.principal,
-			SessionID:           fixture.sessionID,
-			Role:                "profile",
+			SessionIDs:          []string{fixture.sessionID},
+			Roles:               []string{"profile"},
 			MaxProviderAttempts: 1,
 		}),
 	)
@@ -375,6 +375,121 @@ func TestChatAllowsOnlyExplicitStagingEvaluationWithinAttemptCap(t *testing.T) {
 	)
 	if calls := provider.callsSnapshot(); len(calls) != 1 {
 		t.Fatalf("超过评测 attempt 上限后仍调用 provider %d 次", len(calls))
+	}
+}
+
+func TestStagingEvaluationPolicyCoversBoundBatchSessionsAndRoles(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	if _, err := fixture.pool.Exec(context.Background(), `
+		UPDATE release
+		SET status = 'STAGING', published_at = NULL, revoked_at = NULL
+		WHERE release_id = $1`,
+		fixture.releaseID,
+	); err != nil {
+		t.Fatalf("改为 STAGING release: %v", err)
+	}
+	secondSessionID := uuid.NewString()
+	secondRunID := uuid.NewString()
+	if _, err := fixture.pool.Exec(context.Background(), `
+		INSERT INTO chat_session (id, principal_id, status)
+		VALUES ($1, $2, 'active')`,
+		secondSessionID,
+		fixture.principal,
+	); err != nil {
+		t.Fatalf("seed 第二评测会话: %v", err)
+	}
+	if _, err := fixture.pool.Exec(context.Background(), `
+		INSERT INTO run (
+			run_id, session_id, principal_id, task_kind, task_input,
+			state, stage, release_id
+		) VALUES ($1, $2, $3, 'EXPLAIN_RESULT', '{}'::jsonb, 'RUNNING', 'llm', $4)`,
+		secondRunID,
+		secondSessionID,
+		fixture.principal,
+		fixture.releaseID,
+	); err != nil {
+		t.Fatalf("seed 第二评测 run: %v", err)
+	}
+	if _, err := fixture.pool.Exec(context.Background(), `
+		INSERT INTO llm_role_route (
+			release_id, role, route_version, primary_model_id,
+			fallback_model_ids, max_output_tokens, timeout_ms,
+			max_attempts, price_table_version, requires_response_schema,
+			allowed_data_classes, allow_result_cache
+		)
+		SELECT release_id, 'report_explain', route_version,
+		       primary_model_id, fallback_model_ids, max_output_tokens,
+		       timeout_ms, max_attempts, price_table_version,
+		       requires_response_schema, allowed_data_classes,
+		       allow_result_cache
+		FROM llm_role_route
+		WHERE release_id = $1
+		  AND role = 'profile'`,
+		fixture.releaseID,
+	); err != nil {
+		t.Fatalf("seed 第二评测角色路由: %v", err)
+	}
+	provider := &fakeProvider{response: llmgw.ProviderResponse{
+		Content: `{"ok":true}`, InputTokens: 10, OutputTokens: 10,
+		FinishReason: "STOP", UsageStatus: llmgw.ProviderUsageTrusted,
+	}}
+	client := fixture.chatClientWithOptions(
+		t,
+		provider,
+		llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
+			ReleaseID:   fixture.releaseID,
+			PrincipalID: fixture.principal,
+			SessionIDs: []string{
+				fixture.sessionID,
+				secondSessionID,
+			},
+			Roles: []string{
+				"profile",
+				"report_explain",
+			},
+			MaxProviderAttempts: 2,
+		}),
+	)
+
+	if _, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-staging-batch-1"),
+	); err != nil {
+		t.Fatalf("批次首个 profile 调用失败: %v", err)
+	}
+	secondRequest := fixture.chatRequest(
+		"logical-staging-batch-2",
+	)
+	secondRequest.SessionId = secondSessionID
+	secondRequest.RunId = secondRunID
+	secondRequest.Role = "report_explain"
+	if _, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		secondRequest,
+	); err != nil {
+		t.Fatalf("批次第二个 report_explain 调用失败: %v", err)
+	}
+	thirdRequest := fixture.chatRequest(
+		"logical-staging-batch-3",
+	)
+	thirdRequest.SessionId = secondSessionID
+	thirdRequest.RunId = secondRunID
+	thirdRequest.Role = "report_explain"
+	_, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		thirdRequest,
+	)
+	assertStableError(
+		t,
+		err,
+		codes.ResourceExhausted,
+		llmgw.ReasonBudgetExceeded,
+	)
+	if calls := provider.callsSnapshot(); len(calls) != 2 {
+		t.Fatalf(
+			"跨会话/角色全局 attempt 上限失效，provider calls=%d",
+			len(calls),
+		)
 	}
 }
 
@@ -405,8 +520,8 @@ func TestStagingEvaluationDoesNotRetryOrFallbackPerCall(t *testing.T) {
 		llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
 			ReleaseID:           fixture.releaseID,
 			PrincipalID:         fixture.principal,
-			SessionID:           fixture.sessionID,
-			Role:                "profile",
+			SessionIDs:          []string{fixture.sessionID},
+			Roles:               []string{"profile"},
 			MaxProviderAttempts: 2,
 		}),
 	)

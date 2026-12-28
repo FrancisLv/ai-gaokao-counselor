@@ -8,7 +8,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -50,6 +53,7 @@ func main() {
 	evaluationPrincipalID := flag.String("evaluation-principal-id", "", "显式授权的评测主体")
 	evaluationSessionID := flag.String("evaluation-session-id", "", "显式授权的评测会话")
 	evaluationMaxAttempts := flag.Int64("evaluation-max-provider-attempts", 0, "评测 provider attempts 硬上限")
+	evaluationPolicyFile := flag.String("evaluation-policy-file", "", "多会话/角色 STAGING 评测放行策略 JSON 文件")
 	flag.Parse()
 	config := loadConfig(*configPath)
 	if mode := os.Getenv("LLM_PROVIDER_MODE"); mode != "" {
@@ -121,10 +125,23 @@ func main() {
 		log.Fatalf("不支持的 LLM provider mode: %s", config.LLM.Provider.Mode)
 	}
 	serviceOptions := make([]llmgw.Option, 0, 1)
-	if *evaluationReleaseID != "" ||
+	legacyEvaluationFlags := *evaluationReleaseID != "" ||
 		*evaluationPrincipalID != "" ||
 		*evaluationSessionID != "" ||
-		*evaluationMaxAttempts != 0 {
+		*evaluationMaxAttempts != 0
+	if *evaluationPolicyFile != "" && legacyEvaluationFlags {
+		log.Fatal("评测放行策略文件不能与单会话评测参数同时使用")
+	}
+	if *evaluationPolicyFile != "" {
+		policy, err := loadEvaluationPolicyFile(*evaluationPolicyFile)
+		if err != nil {
+			log.Fatalf("评测放行策略不可用: %v", err)
+		}
+		serviceOptions = append(
+			serviceOptions,
+			llmgw.WithEvaluationPolicy(policy),
+		)
+	} else if legacyEvaluationFlags {
 		if *evaluationReleaseID == "" ||
 			*evaluationPrincipalID == "" ||
 			*evaluationSessionID == "" ||
@@ -136,8 +153,8 @@ func main() {
 			llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
 				ReleaseID:           *evaluationReleaseID,
 				PrincipalID:         *evaluationPrincipalID,
-				SessionID:           *evaluationSessionID,
-				Role:                "report_explain",
+				SessionIDs:          []string{*evaluationSessionID},
+				Roles:               []string{"report_explain"},
 				MaxProviderAttempts: *evaluationMaxAttempts,
 			}),
 		)
@@ -154,6 +171,33 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func loadEvaluationPolicyFile(
+	path string,
+) (llmgw.EvaluationPolicy, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return llmgw.EvaluationPolicy{}, fmt.Errorf("open policy file: %w", err)
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	decoder.DisallowUnknownFields()
+	var policy llmgw.EvaluationPolicy
+	if err := decoder.Decode(&policy); err != nil {
+		return llmgw.EvaluationPolicy{}, fmt.Errorf("decode policy file: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("multiple JSON documents")
+		}
+		return llmgw.EvaluationPolicy{}, fmt.Errorf("decode policy file: %w", err)
+	}
+	normalized, err := llmgw.NormalizeEvaluationPolicy(policy)
+	if err != nil {
+		return llmgw.EvaluationPolicy{}, err
+	}
+	return normalized, nil
 }
 
 func loadConfig(path string) bootstrap {
