@@ -32,6 +32,7 @@ const SECOND_SUBJECTS = ["化学", "生物", "政治", "地理"];
 const account = ref<Account | null>(null);
 const nickname = ref("");
 const examYear = ref<number | null>(null);
+const availableExamYears = ref<number[]>([]);
 const firstSubject = ref("");
 const secondSubjects = ref<string[]>([]);
 const examBusy = ref(false);
@@ -81,6 +82,24 @@ onMounted(async () => {
 });
 
 function applyExamContext(value: Account): void {
+  const availableYears = (
+    value.availableApplicationYears ?? []
+  ).filter(
+    (year) => Number.isInteger(year) && year >= 2000 && year <= 2100,
+  );
+  if (
+    value.applicationYear &&
+    value.applicationYear >= 2000 &&
+    !availableYears.includes(value.applicationYear)
+  ) {
+    availableYears.push(value.applicationYear);
+  }
+  if (!availableYears.length) {
+    availableYears.push(2025);
+  }
+  availableExamYears.value = [...new Set(availableYears)].sort(
+    (left, right) => left - right,
+  );
   examYear.value =
     value.applicationYear && value.applicationYear > 0
       ? value.applicationYear
@@ -347,13 +366,19 @@ async function updateGlobalHealth(
               </p>
               <label>
                 高考年份
-                <input
+                <select
                   v-model.number="examYear"
                   aria-label="高考年份"
-                  min="2000"
-                  max="2100"
-                  type="number"
-                />
+                >
+                  <option disabled :value="null">请选择高考年份</option>
+                  <option
+                    v-for="year in availableExamYears"
+                    :key="year"
+                    :value="year"
+                  >
+                    {{ year }} 年
+                  </option>
+                </select>
               </label>
               <div class="exam-subject-group">
                 <span>首选科目</span>

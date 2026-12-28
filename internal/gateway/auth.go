@@ -140,11 +140,7 @@ func (s *Service) Register(
 		return nil, err
 	}
 	return &gatewayv1.RegisterReply{
-		Account: &gatewayv1.AccountView{
-			AccountId: result.Account.AccountID,
-			Username:  result.Account.Username,
-			Nickname:  result.Account.Nickname,
-		},
+		Account:       s.accountView(result.Account),
 		RecoveryCodes: result.RecoveryCodes,
 	}, nil
 }
@@ -180,11 +176,7 @@ func (s *Service) Login(
 		return nil, err
 	}
 	return &gatewayv1.LoginReply{
-		Account: &gatewayv1.AccountView{
-			AccountId: result.Account.AccountID,
-			Username:  result.Account.Username,
-			Nickname:  result.Account.Nickname,
-		},
+		Account: s.accountView(result.Account),
 	}, nil
 }
 
@@ -246,7 +238,7 @@ func (s *Service) GetAccount(
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayv1.AccountReply{Account: accountView(account)}, nil
+	return &gatewayv1.AccountReply{Account: s.accountView(account)}, nil
 }
 
 func (s *Service) UpdateAccount(
@@ -268,7 +260,7 @@ func (s *Service) UpdateAccount(
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayv1.AccountReply{Account: accountView(account)}, nil
+	return &gatewayv1.AccountReply{Account: s.accountView(account)}, nil
 }
 
 func (s *Service) UpdateExamContext(
@@ -297,7 +289,7 @@ func (s *Service) UpdateExamContext(
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayv1.AccountReply{Account: accountView(account)}, nil
+	return &gatewayv1.AccountReply{Account: s.accountView(account)}, nil
 }
 
 func (s *Service) requireExamAccount(
@@ -431,13 +423,17 @@ func (s *Service) DeleteAccount(
 	return &gatewayv1.DeleteAccountReply{Deleted: true}, nil
 }
 
-func accountView(account AuthenticatedAccount) *gatewayv1.AccountView {
+func (s *Service) accountView(account AuthenticatedAccount) *gatewayv1.AccountView {
 	return &gatewayv1.AccountView{
 		AccountId:       account.AccountID,
 		Username:        account.Username,
 		Nickname:        account.Nickname,
 		ApplicationYear: int32(account.ApplicationYear),
 		Subjects:        append([]string(nil), account.Subjects...),
+		AvailableApplicationYears: append(
+			[]int32(nil),
+			s.supportedApplicationYears...,
+		),
 	}
 }
 

@@ -145,6 +145,7 @@ export type Account = {
   nickname: string;
   applicationYear?: number;
   subjects?: string[];
+  availableApplicationYears?: number[];
 };
 
 export type WishlistSummary = {

@@ -430,6 +430,7 @@ message AccountView {
   string nickname = 3;
   int32 application_year = 4;
   repeated string subjects = 5;
+  repeated int32 available_application_years = 6;
 }
 
 message RegisterReply {

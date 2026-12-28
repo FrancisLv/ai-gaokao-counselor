@@ -85,6 +85,13 @@ func NewPostgresProfileScopeResolver(
 	}
 }
 
+func (r *PostgresProfileScopeResolver) SupportedApplicationYears() []int32 {
+	if r == nil || r.supportedYear <= 0 {
+		return nil
+	}
+	return []int32{int32(r.supportedYear)}
+}
+
 func (r *PostgresProfileScopeResolver) ResolveProfileScope(
 	ctx context.Context,
 	principalID string,

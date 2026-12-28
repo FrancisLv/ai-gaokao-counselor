@@ -27,6 +27,7 @@ describe("account settings", () => {
               accountId: "account-1",
               username: "candidate",
               nickname: "湖南考生",
+              availableApplicationYears: [2025, 2026],
             },
           });
         }
@@ -40,6 +41,7 @@ describe("account settings", () => {
               nickname: "湖南考生",
               applicationYear: body.application_year,
               subjects: body.subjects,
+              availableApplicationYears: [2025, 2026],
             },
           });
         }
@@ -49,9 +51,11 @@ describe("account settings", () => {
 
     const wrapper = mount(AccountPage);
     await flushPromises();
-    await wrapper
-      .get('input[aria-label="高考年份"]')
-      .setValue("2025");
+    const examYearSelect = wrapper.get('select[aria-label="高考年份"]');
+    expect(
+      examYearSelect.findAll("option").map((option) => option.text()),
+    ).toEqual(["请选择高考年份", "2025 年", "2026 年"]);
+    await examYearSelect.setValue("2025");
     await wrapper
       .findAll("button")
       .find((button) => button.text() === "物理")!

@@ -4045,7 +4045,8 @@ body:has(.account-page) {
   font-weight: 700;
 }
 
-.account-page .settings-card input:not([type="checkbox"]) {
+.account-page .settings-card input:not([type="checkbox"]),
+.account-page .settings-card select {
   width: 100%;
   min-height: 42px;
   padding: 9px 12px;
@@ -4061,7 +4062,8 @@ body:has(.account-page) {
     box-shadow 160ms ease;
 }
 
-.account-page .settings-card input:not([type="checkbox"]):focus {
+.account-page .settings-card input:not([type="checkbox"]):focus,
+.account-page .settings-card select:focus {
   border-color: #9bb1e5;
   box-shadow: 0 0 0 4px rgb(36 87 214 / 9%);
 }

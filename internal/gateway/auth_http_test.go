@@ -652,6 +652,27 @@ func TestAccountExamContextCanBeUpdated(t *testing.T) {
 	}
 }
 
+func TestAccountViewIncludesSupportedApplicationYears(t *testing.T) {
+	service := newServiceWithIdentity(
+		&fakeRunClient{},
+		&fakeIdentity{},
+		AuthOptions{},
+	)
+	service.SetProfileScopeResolver(
+		NewPostgresProfileScopeResolver(nil, 2025),
+	)
+
+	view := service.accountView(AuthenticatedAccount{
+		AccountID: "00000000-0000-0000-0000-000000000101",
+		Username:  "candidate",
+		Nickname:  "考生",
+	})
+
+	if got := view.GetAvailableApplicationYears(); len(got) != 1 || got[0] != 2025 {
+		t.Fatalf("available application years = %v, want [2025]", got)
+	}
+}
+
 func TestAccountPasswordChangeUsesCurrentSessionAndCSRF(t *testing.T) {
 	accountID := "00000000-0000-0000-0000-000000000101"
 	identity := &fakeIdentity{

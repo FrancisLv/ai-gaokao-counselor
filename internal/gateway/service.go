@@ -74,6 +74,7 @@ type Service struct {
 	majorCategoryDiscoveryJobs  MajorCategoryDiscoveryJobStore
 	academicUnitResolutions     AcademicUnitResolutionStore
 	profileScopes               ProfileScopeResolver
+	supportedApplicationYears   []int32
 	charterRulePlanCheck        CharterRulePlanCheckStore
 	authOptions                 AuthOptions
 	employeeAuthOptions         EmployeeAuthOptions
@@ -141,6 +142,15 @@ func (s *Service) SetAcademicUnitResolutions(
 
 func (s *Service) SetProfileScopeResolver(resolver ProfileScopeResolver) {
 	s.profileScopes = resolver
+	s.supportedApplicationYears = nil
+	if provider, ok := resolver.(interface {
+		SupportedApplicationYears() []int32
+	}); ok {
+		s.supportedApplicationYears = append(
+			[]int32(nil),
+			provider.SupportedApplicationYears()...,
+		)
+	}
 }
 
 func (s *Service) SetCharterRulePlanCheck(
