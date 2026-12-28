@@ -2793,6 +2793,86 @@ class ReportExplanationContractTests(unittest.TestCase):
             ["这份方案包含哪些院校专业组？"],
         )
 
+    def test_initial_report_followups_use_context_and_policy_coverage(
+        self,
+    ):
+        from app.run_lifecycle.report_explain_agent import (
+            build_initial_report_followups,
+        )
+
+        payload = _load_v026_bound_parent_payload()
+        first_candidate = next(
+            section
+            for section in payload["report"]["sections"]
+            if str(section.get("section_key") or "").startswith(
+                "candidate:"
+            )
+        )
+        first_candidate["school_id"] = "1001"
+        scope = {
+            "province": "湖南",
+            "application_year": "2025",
+            "category": "物理类",
+            "batch": "本科批",
+        }
+
+        class Retriever:
+            def __init__(self, available: bool):
+                self.available = available
+
+            async def has_bound_policy_document(self, **kwargs):
+                return self.available
+
+        covered = asyncio.run(
+            build_initial_report_followups(
+                parent_payload=payload,
+                release_id=payload["release_id"],
+                scope=scope,
+                policy_retriever=Retriever(True),
+            )
+        )
+        self.assertEqual(
+            covered,
+            [
+                "这份方案最重要的风险提示是什么？",
+                "中南大学 03专业组有哪些资格限制？",
+                "这份方案包含哪些院校专业组？",
+            ],
+        )
+
+        uncovered = asyncio.run(
+            build_initial_report_followups(
+                parent_payload=payload,
+                release_id=payload["release_id"],
+                scope=scope,
+                policy_retriever=Retriever(False),
+            )
+        )
+        self.assertEqual(
+            uncovered,
+            [
+                "这份方案最重要的风险提示是什么？",
+                "为什么中南大学 03专业组属于冲档？",
+                "这份方案包含哪些院校专业组？",
+            ],
+        )
+
+        payload["report"]["unverified_facts"] = [
+            "历史样本仅有合成数据。",
+        ]
+        with_data_gaps = asyncio.run(
+            build_initial_report_followups(
+                parent_payload=payload,
+                release_id=payload["release_id"],
+                scope=scope,
+                policy_retriever=Retriever(False),
+            )
+        )
+        self.assertEqual(
+            with_data_gaps[-1],
+            "这份方案有哪些待核验数据？",
+        )
+
     def test_policy_terms_force_retrieval_with_stable_school_identity(self):
         from app.run_lifecycle.report_explain_agent import (
             ReportExplanationAgent,

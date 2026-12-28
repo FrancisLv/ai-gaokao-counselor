@@ -135,6 +135,35 @@ const reportMessageId = computed(() => {
     [...messages].reverse().find((message) => message.kind === "RESULT")
   )?.id ?? "";
 });
+const reportInitialFollowups = computed(() => {
+  const messages = chat.messages;
+  const byId = reportMessageId.value
+    ? messages.find((message) => message.id === reportMessageId.value)
+    : undefined;
+  const reportMessage =
+    byId ??
+    [...messages]
+      .reverse()
+      .find(
+        (message) =>
+          message.kind === "RESULT" &&
+          Boolean(message.metadata?.initial_followups),
+      );
+  const raw = reportMessage?.metadata?.initial_followups;
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0,
+      )
+      .map((item) => item.trim());
+  } catch {
+    return [];
+  }
+});
 const confirmationFields = computed(() =>
   Object.entries(chat.currentInterrupt?.fields ?? {}).filter(
     ([key, field]) => showConfirmationField(key, field),
@@ -488,6 +517,8 @@ function showConfirmationField(
                 :report-run="chat.reportRun"
                 :tier-groups="candidateTierGroups"
                 :formal-versions="formalVersions"
+                :suggested-followups="reportInitialFollowups"
+                @follow-up="useExplanationFollowUp"
               />
             </div>
             <div
@@ -1137,6 +1168,8 @@ function showConfirmationField(
               :report-run="chat.reportRun"
               :tier-groups="candidateTierGroups"
               :formal-versions="formalVersions"
+              :suggested-followups="reportInitialFollowups"
+              @follow-up="useExplanationFollowUp"
             />
           </div>
 

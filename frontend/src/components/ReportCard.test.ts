@@ -111,7 +111,9 @@ function stableCandidate() {
 }
 
 describe("ReportCard", () => {
-  function mountCard() {
+  function mountCard(
+    extraProps: { suggestedFollowups?: string[] } = {},
+  ) {
     return mount(ReportCard, {
       props: {
         reportRun: reportRun(),
@@ -139,6 +141,7 @@ describe("ReportCard", () => {
           },
         ],
         formalVersions: [],
+        ...extraProps,
       },
     });
   }
@@ -328,5 +331,26 @@ describe("ReportCard", () => {
     expect(wrapper.text()).toContain("数据质量风险");
     expect(wrapper.text()).toContain("未记录");
     expect(wrapper.text()).toContain("缺失历史年份");
+  });
+
+  it("展示服务端初始追问并在点击时发出 followUp", async () => {
+    const wrapper = mountCard({
+      suggestedFollowups: [
+        "这份方案最重要的风险提示是什么？",
+        "北京工业大学 203专业组有哪些资格限制？",
+      ],
+    });
+
+    const section = wrapper.get(".result-followups");
+    expect(section.text()).toContain("你可以继续问我");
+    const buttons = section.findAll(".result-followup");
+    expect(buttons.map((button) => button.text())).toEqual([
+      "这份方案最重要的风险提示是什么？",
+      "北京工业大学 203专业组有哪些资格限制？",
+    ]);
+    await buttons[1]!.trigger("click");
+    expect(wrapper.emitted("followUp")?.[0]).toEqual([
+      "北京工业大学 203专业组有哪些资格限制？",
+    ]);
   });
 });

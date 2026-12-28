@@ -1504,6 +1504,12 @@ describe("报告解释结构化结果", () => {
               role: "ASSISTANT",
               kind: "RESULT",
               content: "正式推荐方案已生成。",
+              metadata: {
+                initial_followups: JSON.stringify([
+                  "这份方案最重要的风险提示是什么？",
+                  "北京工业大学 203专业组有哪些资格限制？",
+                ]),
+              },
             },
             {
               messageId: "message-question",
@@ -1561,6 +1567,26 @@ describe("报告解释结构化结果", () => {
     expect(card.text()).not.toContain(
       "中南大学 03专业组录取概率为 0.34 比例",
     );
+    const initialFollowups = wrapper.get(".result-followups");
+    expect(initialFollowups.text()).toContain("你可以继续问我");
+    expect(
+      initialFollowups
+        .findAll(".result-followup")
+        .map((button) => button.text()),
+    ).toEqual([
+      "这份方案最重要的风险提示是什么？",
+      "北京工业大学 203专业组有哪些资格限制？",
+    ]);
+    await initialFollowups
+      .findAll(".result-followup")[1]!
+      .trigger("click");
+    expect(
+      (
+        wrapper.get(
+          'textarea[aria-label="输入消息"]',
+        ).element as HTMLTextAreaElement
+      ).value,
+    ).toBe("北京工业大学 203专业组有哪些资格限制？");
     wrapper.unmount();
   });
 

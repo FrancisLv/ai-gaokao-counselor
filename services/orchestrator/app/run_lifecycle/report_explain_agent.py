@@ -6894,6 +6894,61 @@ async def apply_supported_followups(
     return updated
 
 
+async def build_initial_report_followups(
+    *,
+    parent_payload: Mapping[str, Any],
+    release_id: str,
+    scope: Mapping[str, str],
+    policy_retriever: ReportPolicyRetriever | None,
+) -> list[str]:
+    """为刚生成的正式报告生成第一次可提问示例。"""
+    report = _mapping(parent_payload.get("report"))
+    sections = _mapping_sequence(report.get("sections"))
+    candidate_sections = [
+        section
+        for section in sections
+        if str(section.get("section_key") or "").startswith(
+            "candidate:"
+        )
+    ]
+    if not candidate_sections:
+        return []
+
+    suggestions: list[str] = []
+    seen: set[str] = set()
+
+    def add(text: str) -> None:
+        key = _followup_key(text)
+        if not key or key in seen:
+            return
+        seen.add(key)
+        suggestions.append(text)
+
+    add("这份方案最重要的风险提示是什么？")
+    first = candidate_sections[0]
+    label = _candidate_label(first)
+    if label:
+        if await _bound_policy_available(
+            section=first,
+            payload={"fact_refs": []},
+            release_id=release_id,
+            scope=scope,
+            policy_retriever=policy_retriever,
+        ):
+            add(f"{label}有哪些资格限制？")
+        else:
+            tier = _candidate_tier(first)
+            if tier:
+                add(f"为什么{label}属于{tier}档？")
+            else:
+                add(f"{label}的录取风险是什么？")
+    if _string_tuple(report.get("unverified_facts")):
+        add("这份方案有哪些待核验数据？")
+    else:
+        add("这份方案包含哪些院校专业组？")
+    return suggestions[:3]
+
+
 def _followup_key(text: str) -> str:
     return _FOLLOWUP_PUNCTUATION_PATTERN.sub(
         "",

@@ -69,6 +69,7 @@ type ChatMessage = {
   text: string;
   kind: "TEXT" | "PROGRESS" | "RESULT" | "ERROR";
   explanation?: ReportExplanation;
+  metadata?: Record<string, string>;
 };
 
 const ALL_SUBJECTS = ["物理", "历史", "化学", "生物", "政治", "地理"];
@@ -425,6 +426,7 @@ export function useConversation() {
         text: item.content,
         kind: item.kind,
         explanation: item.reportExplanation,
+        metadata: item.metadata,
       }));
   }
 

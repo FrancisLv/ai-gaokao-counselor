@@ -169,6 +169,7 @@ from app.run_lifecycle.report_explain_agent import (
     ReportExplanationModel,
     ReportToolTrace,
     apply_supported_followups,
+    build_initial_report_followups,
     question_refers_to_previous_report_context,
     question_requires_policy_evidence,
 )
@@ -4129,6 +4130,20 @@ class RunLifecycle:
             "result_state": "ACTIVE",
             "stale_reason": None,
         }
+        package_scope = command.package.scope
+        initial_followups = await build_initial_report_followups(
+            parent_payload=result_summary,
+            release_id=command.package.release_id,
+            scope={
+                "province": str(package_scope.province),
+                "application_year": str(
+                    package_scope.application_year
+                ),
+                "category": str(package_scope.category),
+                "batch": str(package_scope.batch),
+            },
+            policy_retriever=self._policy_retriever,
+        )
 
         conn = await self._connect()
         try:
@@ -4529,6 +4544,9 @@ class RunLifecycle:
                                 "正式推荐方案已生成。你可以继续询问报告依据，"
                                 "或按城市、专业、学校层次和风险偏好调整筛选条件。"
                             ),
+                            metadata={
+                                "initial_followups": initial_followups,
+                            },
                         ),
                     ),
                 )

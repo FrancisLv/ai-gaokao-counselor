@@ -45,6 +45,11 @@ const props = defineProps<{
   reportRun: RunView;
   tierGroups: TierPreview[];
   formalVersions: FormalVersion[];
+  suggestedFollowups?: string[];
+}>();
+
+const emit = defineEmits<{
+  followUp: [text: string];
 }>();
 
 function availableHistoryYears(candidate: CandidatePreview): number {
@@ -216,6 +221,25 @@ function candidateRestrictionText(candidate: CandidatePreview): string {
         {{ group.total }}
       </span>
     </div>
+
+    <section
+      v-if="suggestedFollowups?.length"
+      class="result-followups"
+      aria-label="可以继续提问"
+    >
+      <strong>你可以继续问我</strong>
+      <div class="result-followup-list">
+        <button
+          v-for="(followUp, index) in suggestedFollowups"
+          :key="`${followUp}-${index}`"
+          class="result-followup"
+          type="button"
+          @click="emit('followUp', followUp)"
+        >
+          {{ followUp }}
+        </button>
+      </div>
+    </section>
 
     <div
       v-for="group in tierGroups"
@@ -450,3 +474,42 @@ function candidateRestrictionText(candidate: CandidatePreview): string {
     </div>
   </div>
 </template>
+
+<style scoped>
+.result-followups {
+  margin: 14px 18px 0;
+  padding: 12px 14px;
+  border: 1px solid #dbe5f0;
+  border-radius: 10px;
+  background: #f8fbff;
+}
+
+.result-followups strong {
+  display: block;
+  margin-bottom: 8px;
+  color: #315273;
+  font-size: 13px;
+}
+
+.result-followup-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.result-followup {
+  border: 1px solid #cbd8e8;
+  border-radius: 999px;
+  background: #fff;
+  color: #315273;
+  cursor: pointer;
+  padding: 6px 11px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.result-followup:hover {
+  border-color: #8aafd6;
+  background: #eef6ff;
+}
+</style>

@@ -18186,3 +18186,41 @@ release `rel_vp_844b0bc4a4f485e3f4f9d2b3`，不切换 active release。
   - 稳档问题：`录取风险`、`资格限制`、`组内专业`；
   - 资格限制问题：`录取风险`、`组内专业`、`招生计划数`；
   - 不再返回“如何降低滑档风险？”等未注册能力问题。
+
+## 547. 正式报告首次出现时给出可提问示例
+
+**日期与范围**：2026-12-28。Francis 指出用户第一次拿到正式志愿方案时，不知道系统
+支持继续提问，也不知道可以问什么。本轮在报告卡首次出现时展示服务端生成的 2–3 条
+初始提问示例，点击只填入输入框，发送后继续走现有 `EXPLAIN_RESULT` 流程。不修改
+Prompt、Schema、Release 和真实评测集。
+
+### 实现
+
+- `report_explain_agent.py` 新增 `build_initial_report_followups`：固定先给出
+  “这份方案最重要的风险提示是什么？”，再根据首个候选的明确档位和绑定政策覆盖选择
+  “为什么……属于……档？”或“有哪些资格限制？”，最后按是否存在 `unverified_facts`
+  选择“这份方案有哪些待核验数据？”或“这份方案包含哪些院校专业组？”。候选、档位、
+  政策覆盖和待核验事实均来自当前报告与目标 release，不调用模型。
+- `service.py` 在 `PublishFormalResult` 成功发布正式结果时生成上述问题，并写入
+  `FORMAL_READY` 的 `RESULT` 聊天消息 `metadata.initial_followups`。该值与聊天消息
+  一起持久化，但不写入不可变正式报告；服务端沿用现有 `ChatMessageView.metadata`
+  序列化规则把数组编码为 JSON 字符串。
+- 前端 `ChatMessage` 保留消息 `metadata`；`App.vue` 解析报告消息中的
+  `initial_followups`，并在两处 `ReportCard` 渲染路径传入。`ReportCard.vue` 展示
+  “你可以继续问我”及可点击问题，点击后通过既有 `followUp` 处理填入输入框并聚焦，
+  不直接创建 run。
+- `GLOSSARY.md` 将“推荐追问”扩展到正式报告首次发布与报告解释完成两个时机；
+  `docs/specs/run-lifecycle.md` 补充初始示例的生成规则、持久化边界和交互约束。
+
+### 验证
+
+- `make py-check py-test PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3`：
+  通过；orchestrator 713 项、scripts 804 项，数据库相关测试按未配置跳过。
+- `test_run_lifecycle_formal`（隔离测试库 `ai_gaokao_ticket2_test`）：15/15 通过，
+  包含正式发布写入 `initial_followups` 的真实 PostgreSQL 集成验证。
+- `npm test`：33 个测试文件、287 项通过；`npm run build` 通过。
+- 验收 orchestrator 已重启并监听 `9100`；前端 Vite 在线模块包含“你可以继续问我”
+  与 `initial_followups` 解析逻辑，`5173` 首页返回 HTTP 200。
+- 验收库 active release 仍为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`，当前无排队或运行中
+  run。以该 release 的最新正式报告做只读复算，生成：
+  `["这份方案最重要的风险提示是什么？", "北京工业大学 102专业组有哪些资格限制？", "这份方案包含哪些院校专业组？"]`。

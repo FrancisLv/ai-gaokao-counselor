@@ -591,6 +591,77 @@ class FormalResultLifecycleTests(RunLifecyclePostgresTest):
             str(result_version),
         )
 
+    async def test_formal_publication_stores_initial_followups(self):
+        from app.run_lifecycle import PublishFormalResultCommand
+
+        release_id = f"rel-formal-followups-{uuid4().hex}"
+        profile_version = uuid4()
+        result_version = uuid4()
+        package = _formal_package(
+            release_id=release_id,
+            profile_version=profile_version,
+            result_version=result_version,
+        )
+        lifecycle, run_id, claim = await self._prepare_running_run(
+            package
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        report = {
+            "sections": [
+                {
+                    "section_key": "candidate:1001|01",
+                    "title": "1. 湖南测试大学 01专业组",
+                    "university_name": "湖南测试大学",
+                    "major_group": "01",
+                    "university_code": "1001",
+                    "school_id": "1001",
+                    "strategy_tier": "冲",
+                    "majors": [
+                        {"major_name": "计算机科学与技术"},
+                    ],
+                    "plan_count": 10,
+                },
+            ],
+            "unverified_facts": ["历史样本仅有合成数据。"],
+        }
+
+        published = await lifecycle.PublishFormalResult(
+            PublishFormalResultCommand(
+                principal_id="principal-formal",
+                run_id=run_id,
+                expected_state_version=claim["state_version"],
+                expected_lease_epoch=claim["lease_epoch"],
+                package=package,
+                report=report,
+            )
+        )
+        self.assertTrue(published.accepted)
+        conn = await self._connect()
+        try:
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT metadata
+                    FROM chat_message
+                    WHERE run_id = %s AND kind = 'RESULT'
+                    ORDER BY message_seq DESC
+                    LIMIT 1
+                    """,
+                    (run_id,),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        self.assertIsNotNone(row)
+        self.assertEqual(
+            row["metadata"]["initial_followups"],
+            [
+                "这份方案最重要的风险提示是什么？",
+                "为什么湖南测试大学 01专业组属于冲档？",
+                "这份方案有哪些待核验数据？",
+            ],
+        )
+
     async def test_cancel_wins_before_formal_commit_without_publishing_result(self):
         from app.run_lifecycle import (
             CancelRunCommand,
