@@ -2065,6 +2065,19 @@ def build_readonly_inquiry_eval_run(
             "confirmed_by": confirmed_by,
             "cost_limit_micro_usd": limit,
         }
+    predecessor_dataset_version = dataset.manifest.get(
+        "predecessor_dataset_version"
+    )
+    if not predecessor_dataset_version:
+        binding = dataset.manifest.get("binding")
+        if isinstance(binding, Mapping):
+            predecessor_dataset_version = (
+                str(
+                    binding.get("source_dataset_version")
+                    or ""
+                ).strip()
+                or None
+            )
     payload = {
         "schema_version": EVAL_RUN_SCHEMA_VERSION,
         "generated_at": generated_at,
@@ -2080,9 +2093,7 @@ def build_readonly_inquiry_eval_run(
             ),
             "phase": int(dataset.manifest["phase"]),
             "predecessor_dataset_version": (
-                dataset.manifest[
-                    "predecessor_dataset_version"
-                ]
+                predecessor_dataset_version
             ),
             "sha256": str(
                 dataset.manifest["dataset_sha256"]

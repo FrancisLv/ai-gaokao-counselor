@@ -634,6 +634,45 @@ class ReadonlyInquiryEvalRunTests(unittest.TestCase):
             json.dumps(payload, ensure_ascii=False),
         )
 
+    def test_bound_dataset_eval_run_uses_signed_source_as_predecessor(self):
+        dataset = load_readonly_inquiry_eval_dataset(
+            GOLDEN / PHASE3_DATASET
+        )
+        manifest = json.loads(json.dumps(dataset.manifest))
+        source_version = manifest["dataset_version"]
+        source_sha256 = manifest["dataset_sha256"]
+        manifest.pop("predecessor_dataset_version", None)
+        manifest.pop("predecessor_dataset_sha256", None)
+        manifest["dataset_version"] = (
+            f"{source_version}-rel_vp_test"
+        )
+        manifest["release_id"] = "rel_vp_test"
+        manifest["binding"] = {
+            "source_dataset_sha256": source_sha256,
+            "source_dataset_version": source_version,
+            "target_release_id": "rel_vp_test",
+        }
+        bound = replace(dataset, manifest=manifest)
+        outcomes = build_contract_stub_outcomes(bound)
+        report = evaluate_readonly_inquiry_cases(
+            bound,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+
+        payload = build_readonly_inquiry_eval_run(
+            bound,
+            report,
+            run_identity=_identity(bound),
+            generated_at="2026-12-28T18:00:00+08:00",
+        )
+
+        self.assertEqual(
+            payload["dataset"]["predecessor_dataset_version"],
+            source_version,
+        )
+        verify_readonly_inquiry_eval_run(payload)
+
     def test_pass_eval_run_requires_all_real_gates(self):
         with tempfile.TemporaryDirectory() as directory:
             dataset = _signed_copy(Path(directory))
