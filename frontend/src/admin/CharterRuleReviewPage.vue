@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 
 import {
   activateCharterRuleSetProvince,
   approveCharterRuleSet,
   confirmAdminCharterRuleAllMajors,
-  completeAdminCharterRuleExtractionReview,
   createAdminCharterAdvisoryResolutionCase,
   GatewayError,
   getAdminBatch,
@@ -113,7 +112,6 @@ const prefilterEfficiencyExpanded = ref(false);
 const busy = ref(false);
 const backgroundError = ref("");
 const provinceValidationError = ref("");
-const completeReviewError = ref("");
 const ruleSetContextFailed = ref(false);
 const notice = ref("");
 const authRequired = ref(false);
@@ -143,8 +141,6 @@ const feedbackResult = ref<{
   message: string;
   detail: string;
 } | null>(null);
-const completeReviewConfirmOpen = ref(false);
-const completeReviewSubmitting = ref(false);
 const exceptionUnit = ref<CharterRuleReviewSourceUnit | null>(null);
 type ExceptionDisposition =
   | "NO_RULE_EXPLAINED"
@@ -275,11 +271,17 @@ const resolutionDialog = ref<{
 } | null>(null);
 const charterApprovalBlockers = computed(() => {
   if (!review.value?.readiness) return [];
+  const compositeSignatureBlockerCodes = new Set([
+    "EXTRACTION_REVIEW_NOT_COMPLETED",
+    "EVIDENCE_REVIEW_NOT_ATTESTED",
+    "EVIDENCE_REVIEW_STALE",
+  ]);
   return groupReviewBlockers(
     review.value.readiness.blockers.filter(
       (blocker) =>
         blocker.stage === "RULE_SET_APPROVAL" &&
-        blocker.severity === "BLOCKER",
+        blocker.severity === "BLOCKER" &&
+        !compositeSignatureBlockerCodes.has(blocker.code),
     ),
   );
 });
@@ -565,7 +567,12 @@ const coverageNeedsAttention = computed(() => {
   );
 });
 const charterApprovalNeedsAttention = computed(
-  () => review.value?.document_review_status === "COMPLETED",
+  () =>
+    Boolean(review.value) &&
+    (
+      review.value!.document_review_status === "COMPLETED" ||
+      review.value!.readiness.can_complete_review
+    ),
 );
 const filteredParseDiagnostics = computed(() => {
   const diagnostics = review.value?.parse_quality.diagnostics ?? [];
@@ -690,16 +697,10 @@ const canApproveCharter = computed(
     Boolean(review.value) &&
     canReview.value &&
     !busy.value &&
-    review.value!.readiness.can_approve_rule_set &&
+    review.value!.readiness.can_complete_review &&
+    charterApprovalBlockers.value.length === 0 &&
     selectedProvinces.value.length > 0 &&
     !ruleSetInProgress.value,
-);
-const canCompleteReview = computed(
-  () =>
-    Boolean(review.value) &&
-    canReview.value &&
-    !busy.value &&
-    review.value!.readiness.can_complete_review,
 );
 const completionBlockerGroups = computed(() => {
   if (!review.value?.readiness) return [];
@@ -710,18 +711,6 @@ const completionBlockerGroups = computed(() => {
         blocker.severity === "BLOCKER",
     ),
   );
-});
-const completionStatusText = computed(() => {
-  if (!review.value || review.value.document_review_status === "COMPLETED") {
-    return "";
-  }
-  if (!canReview.value) return "当前账号无完成审核权限";
-  if (completionBlockerGroups.value.length) {
-    return `还有 ${completionBlockerGroups.value.length} 类问题需要处理`;
-  }
-  return review.value.readiness.can_complete_review
-    ? "审核问题已全部处理"
-    : "当前不能完成审核";
 });
 const canPublishRuleSet = computed(
   () =>
@@ -736,6 +725,125 @@ const ruleSetViewURL = computed(() => {
     rule_set_id: latestRuleSet.value.rule_set_id,
   });
   return `/admin/rule-set-view.html?${query}`;
+});
+type CharterNextStep = {
+  kind: "review" | "confirm" | "publish" | "activate" | "done";
+  title: string;
+  description: string;
+  actionLabel: string;
+  action: "focus-review" | "focus-approval" | "approve" | "done";
+  href?: string;
+};
+const charterNextStep = computed<CharterNextStep | null>(() => {
+  const current = review.value;
+  if (!current || current.readiness.legacy) return null;
+  if (activeJobs.value.length) {
+    return {
+      kind: "review",
+      title: `正在重新抽取 ${activeJobs.value.length} 项`,
+      description:
+        "后台任务完成后本页会自动刷新，并更新下一步要处理的位置。",
+      actionLabel: "查看抽取进度",
+      action: "focus-review",
+    };
+  }
+  if (!current.readiness.can_complete_review) {
+    const count = completionBlockerGroups.value.length;
+    return {
+      kind: "review",
+      title: "处理剩余审核问题",
+      description: count
+        ? `还有 ${count} 类问题需要处理，定位后将直接打开对应规则或条款。`
+        : "当前仍有问题阻断审核，请查看下方阻断说明。",
+      actionLabel: "定位下一个问题",
+      action: "focus-review",
+    };
+  }
+  if (charterApprovalBlockers.value.length) {
+    return {
+      kind: "review",
+      title: "处理章程批准前的阻断项",
+      description:
+        `还有 ${charterApprovalBlockers.value.length} 类问题阻止批准整份章程。`,
+      actionLabel: "查看批准阻断项",
+      action: "focus-approval",
+    };
+  }
+  if (!selectedProvinces.value.length) {
+    return {
+      kind: "confirm",
+      title: "选择适用省份并确认审核",
+      description:
+        "选择适用省份后，可在一次操作中签署抽取审核并批准整份章程。",
+      actionLabel: "前往选择省份",
+      action: "focus-approval",
+    };
+  }
+  if (canApproveCharter.value) {
+    return {
+      kind: "confirm",
+      title: "确认审核并批准整份章程",
+      description:
+        `将同时签署当前审核证据快照，并批准 ${selectedProvinces.value.length} 个适用省份。`,
+      actionLabel: "确认审核并批准",
+      action: "approve",
+    };
+  }
+  if (latestRuleSet.value?.status === "PROJECTING") {
+    return {
+      kind: "publish",
+      title: "正在生成省份规则投影",
+      description: "投影完成后进入只读规则集查看页，完成发布前确认。",
+      actionLabel: "查看规则集",
+      action: "done",
+      href: ruleSetViewURL.value,
+    };
+  }
+  if (latestRuleSet.value?.status === "REVIEW_READY") {
+    return {
+      kind: "publish",
+      title: "查看并确认规则集",
+      description: "核对最终省份执行范围，完成后由规则发布员发布规则集。",
+      actionLabel: "查看并确认规则集",
+      action: "done",
+      href: ruleSetViewURL.value,
+    };
+  }
+  if (latestRuleSet.value?.status === "PUBLISHED") {
+    const pendingProvince =
+      ruleSetReadiness.value?.provinces.find(
+        (province) => province.activation_status !== "ACTIVE",
+      ) ?? null;
+    if (pendingProvince) {
+      return {
+        kind: "activate",
+        title: pendingProvince.ready_for_activation
+          ? `启用${pendingProvince.province}`
+          : "处理省份启用阻断",
+        description: pendingProvince.ready_for_activation
+          ? "规则集已发布，下一步填写说明并启用省份。"
+          : "先处理该省份未满足的启用条件，再重新启用。",
+        actionLabel: "前往省份启用",
+        action: "focus-approval",
+      };
+    }
+    if (ruleSetReadiness.value?.provinces.length) {
+      return {
+        kind: "done",
+        title: "本份章程流程已完成",
+        description: "抽取审核、章程批准、规则集发布和省份启用均已完成。",
+        actionLabel: "已完成",
+        action: "done",
+      };
+    }
+  }
+  return {
+    kind: "review",
+    title: "继续处理章程发布流程",
+    description: "按当前状态完成剩余的审核、批准或发布步骤。",
+    actionLabel: "查看待处理项",
+    action: "focus-review",
+  };
 });
 
 onMounted(loadInitial);
@@ -1084,7 +1192,6 @@ function hasOpenReviewOverlay(): boolean {
       feedbackKind.value ||
       feedbackResult.value ||
       exceptionUnit.value ||
-      completeReviewConfirmOpen.value ||
       skillOpen.value ||
       samplingOpen.value,
   );
@@ -1678,8 +1785,13 @@ async function approveCharter(): Promise<void> {
         idempotencyKey: newKey("approve-charter-rules"),
       });
       latestRuleSet.value = ruleSet;
-      notice.value = "整份章程已批准，正在生成所选省份的规则投影。";
+      notice.value =
+        "已确认审核并批准整份章程，正在生成所选省份的规则投影。";
       await loadReview();
+      await nextTick();
+      document
+        .querySelector(".charter-next-step")
+        ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     },
     "批准整份章程失败",
   );
@@ -1710,43 +1822,89 @@ async function confirmAllMajors(
   );
 }
 
-async function completeReview(): Promise<void> {
-  if (!selectedBatch.value || !selectedDocumentID.value) return;
-  completeReviewError.value = "";
-  completeReviewSubmitting.value = true;
-  try {
-    await run(async () => {
-      try {
-        review.value = await completeAdminCharterRuleExtractionReview({
-          batchId: selectedBatch.value!.batchId,
-          docId: selectedDocumentID.value,
-          idempotencyKey: newKey("complete-charter-rule-review"),
-        });
-        completeReviewConfirmOpen.value = false;
-        notice.value = "抽取审核证据快照已完成具名签署。";
-      } catch (cause) {
-        if (cause instanceof GatewayError && cause.status === 401) {
-          authRequired.value = true;
-        }
-        completeReviewError.value = humanizeReviewMessage(
-          cause instanceof Error ? cause.message : String(cause),
-        );
-      }
-    });
-  } finally {
-    completeReviewSubmitting.value = false;
+function openCharterDetails(panelID: string): HTMLElement | null {
+  const panel = document.getElementById(panelID);
+  if (panel?.tagName === "DETAILS") {
+    (panel as HTMLDetailsElement).open = true;
   }
+  panel?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  return panel;
 }
 
-function openCompleteReviewConfirm(): void {
-  if (!canCompleteReview.value) return;
-  completeReviewError.value = "";
-  completeReviewConfirmOpen.value = true;
+function focusCharterApproval(): void {
+  openCharterDetails("charter-approval");
 }
 
-function closeCompleteReviewConfirm(): void {
-  if (completeReviewSubmitting.value) return;
-  completeReviewConfirmOpen.value = false;
+function focusNextReviewIssue(): void {
+  const blocker = review.value?.readiness.blockers.find(
+    (item) =>
+      item.stage === "REVIEW_COMPLETION" &&
+      item.severity === "BLOCKER",
+  );
+  if (!blocker) {
+    focusCharterApproval();
+    return;
+  }
+  if (blocker.code === "PARSE_QUALITY_BLOCKING") {
+    openCharterDetails("charter-parse-quality");
+    return;
+  }
+  if (blocker.source_unit_id) {
+    const advisory = advisories.value.find(
+      (item) => item.source_unit_id === blocker.source_unit_id,
+    );
+    if (advisory) {
+      openCharterDetails("charter-advisories");
+      focusAdvisory(advisory);
+      return;
+    }
+    const prerequisite = globalHealthPrerequisites.value.find(
+      (item) =>
+        item.source_unit_id === blocker.source_unit_id ||
+        (item.source_unit_ids ?? []).includes(blocker.source_unit_id),
+    );
+    if (prerequisite) {
+      openCharterDetails("charter-global-health-prerequisites");
+      focusGlobalHealthPrerequisite(prerequisite);
+      return;
+    }
+    const clause = clauses.value.find((item) =>
+      (item.sourceUnitIDs ?? [item.clauseId]).includes(
+        blocker.source_unit_id,
+      ),
+    );
+    if (clause) {
+      focusClause(clause);
+      charterPanel.value?.scrollIntoView?.({
+        behavior: "smooth",
+        block: "start",
+      });
+      return;
+    }
+  }
+  if (blocker.candidate_id) {
+    focusRuleCard(blocker.candidate_id);
+    rulesPanel.value?.scrollIntoView?.({
+      behavior: "smooth",
+      block: "start",
+    });
+    return;
+  }
+  openCharterDetails("charter-coverage");
+}
+
+async function runCharterNextStep(): Promise<void> {
+  const step = charterNextStep.value;
+  if (!step || step.action === "done") return;
+  if (step.action === "approve") {
+    await approveCharter();
+    return;
+  }
+  if (step.action === "focus-approval") {
+    focusCharterApproval();
+    return;
+  }
+  focusNextReviewIssue();
 }
 
 async function publishRuleSet(): Promise<void> {
@@ -3562,6 +3720,52 @@ function parseDiagnosticLocation(
     <p v-if="notice" class="admin-alert success">{{ notice }}</p>
 
     <section
+      v-if="charterNextStep"
+      class="rule-set-next-step charter-next-step"
+      :data-kind="charterNextStep.kind"
+    >
+      <div>
+        <span class="panel-kicker">下一步</span>
+        <h3>{{ charterNextStep.title }}</h3>
+        <p>{{ charterNextStep.description }}</p>
+        <small
+          v-if="
+            charterNextStep.action === 'approve' &&
+            !canReview
+          "
+        >
+          当前账号没有规则审核员权限，审核签署和章程批准需由审核员完成。
+        </small>
+      </div>
+      <a
+        v-if="charterNextStep.href"
+        class="admin-primary-button rule-set-next-step-action"
+        :href="charterNextStep.href"
+      >
+        {{ charterNextStep.actionLabel }}
+      </a>
+      <span
+        v-else-if="charterNextStep.action === 'done'"
+        class="admin-status"
+        data-tone="success"
+      >
+        {{ charterNextStep.actionLabel }}
+      </span>
+      <button
+        v-else
+        type="button"
+        class="admin-primary-button rule-set-next-step-action"
+        :disabled="
+          busy ||
+          (charterNextStep.action === 'approve' && !canReview)
+        "
+        @click="runCharterNextStep"
+      >
+        {{ charterNextStep.actionLabel }}
+      </button>
+    </section>
+
+    <section
       v-if="
         review &&
         (
@@ -4050,6 +4254,7 @@ function parseDiagnosticLocation(
 
     <details
       v-if="review && parseQuality"
+      id="charter-parse-quality"
       class="admin-panel charter-parse-quality-panel"
       :open="parseQualityNeedsAttentionValue"
     >
@@ -4240,7 +4445,7 @@ function parseDiagnosticLocation(
           <span class="panel-kicker">审核完成后的下一步</span>
           <h2>章程审批与发布</h2>
           <p>
-            完成逐条审核后，在这里选择适用省份并批准整份章程。
+            处理完需要人工判断的问题后，在这里选择适用省份；确认时会同时签署本次抽取审核并批准整份章程。
           </p>
         </div>
         <span
@@ -4299,11 +4504,15 @@ function parseDiagnosticLocation(
             <strong>0 条</strong>
           </span>
         </div>
-        <button type="button" :disabled="!canApproveCharter" @click="approveCharter">
+        <button
+          type="button"
+          :disabled="!canApproveCharter"
+          @click="approveCharter"
+        >
           {{
             latestRuleSet
               ? "重新批准并更新省份范围"
-              : "批准整份章程"
+              : "确认审核并批准整份章程"
           }}
         </button>
       </div>
@@ -4448,6 +4657,7 @@ function parseDiagnosticLocation(
 
     <details
       v-if="review && coverage"
+      id="charter-coverage"
       class="admin-panel charter-coverage-summary"
       :open="coverageNeedsAttention"
     >
@@ -4940,45 +5150,6 @@ function parseDiagnosticLocation(
             <p>
               本栏可独立滚动；点击规则只定位左侧条款，不会带走当前规则内容。
             </p>
-          </div>
-          <div class="admin-page-actions">
-            <div
-              v-if="review.document_review_status !== 'COMPLETED'"
-              class="charter-completion-action"
-            >
-              <button
-                type="button"
-                :class="{
-                  secondary: !canCompleteReview,
-                  'charter-complete-review-button': canCompleteReview,
-                }"
-                :disabled="!canCompleteReview"
-                :aria-busy="completeReviewSubmitting"
-                @click="openCompleteReviewConfirm"
-              >
-                {{
-                  completeReviewSubmitting
-                    ? "正在完成审核…"
-                    : "完成抽取审核"
-                }}
-              </button>
-              <small
-                v-if="completionStatusText"
-                class="charter-completion-hint"
-                :data-ready="
-                  review.readiness.can_complete_review ? 'true' : 'false'
-                "
-              >
-                {{ completionStatusText }}
-              </small>
-            </div>
-            <a
-              v-else
-              class="button-link charter-complete-review-button"
-              href="#charter-approval"
-            >
-              进入章程审批
-            </a>
           </div>
         </header>
         <div
@@ -6199,73 +6370,6 @@ function parseDiagnosticLocation(
             @click.stop="closeAdvisoryResult"
           >
             知道了
-          </button>
-        </footer>
-      </section>
-    </div>
-
-    <div
-      v-if="completeReviewConfirmOpen"
-      class="coverage-modal-backdrop"
-      @click.self="closeCompleteReviewConfirm"
-    >
-      <section
-        class="coverage-modal charter-completion-confirm"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="complete-review-title"
-      >
-        <header>
-          <div>
-            <span class="panel-kicker">审核结果签署</span>
-            <h2 id="complete-review-title">确认完成抽取审核？</h2>
-          </div>
-          <button
-            type="button"
-            class="secondary compact-button"
-            :disabled="completeReviewSubmitting"
-            @click="closeCompleteReviewConfirm"
-          >
-            关闭
-          </button>
-        </header>
-        <p>
-          完成后将以当前审核人的身份签署本次审核证据快照，并进入章程审批。
-        </p>
-        <dl class="coverage-dialog-summary">
-          <div>
-            <dt>审核章程</dt>
-            <dd>{{ review?.selected_document.title }}</dd>
-          </div>
-          <div>
-            <dt>规则数量</dt>
-            <dd>{{ candidates.length }} 条</dd>
-          </div>
-          <div>
-            <dt>当前状态</dt>
-            <dd>影响审核完成的阻断问题已全部处理</dd>
-          </div>
-        </dl>
-        <p v-if="completeReviewError" class="admin-alert error">
-          {{ completeReviewError }}
-        </p>
-        <footer>
-          <button
-            type="button"
-            class="secondary"
-            :disabled="completeReviewSubmitting"
-            @click="closeCompleteReviewConfirm"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            class="charter-complete-review-button"
-            :disabled="completeReviewSubmitting"
-            :aria-busy="completeReviewSubmitting"
-            @click="completeReview"
-          >
-            {{ completeReviewSubmitting ? "正在完成审核…" : "确认并完成审核" }}
           </button>
         </footer>
       </section>

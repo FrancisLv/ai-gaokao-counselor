@@ -560,7 +560,7 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	completed, err := admin.CompleteCharterRuleExtractionReview(
+	reviewBeforeCompletion, err := admin.GetCharterRuleReview(
 		ctx,
 		reviewerID,
 		batchID,
@@ -569,10 +569,13 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if completed.ReviewValidity != "VALID" ||
-		len(completed.Candidates) != 1 ||
-		len(completed.Candidates[0].Evidence) != 1 {
-		t.Fatalf("completed review = %#v", completed)
+	if reviewBeforeCompletion.DocumentReviewStatus != "IN_REVIEW" ||
+		len(reviewBeforeCompletion.Candidates) != 1 ||
+		len(reviewBeforeCompletion.Candidates[0].Evidence) != 1 {
+		t.Fatalf(
+			"review before completion = %#v",
+			reviewBeforeCompletion,
+		)
 	}
 	ruleTemplateID := "rule_template_" + strings.Repeat("a", 24)
 	if _, err := pool.Exec(ctx, `
@@ -707,6 +710,10 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 			SELECT COUNT(*)
 			FROM charter_rule_set_approval_attestation
 			WHERE batch_id = $1::uuid AND doc_id = $2
+		) + (
+			SELECT COUNT(*)
+			FROM rule_extraction_review_attestation
+			WHERE batch_id = $1::uuid AND doc_id = $2
 		)`,
 		batchID,
 		docID,
@@ -734,6 +741,37 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	reviewAfterApproval, err := admin.GetCharterRuleReview(
+		ctx,
+		reviewerID,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reviewAfterApproval.DocumentReviewStatus != "COMPLETED" ||
+		reviewAfterApproval.ReviewValidity != "VALID" {
+		t.Fatalf(
+			"review after composite approval = %#v",
+			reviewAfterApproval,
+		)
+	}
+	completedAgain, err := admin.CompleteCharterRuleExtractionReview(
+		ctx,
+		reviewerID,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completedAgain.ReviewValidity != "VALID" {
+		t.Fatalf(
+			"idempotent completion = %#v",
+			completedAgain,
+		)
 	}
 	var advisoryBindings int
 	if err := pool.QueryRow(ctx, `

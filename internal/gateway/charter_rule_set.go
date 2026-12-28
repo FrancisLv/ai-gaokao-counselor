@@ -284,6 +284,28 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 	} else if err != nil {
 		return CharterRuleSet{}, err
 	}
+	completionFacts, err := loadCharterRuleReadiness(
+		ctx,
+		tx,
+		input.BatchID,
+		input.DocID,
+		charterRuleReadinessOptions{},
+	)
+	if err != nil {
+		return CharterRuleSet{}, err
+	}
+	completionReadiness := evaluateCharterRuleReadiness(completionFacts)
+	if err := ensureCharterRuleReviewAttestation(
+		ctx,
+		tx,
+		accountID,
+		input.BatchID,
+		input.DocID,
+		completionFacts,
+		completionReadiness,
+	); err != nil {
+		return CharterRuleSet{}, err
+	}
 	readinessFacts, err := loadCharterRuleReadiness(
 		ctx,
 		tx,
@@ -554,23 +576,6 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		INSERT INTO charter_rule_projection_job (rule_set_id)
 		VALUES ($1::uuid)`,
 		ruleSetID,
-	); err != nil {
-		return CharterRuleSet{}, err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO rule_extraction_document_review (
-			batch_id, doc_id, status, completed_by, completed_at
-		) VALUES (
-			$1::uuid, $2, 'COMPLETED', $3, clock_timestamp()
-		)
-		ON CONFLICT (batch_id, doc_id) DO UPDATE SET
-			status = 'COMPLETED',
-			completed_by = EXCLUDED.completed_by,
-			completed_at = clock_timestamp(),
-			updated_at = clock_timestamp()`,
-		input.BatchID,
-		input.DocID,
-		accountID,
 	); err != nil {
 		return CharterRuleSet{}, err
 	}

@@ -2848,8 +2848,34 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 		return CharterRuleReview{}, err
 	}
 	readiness := evaluateCharterRuleReadiness(facts)
+	if err := ensureCharterRuleReviewAttestation(
+		ctx,
+		tx,
+		accountID,
+		batchID,
+		docID,
+		facts,
+		readiness,
+	); err != nil {
+		return CharterRuleReview{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CharterRuleReview{}, err
+	}
+	return p.GetCharterRuleReview(ctx, accountID, batchID, docID)
+}
+
+func ensureCharterRuleReviewAttestation(
+	ctx context.Context,
+	tx pgx.Tx,
+	accountID string,
+	batchID string,
+	docID string,
+	facts charterRuleReadinessFacts,
+	readiness CharterRuleExtractionReadiness,
+) error {
 	if !readiness.CanCompleteReview || facts.Coverage == nil {
-		return CharterRuleReview{}, ErrAdminConflict
+		return ErrAdminConflict
 	}
 	parseQualitySnapshot := charterParseQualitySnapshotHash(
 		facts.ParseQuality,
@@ -2885,7 +2911,7 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 		facts.ParseQuality.Status,
 		parseQualitySnapshot,
 	); err != nil {
-		return CharterRuleReview{}, err
+		return err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO rule_extraction_document_review (
@@ -2902,12 +2928,9 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 		docID,
 		accountID,
 	); err != nil {
-		return CharterRuleReview{}, err
+		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return CharterRuleReview{}, err
-	}
-	return p.GetCharterRuleReview(ctx, accountID, batchID, docID)
+	return nil
 }
 
 func (p *PostgresAdmin) RetryRuleReextractionJob(

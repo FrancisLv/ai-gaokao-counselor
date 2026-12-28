@@ -29,7 +29,7 @@ import {
 import AdminHeader from "./AdminHeader.vue";
 import { extractionFailureLabel } from "./extractionFailure";
 
-type MaterialDialogAction = "parse" | "extract" | "void" | "";
+type MaterialDialogAction = "extract" | "void" | "";
 type CurrentMaterial = CharterImportMaterial & {
   import_id: string;
 };
@@ -648,25 +648,37 @@ async function uploadPackage(): Promise<void> {
   );
 }
 
-function openAction(action: "parse" | "extract" | "void", item?: CharterImportItem): void {
+function openAction(action: "extract" | "void", item?: CharterImportItem): void {
   dialogAction.value = action;
   dialogResult.value = null;
   voidReason.value = "";
   voidRevisionID.value = item?.revision_id ?? "";
 }
 
+async function parseSelectedCharter(): Promise<void> {
+  if (
+    !selected.value ||
+    selected.value.status !== "STAGED" ||
+    selectedBusy.value ||
+    !canReview.value
+  ) {
+    return;
+  }
+  await run(async () => {
+    selected.value = await parseCharterImport(
+      selected.value!.import_id,
+      newKey("charter-parse"),
+    );
+    notice.value = "章程解析已完成，请确认解析结果并开始规则抽取。";
+    await refreshImports();
+  }, "解析章程失败");
+}
+
 async function confirmAction(): Promise<void> {
   if (!selected.value || !dialogAction.value) return;
   await run(async () => {
     try {
-      if (dialogAction.value === "parse") {
-        selected.value = await parseCharterImport(
-          selected.value!.import_id,
-          newKey("charter-parse"),
-        );
-        dialogResult.value = { success: true, message: "章程解析已完成。" };
-        notice.value = "章程解析已完成。";
-      } else if (dialogAction.value === "extract") {
+      if (dialogAction.value === "extract") {
         selected.value = await startCharterExtraction(
           selected.value!.import_id,
           newKey("charter-extract"),
@@ -1234,7 +1246,7 @@ function nextStepMessage(status: string): string {
               <button
                 type="button"
                 :disabled="selectedBusy || !canReview || selected.status !== 'STAGED'"
-                @click="openAction('parse')"
+                @click="parseSelectedCharter"
               >
                 解析章程
               </button>
@@ -1250,7 +1262,7 @@ function nextStepMessage(status: string): string {
                 {{
                   hasRetryableExtractionFailure
                     ? "重试失败抽取"
-                    : "开始规则抽取"
+                    : "确认解析结果并开始抽取"
                 }}
               </button>
             </div>
@@ -1448,23 +1460,18 @@ function nextStepMessage(status: string): string {
         <template v-if="dialogAction">
           <h2>
             {{
-              dialogAction === "parse"
-                ? "确认解析章程"
-                : dialogAction === "extract"
-                  ? hasRetryableExtractionFailure
-                    ? "确认重试失败抽取"
-                    : "确认开始规则抽取"
-                  : "确认作废错误章程"
+              dialogAction === "extract"
+                ? hasRetryableExtractionFailure
+                  ? "确认重试失败抽取"
+                  : "确认开始规则抽取"
+                : "确认作废错误章程"
             }}
           </h2>
-          <p v-if="dialogAction === 'parse'">
-            解析会读取原件并生成纯文本和切分结果，不会调用 LLM。
-          </p>
-          <p v-else-if="dialogAction === 'extract'">
+          <p v-if="dialogAction === 'extract'">
             {{
               hasRetryableExtractionFailure
                 ? "仅重新抽取失败文件，已完成的待审核文件不会重复调用模型。"
-                : "规则抽取会产生模型调用。抽取完成后仍需进入规则审核和覆盖签字。"
+                : "已生成的解析结果将作为本次来源快照。确认后会调用模型并产生费用，抽取完成后仍需进入规则审核。"
             }}
           </p>
           <label v-else>
@@ -1485,9 +1492,7 @@ function nextStepMessage(status: string): string {
               {{
                 dialogAction === "void"
                   ? "确认作废章程"
-                  : dialogAction === "parse"
-                    ? "确认解析"
-                    : "确认开始抽取"
+                  : "确认并开始抽取"
               }}
             </button>
           </footer>

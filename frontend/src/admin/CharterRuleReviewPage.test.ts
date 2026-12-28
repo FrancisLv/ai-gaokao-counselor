@@ -2402,24 +2402,23 @@ describe("charter rule review page", () => {
     expect(wrapper.get(".advisory-result-dialog h2").text()).toBe(
       "资格风险提醒已忽略",
     );
-    const completeWhileResultIsOpen = wrapper
-      .findAll("button")
-      .find((button) => button.text() === "完成抽取审核");
-    expect(completeWhileResultIsOpen).toBeTruthy();
+    expect(wrapper.find(".charter-next-step").text()).toContain(
+      "选择适用省份并确认审核",
+    );
     expect(
-      completeWhileResultIsOpen!.attributes("disabled"),
-    ).toBeUndefined();
+      wrapper
+        .findAll("button")
+        .some((button) => button.text() === "完成抽取审核"),
+    ).toBe(false);
     await wrapper
       .get(".advisory-result-dialog")
       .findAll("button")
       .find((button) => button.text() === "知道了")!
       .trigger("click");
     await flushPromises();
-    const complete = wrapper
-      .findAll("button")
-      .find((button) => button.text() === "完成抽取审核");
-    expect(complete).toBeTruthy();
-    expect(complete!.attributes("disabled")).toBeUndefined();
+    expect(wrapper.find(".charter-next-step").text()).toContain(
+      "选择适用省份并确认审核",
+    );
     wrapper.unmount();
   });
 
@@ -3075,14 +3074,33 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
-  it("prioritizes the completion action and confirms the named sign-off", async () => {
+  it("combines review sign-off and charter approval in one next-step action", async () => {
     const payload = reviewPayload() as any;
     payload.review_validity = "VALID";
     payload.review_blockers = [];
     payload.readiness.legacy = false;
     payload.readiness.can_complete_review = true;
-    payload.readiness.blockers = [];
-    let completed = false;
+    payload.readiness.can_approve_rule_set = false;
+    payload.readiness.blockers = [
+      {
+        code: "EXTRACTION_REVIEW_NOT_COMPLETED",
+        message: "抽取审核尚未完成具名签署。",
+        stage: "RULE_SET_APPROVAL",
+        severity: "BLOCKER",
+        candidate_id: "",
+        source_unit_id: "",
+      },
+      {
+        code: "EVIDENCE_REVIEW_NOT_ATTESTED",
+        message: "抽取审核尚未形成当前证据快照的具名签署。",
+        stage: "RULE_SET_APPROVAL",
+        severity: "BLOCKER",
+        candidate_id: "",
+        source_unit_id: "",
+      },
+    ];
+    let approved = false;
+    let ruleSet: Record<string, unknown> | null = null;
 
     vi.stubGlobal(
       "fetch",
@@ -3105,19 +3123,137 @@ describe("charter rule review page", () => {
           return jsonResponse({ provinces: ["湖南"] });
         }
         if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
-          return jsonResponse({ rule_set: null });
+          return jsonResponse({ rule_set: ruleSet });
         }
         if (
           url.pathname ===
-            "/v1/admin/charter-rule-reviews/batch-1:complete" &&
+          "/v1/admin/charter-rule-sets/rule-set-1/readiness"
+        ) {
+          return jsonResponse({
+            rule_set_id: "rule-set-1",
+            status: "PROJECTING",
+            legacy: false,
+            publish_ready: false,
+            approval_valid: true,
+            approval_snapshot_sha256: "f".repeat(64),
+            blocking_reasons: ["PROJECTION_IN_PROGRESS"],
+            provinces: [],
+            view_confirmed: false,
+            view_confirmed_by: "",
+            view_confirmed_at: null,
+          });
+        }
+        if (
+          url.pathname ===
+            "/v1/admin/charter-rule-sets:approve" &&
           init?.method === "POST"
         ) {
-          completed = true;
+          approved = true;
+          payload.document_review_status = "COMPLETED";
+          payload.review_completed_by = "审核员";
+          payload.readiness.blockers = [];
+          payload.readiness.can_approve_rule_set = true;
+          ruleSet = {
+            rule_set_id: "rule-set-1",
+            batch_id: "batch-1",
+            doc_id: payload.selected_document.doc_id,
+            revision: 1,
+            status: "PROJECTING",
+            selected_provinces: ["湖南"],
+            rule_count: 1,
+            advisory_count: 0,
+            rules_sha256: "e".repeat(64),
+            approved_by: "审核员",
+            approved_at: "2026-12-13T11:00:00Z",
+            error_message: "",
+          };
+          return jsonResponse(ruleSet);
+        }
+        if (
+          url.pathname ===
+            "/v1/admin/charter-rule-reviews/batch-1:complete"
+        ) {
+          throw new Error("separate completion should not be called");
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
           return jsonResponse({
             ...payload,
-            document_review_status: "COMPLETED",
-            review_completed_by: "审核员",
+            readiness: payload.readiness,
           });
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.get(".charter-next-step").text()).toContain(
+      "选择适用省份并确认审核",
+    );
+    expect(
+      wrapper
+        .findAll("button")
+        .some((button) => button.text() === "完成抽取审核"),
+    ).toBe(false);
+    await wrapper
+      .get(".charter-province-option input")
+      .trigger("change");
+    expect(wrapper.get(".charter-next-step").text()).toContain(
+      "确认审核并批准整份章程",
+    );
+    const action = wrapper.get(
+      ".charter-next-step .rule-set-next-step-action",
+    );
+    await action.trigger("click");
+    await flushPromises();
+
+    expect(approved).toBe(true);
+    expect(wrapper.text()).toContain(
+      "已确认审核并批准整份章程，正在生成所选省份的规则投影",
+    );
+    expect(wrapper.get(".charter-next-step").text()).toContain(
+      "正在生成省份规则投影",
+    );
+    wrapper.unmount();
+  });
+
+  it("uses the next-step workbench to jump to the first blocking rule", async () => {
+    const payload = reviewPayload() as any;
+    payload.readiness.legacy = false;
+    payload.readiness.can_complete_review = false;
+    payload.readiness.blockers = [
+      {
+        code: "RULE_NOT_COMPILABLE",
+        message: "待批准硬规则尚未通过确定性编译。",
+        stage: "REVIEW_COMPLETION",
+        severity: "BLOCKER",
+        candidate_id: "candidate-1",
+        source_unit_id: "",
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
         }
         if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
           return jsonResponse(payload);
@@ -3129,27 +3265,13 @@ describe("charter rule review page", () => {
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
 
-    expect(wrapper.get(".charter-completion-hint").text()).toBe(
-      "审核问题已全部处理",
-    );
-    const action = wrapper.get(
-      ".charter-completion-action .charter-complete-review-button",
-    );
-    expect(action.classes()).not.toContain("secondary");
-    await action.trigger("click");
-
-    const dialog = wrapper.get(".charter-completion-confirm");
-    expect(dialog.text()).toContain("确认完成抽取审核？");
-    expect(dialog.text()).toContain("签署本次审核证据快照");
-    const confirm = dialog
-      .findAll("button")
-      .find((button) => button.text() === "确认并完成审核");
-    await confirm!.trigger("click");
+    const workbench = wrapper.get(".charter-next-step");
+    expect(workbench.text()).toContain("处理剩余审核问题");
+    await workbench
+      .get(".rule-set-next-step-action")
+      .trigger("click");
     await flushPromises();
-
-    expect(completed).toBe(true);
-    expect(wrapper.find(".charter-completion-confirm").exists()).toBe(false);
-    expect(wrapper.text()).toContain("进入章程审批");
+    expect(wrapper.get("#rule-candidate-1").classes()).toContain("active");
     wrapper.unmount();
   });
 
@@ -3494,7 +3616,7 @@ describe("charter rule review page", () => {
     expect(wrapper.text()).toContain("上海");
     const approve = wrapper
       .findAll("button")
-      .find((button) => button.text() === "批准整份章程");
+      .find((button) => button.text() === "确认审核并批准整份章程");
     expect(approve?.attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });

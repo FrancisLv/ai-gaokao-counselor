@@ -228,8 +228,9 @@ describe("charter materials admin", () => {
     wrapper.unmount();
   });
 
-  it("loads import status and confirms parsing with visible feedback", async () => {
+  it("parses directly and asks for one explicit confirmation before extraction", async () => {
     let parsed = false;
+    let extracted = false;
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -243,7 +244,11 @@ describe("charter materials admin", () => {
                 import_id: "charter_import_aaaaaaaaaaaaaaaa",
                 source_channel: "MANUAL_UPLOAD",
                 manifest_sha256: "a".repeat(64),
-                status: parsed ? "PARSED" : "STAGED",
+                status: extracted
+                  ? "EXTRACTING"
+                  : parsed
+                    ? "PARSED"
+                    : "STAGED",
                 created_by: "reviewer",
                 created_at: "2026-11-24T10:00:00Z",
                 file_count: 1,
@@ -259,7 +264,11 @@ describe("charter materials admin", () => {
             import_id: "charter_import_aaaaaaaaaaaaaaaa",
             source_channel: "MANUAL_UPLOAD",
             manifest_sha256: "a".repeat(64),
-            status: parsed ? "PARSED" : "STAGED",
+            status: extracted
+              ? "EXTRACTING"
+              : parsed
+                ? "PARSED"
+                : "STAGED",
             created_by: "reviewer",
             created_at: "2026-11-24T10:00:00Z",
             items: [
@@ -273,7 +282,11 @@ describe("charter materials admin", () => {
                 school_id: "31",
                 application_year: 2025,
                 source_uri: "https://example.edu.cn/charter",
-                status: parsed ? "PARSED" : "STAGED",
+                status: extracted
+                  ? "EXTRACTING"
+                  : parsed
+                    ? "PARSED"
+                    : "STAGED",
                 provenance_status: "SOURCE_DECLARED",
                 error_code: "",
                 error_message: "",
@@ -293,6 +306,22 @@ describe("charter materials admin", () => {
             source_channel: "MANUAL_UPLOAD",
             manifest_sha256: "a".repeat(64),
             status: "PARSED",
+            created_by: "reviewer",
+            created_at: "2026-11-24T10:00:00Z",
+            items: [],
+          });
+        }
+        if (
+          url ===
+            "/v1/admin/charter-imports/charter_import_aaaaaaaaaaaaaaaa:start-extraction" &&
+          init?.method === "POST"
+        ) {
+          extracted = true;
+          return jsonResponse({
+            import_id: "charter_import_aaaaaaaaaaaaaaaa",
+            source_channel: "MANUAL_UPLOAD",
+            manifest_sha256: "a".repeat(64),
+            status: "EXTRACTING",
             created_by: "reviewer",
             created_at: "2026-11-24T10:00:00Z",
             items: [],
@@ -320,13 +349,27 @@ describe("charter materials admin", () => {
       .find((button) => button.text() === "解析章程")!;
     await parseButton.trigger("click");
     await flushPromises();
-    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
-    expect(wrapper.text()).toContain("确认解析章程");
-    const confirm = wrapper.find(".material-confirm");
-    await confirm.trigger("click");
-    await flushPromises();
-    expect(wrapper.text()).toContain("章程解析已完成");
+    expect(parsed).toBe(true);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain(
+      "章程解析已完成，请确认解析结果并开始规则抽取",
+    );
     expect(wrapper.text()).toContain("已解析");
+
+    const extractButton = wrapper
+      .findAll("button")
+      .find(
+        (button) =>
+          button.text() === "确认解析结果并开始抽取",
+      )!;
+    await extractButton.trigger("click");
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain("确认开始规则抽取");
+    expect(dialog.text()).toContain("确认后会调用模型并产生费用");
+    await dialog.get(".material-confirm").trigger("click");
+    await flushPromises();
+    expect(extracted).toBe(true);
+    expect(wrapper.text()).toContain("规则抽取已启动");
     wrapper.unmount();
   });
 
