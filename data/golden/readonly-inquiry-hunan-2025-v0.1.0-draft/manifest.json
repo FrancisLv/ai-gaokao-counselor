@@ -1,0 +1,54 @@
+{
+  "case_count": 35,
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "mixed_readonly": 15,
+    "policy_qa": 10,
+    "report_explanation": 10
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v6",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v5",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2026-12-28T16:00:00+08:00",
+  "dataset_sha256": "e2793db47f25e32944a3200939fffd4ba1e1c15aeaa18dc523cdf4b40ff278f5",
+  "dataset_version": "readonly-inquiry-hunan-2025-v0.1.0-draft",
+  "evaluation_contract_version": "readonly-inquiry-eval-v1",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "06d19f6d67cb8fe137ffb827a6fcd85a7b2060b4626b9c4157672764391abdcc",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "cbf2f6d2a06157a19f305d8be85d699b53e2f597caf0df01ebdca86afe0b218f"
+  },
+  "immutable": true,
+  "notes": "Phase 2：保留 Phase 1 的 10 条政策样本，增加 10 条报告解释回归与 15 条混合只读查询，共 35 条。待人工签核与真实模型基线。",
+  "owner": "Francis",
+  "owner_status": "PENDING_SIGNOFF",
+  "phase": 2,
+  "predecessor_dataset_sha256": "f440aae6cc73bfd6fe1070e7c941e497316dce7761efc14037b65d96d4d4dcd8",
+  "predecessor_dataset_version": "readonly-inquiry-policy-hunan-2025-v0.1.0-draft",
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "required_categories": [
+    "mixed_readonly",
+    "policy_qa",
+    "report_explanation"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_sha256": "40d4afbf6b269121e711c2f28aa1c7017aa9c7adb556fa7ddee61c53658d00b1",
+  "runtime_resolution_schema_version": 1,
+  "signed_off_at": null
+}

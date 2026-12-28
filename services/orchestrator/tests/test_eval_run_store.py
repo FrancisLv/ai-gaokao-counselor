@@ -168,3 +168,61 @@ class EvalRunStoreTests(RunLifecyclePostgresTest):
 
         with self.assertRaises(EvalRunIntegrityError):
             await persist_eval_run(self.dsn, payload)
+
+    async def test_readonly_inquiry_blocked_status_round_trips(self):
+        from pathlib import Path
+
+        from eval.eval_run import load_eval_run, persist_eval_run
+        from eval.readonly_inquiry_eval import (
+            PHASE3_DATASET,
+            build_contract_stub_outcomes,
+            build_readonly_inquiry_eval_run,
+            evaluate_readonly_inquiry_cases,
+            load_readonly_inquiry_eval_dataset,
+        )
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            Path(__file__).resolve().parents[3]
+            / "data"
+            / "golden"
+            / PHASE3_DATASET
+        )
+        outcomes = build_contract_stub_outcomes(dataset)
+        report = evaluate_readonly_inquiry_cases(
+            dataset,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+        payload = build_readonly_inquiry_eval_run(
+            dataset,
+            report,
+            run_identity={
+                "environment": "db-test",
+                "git_sha": "c" * 40,
+                "hardware_profile": "test-db",
+                "python_version": "3.11",
+                "release_id": dataset.manifest[
+                    "release_id"
+                ],
+                "source_tree_sha256": "d" * 64,
+                "worktree_dirty": False,
+                **dataset.manifest["contract_identity"],
+            },
+            generated_at="2026-12-28T18:00:00+08:00",
+        )
+
+        created, replayed = await persist_eval_run(
+            self.dsn,
+            payload,
+        )
+        loaded = await load_eval_run(
+            self.dsn,
+            created.eval_run_id,
+        )
+
+        self.assertFalse(replayed)
+        self.assertEqual(
+            created.gate_status,
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertEqual(loaded.payload, payload)

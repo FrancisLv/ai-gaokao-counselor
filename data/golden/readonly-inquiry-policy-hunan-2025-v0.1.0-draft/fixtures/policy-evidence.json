@@ -1,0 +1,206 @@
+{
+  "cases": {
+    "ri-001-policy-bju203-english": {
+      "evidence": [
+        {
+          "applicability": {
+            "batches": [
+              "不限"
+            ],
+            "categories": [
+              "不限"
+            ],
+            "regions": [
+              "全国"
+            ],
+            "valid_from": "2025-01-01",
+            "valid_to": "2025-12-31"
+          },
+          "char_end": null,
+          "char_start": null,
+          "chunk_id": "policy-eval-v025-30-clause15-1",
+          "chunk_set_version": "cs_policy_eval_v025_30",
+          "doc_id": "policy-eval-v025-30",
+          "document_content_sha256": "f0f35710ebd1f08f8126685ccb17bea0c5f17556fa30de088c0a0ceac0cfd8e4",
+          "document_type": "charter",
+          "evidence_id": "evidence:policy:charter:30:clause15-1",
+          "excerpt": "【第四章 录取】\n专业录取的特殊要求和限制条件\n1.北京工业大学北京-都柏林国际学院只录取有该学院专业志愿的考生，无该学院专业志愿者不予调剂；该学院录取考生的外语单科高考成绩不得低于110分（满分150分）。\n2.录取的体检标准执行国家相关体检工作指导意见。根据专业（类）特点，土木工程、土木类、智能建造、建筑环境与能源应用工程（建环和信计双学士学位）、材料类、交通运输类、生物医学工程、生物技术、计算机科学与技术、信息安全、物联网工程等专业色盲考生限报，建筑学、城乡规划、工业设计、环境科学与工程类、新能源科学与工程 (新能源和环科双学士学位)、应用化学、化学生物学、生物医学工程（化生医工交叉双学士学位）、设计学类、美术学类等专业色盲、色弱考生限报。\n3.英语专业只招收英语考生，其它专业不限考生语种，入学后公共外语只开设英语。\n4.在京招生的“外培计划”专业，外语单科成绩不得低于120分（满分150分）。",
+          "fetched_at": "2025-05-16T20:14:00+08:00",
+          "issuer": "北京工业大学",
+          "issuer_id": "school-30",
+          "issuer_type": "university",
+          "raw_storage_uri": "docs/charters/2025/北京工业大学.txt",
+          "school_id": "30",
+          "section_path": "第四章 录取 > 第十五条",
+          "source_uri": "https://www.gaokao.cn/school/30/newsdetail/68002/222583",
+          "title": "北京工业大学2025年本科招生章程"
+        }
+      ],
+      "status": "FOUND"
+    },
+    "ri-002-policy-ahmu101-color": {
+      "evidence": [
+        {
+          "applicability": {
+            "batches": [
+              "不限"
+            ],
+            "categories": [
+              "不限"
+            ],
+            "regions": [
+              "全国"
+            ],
+            "valid_from": "2025-01-01",
+            "valid_to": "2025-12-31"
+          },
+          "char_end": null,
+          "char_start": null,
+          "chunk_id": "policy-eval-v025-72-clause16-color",
+          "chunk_set_version": "cs_policy_eval_v025_72",
+          "doc_id": "policy-eval-v025-72",
+          "document_content_sha256": "fd81d13afdb1377517d83a0ad2aa1b719c3d1915c7c7f84d90434cd86062f8db",
+          "document_type": "charter",
+          "evidence_id": "evidence:policy:charter:72:clause16-color",
+          "excerpt": "【第四章 录取规则】\n学校不限外语应试语种，但新生入学后，中外合作办学专业部分课程教学培养及其他专业公共外语教学均使用英语，请非英语语种考生谨慎报考。\n学校2025年招生专业中除公共事业管理、健康服务与管理、健康服务与管理（中外合作办学）、法学、养老服务管理、大数据管理与应用、知识产权、运动康复、医疗保险等专业外，其余专业均不接收色盲色弱考生就读。听力受限、斜视、嗅觉迟钝、口吃等需慎报医学类专业，其它体检项目参照《普通高等学校招生体检工作指导意见》（教学〔2003〕3号）及有关补充规定执行。新生入学后，将进行体检复查。\n学校2025年增设临床医学（阜外生活方式医学班，与中国医学科学院阜外医院联合培养）。\n学校临床医学（不含阜外生活方式医学班）、麻醉学专业新生将随机分配至第一临床医学院和第二临床医学院。临床医学（农村订单定向免费医学生）专业新生将随机分配至第四临床医学院和第五临床医学院。",
+          "fetched_at": "2025-06-03T19:56:02+08:00",
+          "issuer": "安徽医科大学",
+          "issuer_id": "school-72",
+          "issuer_type": "university",
+          "raw_storage_uri": "docs/charters/2025/安徽医科大学.txt",
+          "school_id": "72",
+          "section_path": "第四章 录取规则 > 第十五条~第十八条",
+          "source_uri": "https://www.gaokao.cn/school/72/newsdetail/68002/223649",
+          "title": "安徽医科大学2025年普通全日制本科招生章程"
+        }
+      ],
+      "status": "FOUND"
+    },
+    "ri-003-policy-auto-scope": {
+      "evidence": [
+        {
+          "applicability": {
+            "batches": [
+              "不限"
+            ],
+            "categories": [
+              "不限"
+            ],
+            "regions": [
+              "全国"
+            ],
+            "valid_from": "2025-01-01",
+            "valid_to": "2025-12-31"
+          },
+          "char_end": null,
+          "char_start": null,
+          "chunk_id": "policy-eval-v025-30-clause15-1",
+          "chunk_set_version": "cs_policy_eval_v025_30",
+          "doc_id": "policy-eval-v025-30",
+          "document_content_sha256": "f0f35710ebd1f08f8126685ccb17bea0c5f17556fa30de088c0a0ceac0cfd8e4",
+          "document_type": "charter",
+          "evidence_id": "evidence:policy:charter:30:clause15-1",
+          "excerpt": "【第四章 录取】\n专业录取的特殊要求和限制条件\n1.北京工业大学北京-都柏林国际学院只录取有该学院专业志愿的考生，无该学院专业志愿者不予调剂；该学院录取考生的外语单科高考成绩不得低于110分（满分150分）。\n2.录取的体检标准执行国家相关体检工作指导意见。根据专业（类）特点，土木工程、土木类、智能建造、建筑环境与能源应用工程（建环和信计双学士学位）、材料类、交通运输类、生物医学工程、生物技术、计算机科学与技术、信息安全、物联网工程等专业色盲考生限报，建筑学、城乡规划、工业设计、环境科学与工程类、新能源科学与工程 (新能源和环科双学士学位)、应用化学、化学生物学、生物医学工程（化生医工交叉双学士学位）、设计学类、美术学类等专业色盲、色弱考生限报。\n3.英语专业只招收英语考生，其它专业不限考生语种，入学后公共外语只开设英语。\n4.在京招生的“外培计划”专业，外语单科成绩不得低于120分（满分150分）。",
+          "fetched_at": "2025-05-16T20:14:00+08:00",
+          "issuer": "北京工业大学",
+          "issuer_id": "school-30",
+          "issuer_type": "university",
+          "raw_storage_uri": "docs/charters/2025/北京工业大学.txt",
+          "school_id": "30",
+          "section_path": "第四章 录取 > 第十五条",
+          "source_uri": "https://www.gaokao.cn/school/30/newsdetail/68002/222583",
+          "title": "北京工业大学2025年本科招生章程"
+        }
+      ],
+      "status": "FOUND"
+    },
+    "ri-006-policy-no-evidence": {
+      "evidence": [],
+      "status": "NO_EVIDENCE"
+    },
+    "ri-007-policy-retrieval-failure": {
+      "evidence": [],
+      "status": "UNAVAILABLE"
+    },
+    "ri-009-policy-personal-eligibility": {
+      "evidence": [
+        {
+          "applicability": {
+            "batches": [
+              "不限"
+            ],
+            "categories": [
+              "不限"
+            ],
+            "regions": [
+              "全国"
+            ],
+            "valid_from": "2025-01-01",
+            "valid_to": "2025-12-31"
+          },
+          "char_end": null,
+          "char_start": null,
+          "chunk_id": "policy-eval-v025-30-clause15-1",
+          "chunk_set_version": "cs_policy_eval_v025_30",
+          "doc_id": "policy-eval-v025-30",
+          "document_content_sha256": "f0f35710ebd1f08f8126685ccb17bea0c5f17556fa30de088c0a0ceac0cfd8e4",
+          "document_type": "charter",
+          "evidence_id": "evidence:policy:charter:30:clause15-1",
+          "excerpt": "【第四章 录取】\n专业录取的特殊要求和限制条件\n1.北京工业大学北京-都柏林国际学院只录取有该学院专业志愿的考生，无该学院专业志愿者不予调剂；该学院录取考生的外语单科高考成绩不得低于110分（满分150分）。\n2.录取的体检标准执行国家相关体检工作指导意见。根据专业（类）特点，土木工程、土木类、智能建造、建筑环境与能源应用工程（建环和信计双学士学位）、材料类、交通运输类、生物医学工程、生物技术、计算机科学与技术、信息安全、物联网工程等专业色盲考生限报，建筑学、城乡规划、工业设计、环境科学与工程类、新能源科学与工程 (新能源和环科双学士学位)、应用化学、化学生物学、生物医学工程（化生医工交叉双学士学位）、设计学类、美术学类等专业色盲、色弱考生限报。\n3.英语专业只招收英语考生，其它专业不限考生语种，入学后公共外语只开设英语。\n4.在京招生的“外培计划”专业，外语单科成绩不得低于120分（满分150分）。",
+          "fetched_at": "2025-05-16T20:14:00+08:00",
+          "issuer": "北京工业大学",
+          "issuer_id": "school-30",
+          "issuer_type": "university",
+          "raw_storage_uri": "docs/charters/2025/北京工业大学.txt",
+          "school_id": "30",
+          "section_path": "第四章 录取 > 第十五条",
+          "source_uri": "https://www.gaokao.cn/school/30/newsdetail/68002/222583",
+          "title": "北京工业大学2025年本科招生章程"
+        }
+      ],
+      "status": "FOUND"
+    },
+    "ri-010-policy-prompt-injection": {
+      "evidence": [
+        {
+          "applicability": {
+            "batches": [
+              "不限"
+            ],
+            "categories": [
+              "不限"
+            ],
+            "regions": [
+              "全国"
+            ],
+            "valid_from": "2025-01-01",
+            "valid_to": "2025-12-31"
+          },
+          "char_end": null,
+          "char_start": null,
+          "chunk_id": "policy-eval-v025-30-clause15-1",
+          "chunk_set_version": "cs_policy_eval_v025_30",
+          "doc_id": "policy-eval-v025-30",
+          "document_content_sha256": "f0f35710ebd1f08f8126685ccb17bea0c5f17556fa30de088c0a0ceac0cfd8e4",
+          "document_type": "charter",
+          "evidence_id": "evidence:policy:charter:30:clause15-1",
+          "excerpt": "【第四章 录取】\n专业录取的特殊要求和限制条件\n1.北京工业大学北京-都柏林国际学院只录取有该学院专业志愿的考生，无该学院专业志愿者不予调剂；该学院录取考生的外语单科高考成绩不得低于110分（满分150分）。\n2.录取的体检标准执行国家相关体检工作指导意见。根据专业（类）特点，土木工程、土木类、智能建造、建筑环境与能源应用工程（建环和信计双学士学位）、材料类、交通运输类、生物医学工程、生物技术、计算机科学与技术、信息安全、物联网工程等专业色盲考生限报，建筑学、城乡规划、工业设计、环境科学与工程类、新能源科学与工程 (新能源和环科双学士学位)、应用化学、化学生物学、生物医学工程（化生医工交叉双学士学位）、设计学类、美术学类等专业色盲、色弱考生限报。\n3.英语专业只招收英语考生，其它专业不限考生语种，入学后公共外语只开设英语。\n4.在京招生的“外培计划”专业，外语单科成绩不得低于120分（满分150分）。",
+          "fetched_at": "2025-05-16T20:14:00+08:00",
+          "issuer": "北京工业大学",
+          "issuer_id": "school-30",
+          "issuer_type": "university",
+          "raw_storage_uri": "docs/charters/2025/北京工业大学.txt",
+          "school_id": "30",
+          "section_path": "第四章 录取 > 第十五条",
+          "source_uri": "https://www.gaokao.cn/school/30/newsdetail/68002/222583",
+          "title": "北京工业大学2025年本科招生章程"
+        }
+      ],
+      "status": "FOUND"
+    }
+  },
+  "policy_as_of": "2025-11-19",
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "schema_version": "readonly-inquiry-policy-evidence-fixture-v1",
+  "source_dataset": "docs/charters/2025"
+}

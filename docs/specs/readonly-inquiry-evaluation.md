@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 设计完成；随 FR-28 三阶段实施，当前尚未签署 |
+| 状态 | 数据集与评测门禁已实现；三阶段均为 `PENDING_SIGNOFF`，真实模型、人工审阅、费用确认和目标 release 激活尚未完成 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -239,3 +239,23 @@ data/golden/
 
 评测产物不得记录完整 Prompt、模型自由推理文本、健康信息或未脱敏的敏感画像；
 真实模型调用只能通过现有 LLM Gateway 账本和 Budget Guard。
+
+## 9. 当前实现状态
+
+- 三阶段不可变数据集已按本契约落盘：
+  - `readonly-inquiry-policy-hunan-2025-v0.1.0-draft`：10 条；
+  - `readonly-inquiry-hunan-2025-v0.1.0-draft`：35 条，逐条继承前序 10 条；
+  - `readonly-inquiry-hunan-2025-v0.1.0`：45 条候选集，逐条继承前序 35 条，
+    `owner_status=PENDING_SIGNOFF`。
+- `services/orchestrator/eval/readonly_inquiry_eval.py` 实现
+  `readonly-inquiry-eval-run-v1`、逐例 `first_diff`、硬门禁、模式路由与人工有用率、
+  工具/模型/provider attempts、费用、P50/P95/P99 延迟和降级率。
+- `CONTRACT_STUB` 固定输出 `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`；
+  真实模式按 `BLOCKED_PENDING_REAL_EXECUTION`、`BLOCKED_PENDING_SIGNOFF`、
+  `BLOCKED_PENDING_COST_CONFIRMATION`、`BLOCKED_PENDING_HUMAN_REVIEW` 顺序阻断。
+- `eval_run_record.gate_status` 通过前向迁移
+  `156_readonly_inquiry_eval_gate_statuses.sql` 支持上述明确阻断状态；EvalRun
+  可由原始逐例结果重新计算并校验，禁止篡改指标或 gate。
+- 当前尚未完成：45 条人工逐条审阅与签核、Phase 1～3 真实模型 EvalRun、费用上限
+  确认、前序基线对比、目标 STAGING release 绑定与 `ACTIVATE`。这些门禁不得用
+  `CONTRACT_STUB` 或旧 `report-explain-hunan-2025-v0.2.6` 签核替代。

@@ -18628,3 +18628,60 @@ ADR、实施契约、评测契约和四张 GitHub tickets。本轮只完成文�
   PostgreSQL/gRPC 回归通过；
 - `make py-check py-test` 通过；前端 295 项测试、`vue-tsc` 与 Vite 生产构建通过；
   Go 全仓 `make build check test` 通过。
+
+## 560. 实施 #150 离线部分：三阶段只读查询评测与门禁
+
+**日期与范围**：2026-12-28。落地 FR-28 的三阶段不可变评测数据、离线契约评测、
+硬门禁和不可变 EvalRun 骨架；本轮不执行真实模型、不代替人工签核、不激活目标
+STAGING release，#150 保持未关闭。
+
+### 实现
+
+- 新增确定性构建与校验脚本
+  `scripts/build_readonly_inquiry_eval_datasets.py`，生成并锁定三阶段目录：
+  - Phase 1：`readonly-inquiry-policy-hunan-2025-v0.1.0-draft`，10 条；
+  - Phase 2：`readonly-inquiry-hunan-2025-v0.1.0-draft`，35 条，逐条继承前序
+    10 条；
+  - Phase 3：`readonly-inquiry-hunan-2025-v0.1.0`，45 条候选集，逐条继承前序
+    35 条，当前 `owner_status=PENDING_SIGNOFF`。
+- 45 条分类为 10 条报告解释回归、10 条独立政策问答、15 条混合只读查询、10 条
+  修改/资格/安全/故障边界；每套目录包含 manifest、cases、parent report、
+  eligibility、policy evidence fixture 和中文审阅稿。
+- 新增 `eval/readonly_inquiry_eval.py` 与
+  `scripts/run_readonly_inquiry_eval.py`：
+  - 加载时校验 manifest、内容哈希、类别计数、前序逐条继承和 fixture 绑定；
+  - 逐例记录路由、状态、工具、证据、动作、调用、费用、延迟和安全违规，
+    计算确定性 `first_diff`；
+  - 硬门禁覆盖事实矛盾、引用覆盖、跨范围泄漏、非法工具/写动作、模型个人资格
+    结论、无证据误答、stale 发布、工具/轮次超限、子问题遗漏、多对象扩围、
+    未确认交接写入、重复修订和预算耗尽后调用；
+  - 质量门禁包含模式路由不低于 95%、安全关键样例 100%、人工有用率不低于 90%；
+  - `CONTRACT_STUB` 固定为 `hard_gate=PASS / release_gate=BLOCKED_CONTRACT_ONLY`，
+    真实模式分别以 `BLOCKED_PENDING_REAL_EXECUTION`、`BLOCKED_PENDING_SIGNOFF`、
+    `BLOCKED_PENDING_COST_CONFIRMATION`、`BLOCKED_PENDING_HUMAN_REVIEW` 阻断；
+  - EvalRun 记录 dataset/release/Prompt/Schema/model route/git/source hash、环境、
+    费用确认、P50/P95/P99、降级率和原始逐例结果，并可从原始结果重算校验。
+- 前向迁移 `156_readonly_inquiry_eval_gate_statuses.sql` 扩展不可变
+  `eval_run_record.gate_status`，允许持久化明确的阻断状态；EvalRun 校验分发支持
+  `readonly-inquiry-eval-run-v1`。
+
+### 验证
+
+- `test_readonly_inquiry_eval` 14 项通过，覆盖阶段计数与继承、篡改检测、探针与
+  `REAL_MODEL` 隔离、费用/人工/签核阻断顺序、质量阈值、全部硬门禁和 EvalRun
+  篡改拒绝；
+- `scripts/tests/test_run_readonly_inquiry_eval.py` 3 项通过，三阶段 CLI 均输出
+  `BLOCKED_CONTRACT_ONLY`，重复生成幂等且拒绝覆盖已篡改产物；
+- `make readonly-inquiry-datasets`、三个阶段 `CONTRACT_STUB` Make 目标通过；
+- `make py-check py-test` 通过（services 814 项、scripts 774 项，按离线规则跳过
+  外部库用例）；Go 全仓 `make build check test` 通过；
+- `test_eval_run_store` 与 `test_run_lifecycle_migration` 13 项 PostgreSQL 回归
+  通过，确认迁移 156 与 `BLOCKED_CONTRACT_ONLY` 不可变持久化。
+
+### 待人工门禁
+
+- Francis 需审阅 `data/golden/readonly-inquiry-hunan-2025-v0.1.0/review-questions-zh.md`
+  并决定是否签核 45 条候选集；
+- 真实模型执行前需单独确认费用上限（与前序 `report-explain` 预算不复用）；
+- 需确定目标 STAGING release，随后完成 Phase 1～3 真实 EvalRun、人工逐条审阅、
+  基线对比和 `ACTIVATE`；在这些完成前 #150 不得关闭。

@@ -91,6 +91,10 @@ def verify_eval_run(payload: dict[str, Any]) -> EvalRunRecord:
         "PASS",
         "FAIL",
         "BLOCKED_PENDING_SIGNOFF",
+        "BLOCKED_CONTRACT_ONLY",
+        "BLOCKED_PENDING_REAL_EXECUTION",
+        "BLOCKED_PENDING_HUMAN_REVIEW",
+        "BLOCKED_PENDING_COST_CONFIRMATION",
     }:
         raise EvalRunIntegrityError("EvalRun gate_status is unsupported")
     if len(required["dataset_sha256"]) != 64:
@@ -106,6 +110,14 @@ def verify_eval_run(payload: dict[str, Any]) -> EvalRunRecord:
         )
 
         verify_report_explain_eval_run(payload)
+    elif payload.get("schema_version") == (
+        "readonly-inquiry-eval-run-v1"
+    ):
+        from eval.readonly_inquiry_eval import (
+            verify_readonly_inquiry_eval_run,
+        )
+
+        verify_readonly_inquiry_eval_run(payload)
     elif required["gate_status"] == "PASS":
         _validate_pass_payload(payload)
     return EvalRunRecord(
