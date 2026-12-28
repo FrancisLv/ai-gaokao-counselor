@@ -65,6 +65,10 @@ _MAJOR_SCOPE_FORBIDDEN_MARKERS = (
     "上述",
     "还包括",
 )
+_POSITIVE_COLOR_REQUIREMENT_RE = re.compile(
+    r"(?:要求|须|需|应当|应该|必须)\s*"
+    r"(?:无色盲色弱|无色弱色盲|无色盲|无色弱|能准确识别)"
+)
 
 
 def _balanced_major_brackets(value: str) -> bool:
@@ -356,7 +360,7 @@ def _line_major_names(
             continue
         if any(keyword in line for keyword in exclude_keywords):
             continue
-        if not any(
+        has_restriction_wording = any(
             marker in line
             for marker in (
                 "不能录取",
@@ -364,8 +368,22 @@ def _line_major_names(
                 "不招收",
                 "不录取",
             )
-        ):
+        )
+        requirement_matches = list(
+            _POSITIVE_COLOR_REQUIREMENT_RE.finditer(line)
+        )
+        if not has_restriction_wording and not requirement_matches:
             continue
+        for marker in requirement_matches:
+            prefix = line[: marker.start()].strip()
+            if "专业" not in prefix:
+                continue
+            prefix = re.sub(
+                r"^(?:所有|全部)(?:招生)?",
+                "",
+                prefix,
+            ).strip()
+            names.extend(_split_major_names(prefix))
         patterns = (
             r"(?:不能录取的专业|不予录取的专业)"
             r"[：:，,]\s*(?:包含|还包括|还包含)?\s*"
@@ -558,7 +576,7 @@ def primary_color_condition_values(text: str) -> tuple[str, ...]:
         without_inheritance,
     ):
         values.append("COLOR_BLIND")
-    if re.search(r"不能准确识别|显示器", without_inheritance):
+    if re.search(r"不能准确识别|能准确识别|显示器", without_inheritance):
         values.append("IMPAIRED")
     return tuple(values)
 
@@ -1566,7 +1584,11 @@ def derive_physical_restriction_candidates(
     )
     discrimination_extra = _line_major_names(
         text,
-        ("不能准确识别", "不能准确在显示器上识别"),
+        (
+            "不能准确识别",
+            "不能准确在显示器上识别",
+            "能准确识别",
+        ),
     )
     (
         blind_inherits_weak,

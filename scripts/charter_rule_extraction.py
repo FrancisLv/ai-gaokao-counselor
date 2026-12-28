@@ -8818,7 +8818,10 @@ class SourceUnitCharterRuleExtraction:
                 )
             )
             has_discrimination = bool(
-                re.search(r"不能准确识别|显示器", current_text)
+                re.search(
+                    r"不能准确识别|能准确识别|显示器",
+                    current_text,
+                )
             )
             multiple_conditions = (
                 sum(
@@ -9147,6 +9150,7 @@ class SourceUnitCharterRuleExtraction:
             "IMPAIRED": (
                 "不能准确识别",
                 "不能准确在显示器上识别",
+                "能准确识别",
             ),
         }
         markers = markers_by_value.get(condition_value, ("色弱", "色盲"))

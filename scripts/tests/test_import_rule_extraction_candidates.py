@@ -526,6 +526,26 @@ class RuleExtractionImportTests(unittest.TestCase):
             rejected["compile_reason"],
         )
 
+    def test_positive_color_recognition_supports_discrimination_fact(
+        self,
+    ) -> None:
+        source = (
+            "交通运输（中外合作办学）专业要求无色盲，"
+            "能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色。"
+        )
+        rule = {
+            "expression": {
+                "op": "EQ",
+                "field": "physical_exam.color_discrimination",
+                "value": "IMPAIRED",
+            }
+        }
+
+        self.assertEqual(
+            imported.validate_source_alignment(rule, source),
+            [],
+        )
+
     def test_single_colour_recognition_is_not_color_weak(self):
         value = candidate(
             source_text="会计学不招收单色识别不全的考生。",

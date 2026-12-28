@@ -10706,6 +10706,112 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             "NOT_RELEVANT",
         )
 
+    def test_v6_extracts_bjtu_article_18_required_color_rules(
+        self,
+    ) -> None:
+        text = (
+            "第十八条 体检标准参照执行教育部、原卫生部、中国残疾人"
+            "联合会制定的《普通高等学校招生体检工作指导意见》（简称"
+            "“指导意见”）及有关补充规定，对指导意见中第一条列出的"
+            "六类疾病者不予录取；所有艺术类专业、交通运输（中外合作办学）"
+            "专业要求无色盲，能准确识别红、黄、绿、蓝、紫各种颜色中"
+            "任何一种颜色的导线、按键、信号灯、几何图形；纳米材料与技术"
+            "（中外合作办学）、环境工程（中外合作办学）专业要求无色盲"
+            "色弱，能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色"
+            "的导线、按键、信号灯、几何图形。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型漏抽，由确定性色觉规则恢复。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V15,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY_V9,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertTrue(
+            any("第十八条" in unit.text for unit in model.requests[0].units)
+        )
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "RULE",
+        )
+        candidates = {
+            candidate["normalized_rule"]["expression"]["value"]: candidate
+            for candidate in result.candidates
+            if candidate["normalized_rule"]["rule_type"]
+            == "PHYSICAL_RESTRICTION"
+        }
+        self.assertEqual(
+            set(candidates),
+            {"COLOR_WEAK", "COLOR_BLIND", "IMPAIRED"},
+        )
+        for candidate in candidates.values():
+            self.assertEqual(
+                candidate["compile_status"],
+                "VALID",
+                msg=json.dumps(
+                    candidate,
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+            )
+            self.assertNotIn(
+                "INHERITED_TARGET_MISSING",
+                str(candidate.get("compile_reason") or ""),
+            )
+        self.assertEqual(
+            candidates["COLOR_WEAK"]["normalized_rule"]["major_names"],
+            [
+                "纳米材料与技术(中外合作办学)",
+                "环境工程(中外合作办学)",
+            ],
+        )
+        expected_names = [
+            "交通运输(中外合作办学)",
+            "纳米材料与技术(中外合作办学)",
+            "环境工程(中外合作办学)",
+        ]
+        for value in ("COLOR_BLIND", "IMPAIRED"):
+            candidate = candidates[value]
+            rule = candidate["normalized_rule"]
+            self.assertEqual(rule["major_names"], expected_names)
+            self.assertNotIn("艺术类", rule["major_names"])
+            self.assertEqual(
+                rule["v1_scope_exclusions"],
+                [
+                    {
+                        "major_names": ["艺术类"],
+                        "reason_code": MODULE.OUT_OF_V1_ART_SPECIAL,
+                        "policy_version": (
+                            MODULE.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                        ),
+                        "art_special_major_roster_version": (
+                            MODULE.ART_SPECIAL_MAJOR_ROSTER_VERSION
+                        ),
+                    }
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

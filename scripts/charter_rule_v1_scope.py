@@ -72,6 +72,15 @@ ART_SPECIAL_MAJOR_NAMES = frozenset(
     }
 )
 
+ART_SPECIAL_SCOPE_CLASS_NAMES = frozenset(
+    {
+        "艺术类",
+        "美术类",
+        "音乐类",
+        "舞蹈类",
+    }
+)
+
 SPORTS_SPECIAL_MAJOR_NAMES = frozenset(
     {
         "体育教育",
@@ -117,6 +126,12 @@ _MIXED_ADMISSION_SCOPE_RE = re.compile(
     r"(?![^。；;]{0,8}(?:专业)?"
     r"(?:成绩|考试|分数|测试|统考|联考|校考))"
     r"[^。；;，,]{1,20}(?:类|专业|招生计划)"
+)
+_SCOPE_CONDITION_BOUNDARY_RE = re.compile(
+    r"要求|须|需|应当|应该|必须|"
+    r"不招收|不予录取|不能录取|不得录取|不得报考|不录取|不接收|"
+    r"只招收|仅招收|只招|仅招|限招|限报|"
+    r"色盲|色弱|色觉|考生|分别|执行"
 )
 _RESTRICTION_PREDICATE_RE = re.compile(
     r"不招收|不予录取|不能录取|不得录取|不得报考|不录取|"
@@ -405,6 +420,82 @@ def _named_major_scope(
     return tuple(art_names), tuple(other_names)
 
 
+def _split_scope_major_items(value: str) -> tuple[str, ...]:
+    items: list[str] = []
+    current: list[str] = []
+    round_depth = 0
+    square_depth = 0
+    for character in _normalize_text(value):
+        if character == "(":
+            round_depth += 1
+        elif character == ")" and round_depth > 0:
+            round_depth -= 1
+        elif character == "[":
+            square_depth += 1
+        elif character == "]" and square_depth > 0:
+            square_depth -= 1
+        if (
+            character in "、，,与和及"
+            and round_depth == 0
+            and square_depth == 0
+        ):
+            item = "".join(current).strip()
+            if item:
+                items.append(item)
+            current = []
+            continue
+        current.append(character)
+    item = "".join(current).strip()
+    if item:
+        items.append(item)
+    return tuple(items)
+
+
+def _scope_major_item_name(value: str) -> str:
+    normalized = _scope_prefix(_normalize_text(value))
+    normalized = re.sub(
+        r"(?:等)?专业(?:类)?$",
+        "",
+        normalized,
+    ).strip()
+    return _artifact_major_name(normalized)
+
+
+def _has_ordinary_major_alongside_special_scope(
+    text: str,
+) -> bool:
+    for clause in re.split(r"[。；;\n]+", text):
+        if not (
+            _ART_ADMISSION_CONTEXT_RE.search(clause)
+            or _SPORTS_ADMISSION_CONTEXT_RE.search(clause)
+            or _DIRECTED_ADMISSION_RE.search(clause)
+        ):
+            continue
+        boundary = _SCOPE_CONDITION_BOUNDARY_RE.search(clause)
+        prefix = (
+            clause[: boundary.start()]
+            if boundary is not None
+            else clause
+        )
+        for raw_item in _split_scope_major_items(prefix):
+            item = raw_item.strip()
+            if not item.endswith(("专业", "类")):
+                continue
+            name = _scope_major_item_name(item)
+            if not name:
+                continue
+            if (
+                name in ART_SPECIAL_MAJOR_NAMES
+                or name in SPORTS_SPECIAL_MAJOR_NAMES
+                or _ART_ADMISSION_CONTEXT_RE.search(name)
+                or _SPORTS_ADMISSION_CONTEXT_RE.search(name)
+                or _DIRECTED_ADMISSION_RE.search(name)
+            ):
+                continue
+            return True
+    return False
+
+
 def _named_sports_scope(
     text: str,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -449,6 +540,7 @@ def classify_source_unit_v1_scope(
         _ORDINARY_SCOPE_GUARD_RE.search(normalized)
         or _SPECIAL_EXCEPTION_GUARD_RE.search(normalized)
         or _MIXED_ADMISSION_SCOPE_RE.search(normalized)
+        or _has_ordinary_major_alongside_special_scope(normalized)
     )
 
     if _DIRECTED_ADMISSION_RE.search(normalized):
@@ -540,7 +632,11 @@ def classify_source_unit_v1_scope(
 
 
 def is_art_special_scope_name(value: Any) -> bool:
-    return _artifact_major_name(value) in ART_SPECIAL_MAJOR_NAMES
+    name = _artifact_major_name(value)
+    return bool(
+        name in ART_SPECIAL_MAJOR_NAMES
+        or name in ART_SPECIAL_SCOPE_CLASS_NAMES
+    )
 
 
 def is_directed_admission_name(value: Any) -> bool:
@@ -593,8 +689,9 @@ def filter_rule_v1_scope(
                     scope_basis=scope_basis,
                 )
             ):
-                if source_name and source_name not in removed:
-                    removed.append(source_name)
+                removed_name = _artifact_major_name(source_name)
+                if removed_name and removed_name not in removed:
+                    removed.append(removed_name)
                 continue
             kept_items.append(dict(raw_item))
         filtered["major_scope_items"] = kept_items
@@ -675,7 +772,9 @@ def filter_rule_v1_scope(
     kept_major_names: list[str] = []
     for name in major_names:
         if is_art_special_scope_name(name):
-            removed.append(str(name))
+            removed_name = _artifact_major_name(str(name))
+            if removed_name and removed_name not in removed:
+                removed.append(removed_name)
         else:
             kept_major_names.append(str(name))
     filtered["major_names"] = kept_major_names

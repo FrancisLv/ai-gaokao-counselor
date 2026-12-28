@@ -110,6 +110,58 @@ class CharterRuleV1ScopeTests(unittest.TestCase):
 
         self.assertEqual(decision.decision, scope.V1_SCOPE_MIXED)
 
+    def test_art_and_regular_restrictions_in_one_clause_are_mixed(
+        self,
+    ) -> None:
+        texts = (
+            "艺术类、计算机类专业要求无色盲。",
+            (
+                "第十八条 体检标准参照执行《普通高等学校招生体检"
+                "工作指导意见》及有关补充规定，对指导意见中第一条"
+                "列出的六类疾病者不予录取；所有艺术类专业、交通运输"
+                "（中外合作办学）专业要求无色盲，能准确识别红、黄、"
+                "绿、蓝、紫各种颜色中任何一种颜色的导线、按键、信号灯、"
+                "几何图形；纳米材料与技术（中外合作办学）、环境工程"
+                "（中外合作办学）专业要求无色盲色弱，能准确识别红、黄、"
+                "绿、蓝、紫各种颜色中任何一种颜色的导线、按键、信号灯、"
+                "几何图形。"
+            ),
+        )
+
+        for text in texts:
+            with self.subTest(text=text[:30]):
+                decision = scope.classify_source_unit_v1_scope(
+                    text,
+                    policy_version=(
+                        scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                    ),
+                )
+                self.assertEqual(
+                    decision.decision,
+                    scope.V1_SCOPE_MIXED,
+                )
+                self.assertEqual(
+                    decision.excluded_domains,
+                    ("ART",),
+                )
+
+    def test_directed_plan_named_major_remains_out_of_v1_scope(
+        self,
+    ) -> None:
+        decision = scope.classify_source_unit_v1_scope(
+            "地方优师计划中的小学教育专业只招男生。",
+            policy_version=scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
+        )
+
+        self.assertEqual(
+            decision.decision,
+            scope.V1_SCOPE_OUT_OF_SCOPE,
+        )
+        self.assertEqual(
+            decision.reason_code,
+            scope.OUT_OF_V1_DIRECTED_SPECIAL,
+        )
+
     def test_sports_special_restriction_is_out_of_v1_scope(self) -> None:
         decision = scope.classify_source_unit_v1_scope(
             (
@@ -299,6 +351,59 @@ class CharterRuleV1ScopeTests(unittest.TestCase):
         self.assertEqual(
             result.exclusion_reason_code,
             scope.OUT_OF_V1_ART_SPECIAL,
+        )
+
+    def test_filter_rule_removes_generic_art_admission_class(
+        self,
+    ) -> None:
+        ordinary_names = [
+            "交通运输（中外合作办学）",
+            "纳米材料与技术（中外合作办学）",
+            "环境工程（中外合作办学）",
+        ]
+        rule = {
+            "scope_basis": "NAMED_MAJORS",
+            "major_names": ["艺术类", "艺术类专业", *ordinary_names],
+            "major_scope_items": [
+                {
+                    "relation": "DIRECT",
+                    "source_name": name,
+                    "evidence": [],
+                }
+                for name in ["艺术类", "艺术类专业", *ordinary_names]
+            ],
+        }
+
+        result = scope.filter_rule_v1_scope(
+            rule,
+            policy_version=scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
+        )
+
+        self.assertIsNotNone(result.rule)
+        assert result.rule is not None
+        self.assertEqual(result.removed_scope_names, ("艺术类",))
+        self.assertEqual(
+            result.rule["major_names"],
+            [
+                "交通运输(中外合作办学)",
+                "纳米材料与技术(中外合作办学)",
+                "环境工程(中外合作办学)",
+            ],
+        )
+        self.assertEqual(
+            scope.v1_scope_exclusion_records(result),
+            [
+                {
+                    "major_names": ["艺术类"],
+                    "reason_code": scope.OUT_OF_V1_ART_SPECIAL,
+                    "policy_version": (
+                        scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                    ),
+                    "art_special_major_roster_version": (
+                        scope.ART_SPECIAL_MAJOR_ROSTER_VERSION
+                    ),
+                }
+            ],
         )
 
     def test_filter_rule_builds_structured_v1_scope_exclusions(

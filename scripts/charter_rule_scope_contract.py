@@ -81,6 +81,9 @@ _INHERITED_SCOPE_SOURCE_REFERENCE_RE = re.compile(
     r"[^，。；;\n]{1,80}?(?=外|[，。；;\n]|$)"
     r")"
 )
+_EXTERNAL_POLICY_REFERENCE_PREFIX_RE = re.compile(
+    r"(?:指导意见|《[^》\n]{1,120}》)\s*(?:中|里|内)?\s*$"
+)
 
 
 def province_source_aliases(province: str) -> tuple[str, ...]:
@@ -197,10 +200,15 @@ def inherited_scope_reference_transfers_scope(
         return True
     if re.search(r"(?:要求|条件|规定|规则)$", normalized_reference):
         return False
+    saw_external_policy_reference = False
     for source_text in source_texts:
         text = str(source_text or "")
         position = text.find(reference)
         if position < 0:
+            continue
+        prefix = text[max(0, position - 120) : position]
+        if _EXTERNAL_POLICY_REFERENCE_PREFIX_RE.search(prefix):
+            saw_external_policy_reference = True
             continue
         tail = normalize_scope_text(
             text[position + len(reference) : position + len(reference) + 40]
@@ -216,7 +224,7 @@ def inherited_scope_reference_transfers_scope(
             tail,
         ):
             return False
-    return True
+    return not saw_external_policy_reference
 
 
 def inherited_scope_reference_matches_source(

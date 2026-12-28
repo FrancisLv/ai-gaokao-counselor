@@ -46,6 +46,21 @@ class CharterRuleScopeContractTests(unittest.TestCase):
             )
         )
 
+    def test_external_policy_article_does_not_transfer_major_scope(
+        self,
+    ) -> None:
+        source = (
+            "第十八条 体检标准参照执行《普通高等学校招生体检工作"
+            "指导意见》，对指导意见中第一条列出的六类疾病者不予录取。"
+        )
+
+        self.assertFalse(
+            contract.inherited_scope_reference_transfers_scope(
+                "第一条",
+                (source,),
+            )
+        )
+
     def test_province_aliases_are_controlled_and_canonicalized(self) -> None:
         self.assertEqual(contract.canonical_province_name("北京市"), "北京")
         self.assertEqual(contract.canonical_province_name("在京"), "北京")

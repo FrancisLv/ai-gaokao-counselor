@@ -977,6 +977,69 @@ class CharterPhysicalRuleTests(unittest.TestCase):
                 ["化学", "材料类", "生物科学", "生物技术"],
             )
 
+    def test_extracts_required_color_vision_from_bjtu_article_18(
+        self,
+    ) -> None:
+        text = (
+            "第十八条 体检标准参照执行教育部、原卫生部、中国残疾人"
+            "联合会制定的《普通高等学校招生体检工作指导意见》（简称"
+            "“指导意见”）及有关补充规定，对指导意见中第一条列出的"
+            "六类疾病者不予录取；所有艺术类专业、交通运输（中外合作办学）"
+            "专业要求无色盲，能准确识别红、黄、绿、蓝、紫各种颜色中"
+            "任何一种颜色的导线、按键、信号灯、几何图形；纳米材料与技术"
+            "（中外合作办学）、环境工程（中外合作办学）专业要求无色盲"
+            "色弱，能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色"
+            "的导线、按键、信号灯、几何图形。"
+        )
+        chunk = {
+            "doc_id": "charter:bjtu",
+            "chunk_id": "charter:bjtu:018",
+            "section_path": "第四章 录取规则 > 第十八条",
+            "text": text,
+            "text_sha256": "d" * 64,
+            "province": "湖南",
+            "application_year": 2025,
+            "batch": "本科批",
+            "university_id": 2321,
+        }
+
+        candidates = MODULE.derive_physical_restriction_candidates(
+            chunk=chunk,
+            plan_rows=[],
+        )
+
+        by_value = {
+            candidate["normalized_rule"]["expression"]["value"]: (
+                candidate["normalized_rule"]
+            )
+            for candidate in candidates
+        }
+        self.assertEqual(
+            set(by_value),
+            {"COLOR_WEAK", "COLOR_BLIND", "IMPAIRED"},
+        )
+        self.assertEqual(
+            by_value["COLOR_WEAK"]["major_names"],
+            [
+                "纳米材料与技术(中外合作办学)",
+                "环境工程(中外合作办学)",
+            ],
+        )
+        expected_blind_names = [
+            "艺术类",
+            "交通运输(中外合作办学)",
+            "纳米材料与技术(中外合作办学)",
+            "环境工程(中外合作办学)",
+        ]
+        self.assertEqual(
+            by_value["COLOR_BLIND"]["major_names"],
+            expected_blind_names,
+        )
+        self.assertEqual(
+            by_value["IMPAIRED"]["major_names"],
+            expected_blind_names,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
