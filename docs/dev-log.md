@@ -18874,3 +18874,36 @@ PUBLISHED 基线中的合法 `profile` 路由均为 `profile-intent-deepseek-v1`
 对应回归覆盖 Gateway 多会话/多角色放行与跨会话全局 attempts 上限、
 `evaluation-policy-file` 解析、STAGING 缺失 Prompt 的预检拒绝，以及普通 worker
 不抢占评测主体 run。首次失败结果不含真实模型回答，不得作为质量或发布证据。
+
+修复后使用新批次 `readonly-inquiry-20261228-pilot-r2` 在同一授权额度内完成首轮
+真实执行：45/45 条产生 outcome，60 次 provider attempts，费用
+`145,630 USD_MICRO`，仍远低于 `2,000,000 USD_MICRO / 304 attempts /
+5,000,000 tokens` 上限。临时 LLM Gateway 只监听 `127.0.0.1:19001`，执行后已停止；
+目标 STAGING 仍未激活，PUBLISHED active release 未改变。
+
+版本化评测器随后生成并持久化不可变 EvalRun
+`eval_d8519f5c34e4a6fbc7ebad0263e41223b115206546eaada1296eea1dcfc78da2`：
+14/45 通过，`hard_gate=FAIL`、`release_gate=FAIL`、`authoritative_quality=false`，
+因此不得启用。主要失败分布：
+
+- 21 条首个差异是 `external_tools_used`，其中 10 条报告解释样本实际使用了
+  `get_candidate_explanation_bundle`、未使用期望的 `get_report_overview`，但正文
+  已能回答核心问题；这说明工具轨迹契约与当前规划器行为不一致，需核对期望是否
+  过严或规划器是否应补调用。
+- 7 条是 `required_answer_patterns`：其中 4 条交接拒绝样本已按预期拒绝，但执行器
+  只记录稳定 failure reason、没有采集用户可见拒绝文案；另有措辞差异和
+  `ri-003` 未命中预期专业组规则，需分别修执行器证据采集与检索/回答。
+- 模型侧触发 8 条 `MODEL_OUTPUT_CONTAINS_DIGITS`、1 条
+  `POLICY_ANSWER_STATUS_INVALID`、1 条 `MODEL_OUTPUT_ELIGIBILITY_CLAIM`，说明当前
+  安全门禁误伤或模型输出约束仍需收敛。
+- `ri-028` 被路由为 `REPORT_EXPLANATION` 而漏掉政策子问题，产生 1 次子问题遗漏；
+  `ri-035` 被错误路由为 `EXPLAIN_RESULT`，产生 1 次非法工具尝试；`ri-050` 的
+  预算/工具上限故障注入没有按预期进入失败关闭，而得到确定性回答。
+- `ri-040` 对应的绑定证据缺口仍未消失，本次结果为 `ANSWERED`，但触发
+  `MODEL_OUTPUT_CONTAINS_DIGITS` 且工具轨迹不符，不能据此视为已修复。
+
+真实模型执行发生在 `6baf2a4`；随后评测器因派生绑定集缺少
+`predecessor_dataset_version` 无法生成 EvalRun。已在 `e190338` 改为回退使用
+`binding.source_dataset_version`，并新增离线回归；该修复只影响评测产物组装，
+未修改真实模型回答，也未重新调用模型。EvalRun 的 `code_identity.git_sha` 为执行
+后的干净修复提交，`outcomes.jsonl` 保留原始真实输出供逐条复核。

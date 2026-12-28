@@ -279,6 +279,12 @@ data/golden/
   `data/golden/readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece`；
   44 条政策证据成功重映射，`ri-040-mixed-prompt-injection` 记录为
   `EXPECTED_EVIDENCE_NOT_FOUND`，真实评测仍按失败样本暴露。
-- 当前尚未完成：Phase 1～3 真实模型 EvalRun、真实回答人工逐条审阅、费用上限
-  确认、前序基线对比与 `ACTIVATE`。这些门禁不得用
+- 2026-12-28 已按 Francis 确认的 `2,000,000 USD_MICRO / 304 attempts /
+  5,000,000 tokens` 上限执行首轮 45 条真实模型评测：`eval_run_id` 为
+  `eval_d8519f5c34e4a6fbc7ebad0263e41223b115206546eaada1296eea1dcfc78da2`，
+  60 次 provider attempts、费用 `145,630 USD_MICRO`；14/45 通过，
+  `hard_gate=FAIL`、`release_gate=FAIL`。失败集中在工具轨迹期望、报告后路由和
+  模型安全降级，不能作为启用依据。
+- 当前尚未完成：修复首轮失败后重跑真实模型 EvalRun、真实回答人工逐条审阅、
+  前序基线对比与 `ACTIVATE`。这些门禁不得用
   `CONTRACT_STUB` 或旧 `report-explain-hunan-2025-v0.2.6` 签核替代。
