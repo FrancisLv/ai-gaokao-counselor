@@ -18274,3 +18274,42 @@ Prompt、Schema、Release 和真实评测集。
 - `npm test`：33 个测试文件、286 项通过；`ReportCard.test.ts` 5/5 通过。
 - `npm run build`：`vue-tsc -b` 与 Vite 生产构建通过。
 - 验收前端 Vite 服务继续监听 `5173`，刷新页面即可加载新的底部布局。
+
+## 550. 方案院校专业组清单改走确定性回答
+
+**日期与范围**：2026-12-28。用户选择推荐问题“这份方案包含哪些院校专业组？”后，
+收到的却是“方案生成方法 + 候选详情正文”的通用降级内容。本轮只修复报告解释路由
+和该高频问题的确定性回答，不修改 Prompt、Schema、release 或算法数据。
+
+### 定位
+
+- 直接以本问题调用报告解释 Agent 可以稳定复现：状态为 `ANSWERED`，但
+  `degraded=true`，正文先解释方案如何生成，再复述候选正文。
+- 验收库真实记录显示降级原因为 `MODEL_OUTPUT_CONTRADICTORY_FACT`。服务端虽然把
+  “方案包含哪些院校专业组”列入推荐追问白名单，却没有对应的确定性回答分支，
+  因此模型输出校验失败后落入通用 `build_deterministic_report_explanation`；
+  该兜底最多取前 3 个候选，并拼接候选完整正文，与用户问题不匹配。
+
+### 修复
+
+- `report_explain_agent.py` 增加方案级院校专业组清单问题识别，并在进入模型前直接
+  调用 `_build_plan_group_list_explanation`。
+- 确定性回答遍历父报告全部候选，按报告顺序输出总数、每个院校专业组名称和冲/稳/保
+  档位，并附带一句“历史估计概率仅供参考，不保证录取”；不调用模型、不截断候选、
+  不复述候选详情或算法流程。
+- 结果绑定全部 `candidate_refs`，并保留 `report.total_groups`、候选身份/档位事实
+  引用和已有证据引用，继续兼容内部审计与用户端解释卡。
+- 回答完成后由现有服务端推荐追问白名单继续生成下一条问题，不会再次推荐同一个
+  院校专业组清单问题。
+- `docs/specs/run-lifecycle.md` 补充该问题的确定性回答规则。
+
+### 验证
+
+- 新增契约回归测试先稳定失败，再在修复后通过：10 个候选全部列出、`degraded=false`、
+  模型调用 0 次、正文不含通用生成说明或候选详情。
+- `test_report_explanation_contract.py`：43/43 通过。
+- `make py-check py-test`：通过；orchestrator 714 项、scripts 804 项，数据库相关
+  测试按未配置跳过。
+- 验收 orchestrator 已重启并监听 `9100`。以验收库 active release
+  `rel_vp_844b0bc4a4f485e3f4f9d2b3` 的最新正式报告只读复算，返回
+  `status=ANSWERED`、`degraded=false`，完整列出 10 个院校专业组及所属档位。

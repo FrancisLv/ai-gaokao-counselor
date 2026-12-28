@@ -2793,6 +2793,69 @@ class ReportExplanationContractTests(unittest.TestCase):
             ["这份方案包含哪些院校专业组？"],
         )
 
+    def test_plan_group_list_question_lists_every_group_deterministically(
+        self,
+    ):
+        class UnexpectedModel:
+            def __init__(self):
+                self.calls = 0
+
+            async def plan(self, request):
+                self.calls += 1
+                raise AssertionError("plan should not be called")
+
+            async def answer(self, request):
+                self.calls += 1
+                raise AssertionError("answer should not be called")
+
+        payload = _load_v026_bound_parent_payload()
+        candidate_keys = [
+            section["section_key"]
+            for section in payload["report"]["sections"]
+            if str(section.get("section_key") or "").startswith(
+                "candidate:"
+            )
+        ]
+        model = UnexpectedModel()
+
+        result = _explain_payload(
+            payload,
+            "这份方案包含哪些院校专业组？",
+            model=model,
+        )
+
+        self.assertEqual(result["status"], "ANSWERED")
+        self.assertFalse(result["degraded"])
+        self.assertEqual(result["degradation_reason"], "")
+        self.assertEqual(model.calls, 0)
+        self.assertEqual(result["candidate_refs"], candidate_keys)
+        answer = result["answer"]
+        self.assertIn(
+            f"这份方案包含 {len(candidate_keys)} 个院校专业组",
+            answer,
+        )
+        for line in (
+            "1. 中南大学 03专业组（冲档）",
+            "2. 中南大学 04专业组（稳档）",
+            "3. 北京工业大学 203专业组（稳档）",
+            "4. 湖南大学 01专业组（保档）",
+            "5. 南京大学 01专业组（稳档）",
+            "6. 北京科技大学 01专业组（稳档）",
+            "7. 北京工业大学 102专业组（保档）",
+            "8. 安徽医科大学 101专业组（稳档）",
+            "9. 湖南农业大学 112专业组（稳档）",
+            "10. 广州大学 108专业组（稳档）",
+        ):
+            self.assertIn(line, answer)
+        self.assertNotIn("模型不会改写候选身份", answer)
+        self.assertNotIn("这份方案先使用已确认的画像", answer)
+        self.assertNotIn("专业组历史录取参考", answer)
+        self.assertNotIn("院校代码", answer)
+        self.assertEqual(
+            result["suggested_followups"],
+            ["这份方案最重要的风险提示是什么？"],
+        )
+
     def test_initial_report_followups_use_context_and_policy_coverage(
         self,
     ):

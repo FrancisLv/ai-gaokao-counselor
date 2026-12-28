@@ -385,6 +385,12 @@ _CANDIDATE_RISK_QUESTION_PATTERN = re.compile(
     r"风险(?:是|有|有哪些|是什么|主要是什么)|"
     r"有(?:什么|哪些)风险|是否存在风险|有多大风险"
 )
+_PLAN_GROUP_LIST_QUESTION_PATTERN = re.compile(
+    r"(?:方案|报告).{0,12}"
+    r"(?:(?:包含|有|列出).{0,4}(?:哪些|哪几个|什么)|"
+    r"(?:哪些|哪几个|什么))"
+    r"(?:院校专业组|专业组|院校|学校)(?:[？?。！!]|$)"
+)
 _TIER_FOCUS_RULES = "TIER_RULES"
 _TIER_FOCUS_BOUNDARY = "TIER_BOUNDARY"
 _TIER_FOCUS_CONFIDENCE = "CONFIDENCE_REASON"
@@ -1593,6 +1599,16 @@ class ReportExplanationAgent:
             degraded=True,
             degradation_reason=reason,
         )
+        if _PLAN_GROUP_LIST_QUESTION_PATTERN.search(question):
+            plan_group_list = _build_plan_group_list_explanation(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                payload=parent_payload,
+            )
+            if plan_group_list is not None:
+                return ReportExplanationOutcome(
+                    payload=plan_group_list
+                )
         conversation_memory = _normalize_conversation_context(
             conversation_context
         )
@@ -3618,6 +3634,100 @@ def _tier_supporting_risk_text(
         parts.append(eligibility)
     parts.append("历史估计概率仅供参考，不保证录取")
     return "；".join(parts) + "。"
+
+
+def _build_plan_group_list_explanation(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+    payload: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    report = _mapping(payload.get("report"))
+    sections = _mapping_sequence(report.get("sections"))
+    candidates = [
+        section
+        for section in sections
+        if str(section.get("section_key") or "").startswith(
+            "candidate:"
+        )
+    ]
+    if not candidates:
+        return None
+
+    citations: dict[str, ReportExplanationCitationView] = {}
+    candidate_refs: list[str] = []
+    fact_refs = ["report.total_groups"]
+    evidence_ids: list[str] = []
+    entries: list[tuple[str, str]] = []
+    for section in candidates:
+        identity = _candidate_label(section)
+        if not identity:
+            continue
+        tier = _candidate_tier(section)
+        tier_text = f"（{tier}档）" if tier else ""
+        entries.append((identity, tier_text))
+        section_key = str(
+            section.get("section_key") or ""
+        ).strip()
+        if section_key:
+            candidate_refs.append(section_key)
+            prefix = _candidate_fact_prefix(section_key)
+            fact_refs.append(f"{prefix}.identity")
+            if tier:
+                fact_refs.append(f"{prefix}.tier")
+        for evidence_id in _collect_section_evidence(
+            section,
+            citations,
+            limit=1,
+        ):
+            if (
+                evidence_id not in evidence_ids
+                and len(evidence_ids) < 10
+            ):
+                evidence_ids.append(evidence_id)
+
+    if not entries:
+        return None
+    numbered = "；".join(
+        f"{index}. {identity}{tier_text}"
+        for index, (identity, tier_text) in enumerate(entries, start=1)
+    )
+    summary = (
+        f"这份方案包含 {len(entries)} 个院校专业组：{numbered}。"
+        "历史估计概率仅供参考，不保证录取。"
+    )
+    unique_fact_refs = _unique(fact_refs)
+    ordered_citations = [
+        citations[evidence_id]
+        for evidence_id in evidence_ids
+        if evidence_id in citations
+    ]
+    return {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": summary,
+        "status": "ANSWERED",
+        "blocks": [
+            {
+                "kind": "SUMMARY",
+                "text": summary,
+                "fact_refs": unique_fact_refs,
+                "evidence_ids": evidence_ids,
+            }
+        ],
+        "candidate_refs": candidate_refs,
+        "fact_refs": unique_fact_refs,
+        "citations": [
+            _citation_dict(citation)
+            for citation in ordered_citations
+        ],
+        "limitations": [],
+        "suggested_followups": [],
+        "suggested_actions": [],
+        "degraded": False,
+        "degradation_reason": "",
+    }
 
 
 def _build_candidate_risk_explanation(
