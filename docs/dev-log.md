@@ -18313,3 +18313,37 @@ Prompt、Schema、Release 和真实评测集。
 - 验收 orchestrator 已重启并监听 `9100`。以验收库 active release
   `rel_vp_844b0bc4a4f485e3f4f9d2b3` 的最新正式报告只读复算，返回
   `status=ANSWERED`、`degraded=false`，完整列出 10 个院校专业组及所属档位。
+
+## 551. 推荐追问改为具体可回答问题
+
+**日期与范围**：2026-12-28。Francis 验收发现“这份方案最重要的风险提示是什么？”
+只会重复报告中的通用风险声明和免责声明，没有候选级信息。本轮调整初始推荐和方案级
+追问生成规则，不修改模型 Prompt、Schema、release 或历史解释结果。
+
+### 调整
+
+- `build_initial_report_followups` 不再固定推荐“这份方案最重要的风险提示是什么？”
+  或当前没有稳定数据能力的“这份方案有哪些待核验数据？”。
+- 新报告初始推荐依次给出：
+  1. 首个候选的“录取风险是什么？”；
+  2. 目标 release 有政策覆盖时给出“有哪些资格限制？”，否则在有明确档位时给出
+     “为什么……属于……档？”；
+  3. “这份方案包含哪些院校专业组？”。
+- `_plan_followup_candidates` 删除通用方案风险和数据缺口占位，改为“首个候选的录取
+  风险”与“完整院校专业组清单”；已经问过的问题仍由既有白名单去重。
+- `report_explanation.py` 的兜底推荐同步移除通用风险问题和未确认支持的排序原因
+  问题，避免绕过主推荐逻辑时重新出现低价值入口。
+- 同步更新 `docs/specs/run-lifecycle.md` 及相关前后端测试夹具。
+
+### 验证
+
+- `make py-check py-test`：通过；orchestrator 714 项、scripts 804 项，数据库相关
+  测试按未配置跳过。
+- `test_run_lifecycle_formal`（隔离测试库）：15/15 通过。
+- `test_explain_overview_agent_uses_two_rounds_and_renders_facts`：通过。
+- `npm test`：33 个测试文件、286 项通过；`npm run build` 通过。
+- 验收 orchestrator 已重启并监听 `9100`。以验收库当前真实正式报告复算，新的初始
+  推荐为：
+  `["北京工业大学 102专业组的录取风险是什么？", "北京工业大学 102专业组有哪些资格限制？", "这份方案包含哪些院校专业组？"]`。
+- 验收库现有 2 条历史正式报告消息的 `metadata.initial_followups` 已按相同规则回填；
+  只更新推荐问题元数据，不修改正式报告、历史回答或其他业务数据。

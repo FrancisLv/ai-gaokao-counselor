@@ -6984,7 +6984,6 @@ async def apply_supported_followups(
         )
     else:
         candidates = _plan_followup_candidates(
-            report=report,
             sections=sections,
             current_keys=_plan_followup_keys(question),
             asked_keys=asked_keys,
@@ -7034,10 +7033,10 @@ async def build_initial_report_followups(
         seen.add(key)
         suggestions.append(text)
 
-    add("这份方案最重要的风险提示是什么？")
     first = candidate_sections[0]
     label = _candidate_label(first)
     if label:
+        add(f"{label}的录取风险是什么？")
         if await _bound_policy_available(
             section=first,
             payload={"fact_refs": []},
@@ -7050,12 +7049,7 @@ async def build_initial_report_followups(
             tier = _candidate_tier(first)
             if tier:
                 add(f"为什么{label}属于{tier}档？")
-            else:
-                add(f"{label}的录取风险是什么？")
-    if _string_tuple(report.get("unverified_facts")):
-        add("这份方案有哪些待核验数据？")
-    else:
-        add("这份方案包含哪些院校专业组？")
+    add("这份方案包含哪些院校专业组？")
     return suggestions[:3]
 
 
@@ -7238,7 +7232,6 @@ async def _candidate_followup_candidates(
 
 def _plan_followup_candidates(
     *,
-    report: Mapping[str, Any],
     sections: Sequence[Mapping[str, Any]],
     current_keys: set[str],
     asked_keys: set[str],
@@ -7258,15 +7251,23 @@ def _plan_followup_candidates(
             return
         candidates.append(text)
 
-    add(
-        "plan_risk",
-        "这份方案最重要的风险提示是什么？",
+    first = next(
+        (
+            section
+            for section in sections
+            if str(section.get("section_key") or "").startswith(
+                "candidate:"
+            )
+        ),
+        None,
     )
-    if _string_tuple(report.get("unverified_facts")):
-        add(
-            "plan_data_gaps",
-            "这份方案有哪些待核验数据？",
-        )
+    if first is not None:
+        label = _candidate_label(first)
+        if label:
+            add(
+                "candidate_risk",
+                f"{label}的录取风险是什么？",
+            )
     add(
         "plan_groups",
         "这份方案包含哪些院校专业组？",

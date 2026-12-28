@@ -270,7 +270,7 @@ describe("ReportCard", () => {
   it("展示服务端初始追问并在点击时发出 followUp", async () => {
     const wrapper = mountCard({
       suggestedFollowups: [
-        "这份方案最重要的风险提示是什么？",
+        "北京工业大学 203专业组的录取风险是什么？",
         "北京工业大学 203专业组有哪些资格限制？",
       ],
     });
@@ -279,7 +279,7 @@ describe("ReportCard", () => {
     expect(section.text()).toContain("你可以继续问我");
     const buttons = section.findAll(".result-followup");
     expect(buttons.map((button) => button.text())).toEqual([
-      "这份方案最重要的风险提示是什么？",
+      "北京工业大学 203专业组的录取风险是什么？",
       "北京工业大学 203专业组有哪些资格限制？",
     ]);
     const reportOrder = wrapper.findAll(

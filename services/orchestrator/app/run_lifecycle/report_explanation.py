@@ -480,21 +480,16 @@ def _suggested_followups(
     status: str,
     chosen: Sequence[Mapping[str, Any]],
 ) -> list[str]:
-    if status != EXPLANATION_STATUS_ANSWERED:
+    if status != EXPLANATION_STATUS_ANSWERED or not chosen:
         return []
-    if len(chosen) == 1:
-        name = _candidate_university_name(chosen[0])
-        group = str(chosen[0].get("major_group") or "").strip()
-        label = f"{name}{group}专业组" if name and group else name
-        if label:
-            return [
-                f"{label}的录取风险是什么？",
-                f"{label}有哪些资格限制？",
-            ]
-    return [
-        "为什么这些院校专业组按这个顺序排列？",
-        "这份方案最重要的风险提示是什么？",
-    ]
+    name = _candidate_university_name(chosen[0])
+    group = _clean_major_group(chosen[0].get("major_group"))
+    label = f"{name} {group}专业组" if name and group else name
+    suggestions = []
+    if label:
+        suggestions.append(f"{label}的录取风险是什么？")
+    suggestions.append("这份方案包含哪些院校专业组？")
+    return suggestions
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:

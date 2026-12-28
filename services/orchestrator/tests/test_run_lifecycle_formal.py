@@ -656,9 +656,9 @@ class FormalResultLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(
             row["metadata"]["initial_followups"],
             [
-                "这份方案最重要的风险提示是什么？",
+                "湖南测试大学 01专业组的录取风险是什么？",
                 "为什么湖南测试大学 01专业组属于冲档？",
-                "这份方案有哪些待核验数据？",
+                "这份方案包含哪些院校专业组？",
             ],
         )
 

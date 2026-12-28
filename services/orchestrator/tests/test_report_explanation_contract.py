@@ -2762,7 +2762,7 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(
             output["suggested_followups"],
             [
-                "这份方案最重要的风险提示是什么？",
+                "中南大学 03专业组的录取风险是什么？",
                 "这份方案包含哪些院校专业组？",
             ],
         )
@@ -2776,7 +2776,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                     "fact_refs": [],
                 },
                 parent_payload=payload,
-                question="这份方案最重要的风险提示是什么？",
+                question="这份方案包含哪些院校专业组？",
                 conversation_context=None,
                 release_id=payload["release_id"],
                 scope={
@@ -2790,7 +2790,7 @@ class ReportExplanationContractTests(unittest.TestCase):
         )
         self.assertEqual(
             repeated["suggested_followups"],
-            ["这份方案包含哪些院校专业组？"],
+            ["中南大学 03专业组的录取风险是什么？"],
         )
 
     def test_plan_group_list_question_lists_every_group_deterministically(
@@ -2853,7 +2853,7 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertNotIn("院校代码", answer)
         self.assertEqual(
             result["suggested_followups"],
-            ["这份方案最重要的风险提示是什么？"],
+            ["中南大学 03专业组的录取风险是什么？"],
         )
 
     def test_initial_report_followups_use_context_and_policy_coverage(
@@ -2897,7 +2897,7 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(
             covered,
             [
-                "这份方案最重要的风险提示是什么？",
+                "中南大学 03专业组的录取风险是什么？",
                 "中南大学 03专业组有哪些资格限制？",
                 "这份方案包含哪些院校专业组？",
             ],
@@ -2914,7 +2914,7 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(
             uncovered,
             [
-                "这份方案最重要的风险提示是什么？",
+                "中南大学 03专业组的录取风险是什么？",
                 "为什么中南大学 03专业组属于冲档？",
                 "这份方案包含哪些院校专业组？",
             ],
@@ -2931,10 +2931,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 policy_retriever=Retriever(False),
             )
         )
-        self.assertEqual(
-            with_data_gaps[-1],
-            "这份方案有哪些待核验数据？",
-        )
+        self.assertEqual(with_data_gaps, uncovered)
 
     def test_policy_terms_force_retrieval_with_stable_school_identity(self):
         from app.run_lifecycle.report_explain_agent import (

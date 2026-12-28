@@ -538,7 +538,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertIn("本报告仅供决策参考。", explanation.limitations)
         self.assertEqual(
             explanation.suggested_followups,
-            ("这份方案包含哪些院校专业组？",),
+            (
+                "中南大学 03专业组的录取风险是什么？",
+                "这份方案包含哪些院校专业组？",
+            ),
         )
         self.assertEqual(len(model.plan_requests), 2)
         self.assertEqual(len(model.answer_requests), 1)

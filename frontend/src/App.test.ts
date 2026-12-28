@@ -1507,7 +1507,7 @@ describe("报告解释结构化结果", () => {
               content: "正式推荐方案已生成。",
               metadata: {
                 initial_followups: JSON.stringify([
-                  "这份方案最重要的风险提示是什么？",
+                  "北京工业大学 203专业组的录取风险是什么？",
                   "北京工业大学 203专业组有哪些资格限制？",
                 ]),
               },
@@ -1575,7 +1575,7 @@ describe("报告解释结构化结果", () => {
         .findAll(".result-followup")
         .map((button) => button.text()),
     ).toEqual([
-      "这份方案最重要的风险提示是什么？",
+      "北京工业大学 203专业组的录取风险是什么？",
       "北京工业大学 203专业组有哪些资格限制？",
     ]);
     await initialFollowups
