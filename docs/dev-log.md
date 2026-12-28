@@ -18777,3 +18777,7 @@ STAGING release，#150 保持未关闭。
   `application_year` / `subjects` 列而返回 `ACCOUNT_STORE_UNAVAILABLE`，前端表现为
   “加载账号信息失败”。已在 `ai_gaokao_spec135_acceptance_20261225` 补执行迁移，
   并以账号会话、高考信息更新、重新加载集成回归验证。
+- 切换到受控只读查询 release 前，也必须依次执行迁移 155 和 156；只补迁移 157
+  仍会使对话创建因 `run.runtime_resolution` 缺列返回 500。已在
+  `ai_gaokao_spec135_acceptance_20261225` 补执行 155/156，并复核 `run_handoff`、
+  `runtime_resolution` 对象约束、只读结果/中断类型和评测阻断状态约束。
