@@ -23,7 +23,7 @@
     "report_explain_plan_schema_version": "v3"
   },
   "created_at": "2026-12-28T16:00:00+08:00",
-  "dataset_sha256": "4ae81c0f4aec998bc6ca1ff069f7ff4a786f05f0061fbc3a796dd74acf1fafbc",
+  "dataset_sha256": "41559a7707be64f5f32dcdd2bf434b84110a0aff43d0df15411b44c09d87b4df",
   "dataset_version": "readonly-inquiry-hunan-2025-v0.1.0",
   "evaluation_contract_version": "readonly-inquiry-eval-v1",
   "fixtures": {
@@ -39,7 +39,7 @@
   "owner": "Francis",
   "owner_status": "PENDING_SIGNOFF",
   "phase": 3,
-  "predecessor_dataset_sha256": "cbf1358375e94846d8550a9767a4acb0399c6d66bd28c45be652b7726209d34b",
+  "predecessor_dataset_sha256": "27c12e93f4a6496c9db123beb43e3e9e6340b0206697de1a185e250a04f1f9a7",
   "predecessor_dataset_version": "readonly-inquiry-hunan-2025-v0.1.0-draft",
   "release_id": "rel_readonly_inquiry_eval_fixture_v1",
   "required_categories": [
@@ -50,9 +50,9 @@
   ],
   "resolver_version": "readonly-inquiry-routing-v1",
   "review_file": "review-questions-zh.md",
-  "review_revision": 3,
-  "review_revision_reason": "审阅修正：用户问题默认使用账号级高考年份与 3+1+2 选科，不再要求提问中重复写年份；ri-004 改为账号年份下的通用录取规则直接回答样本，审阅稿隐藏适配器行年份。",
-  "review_sha256": "73de1ed0b26e54546f3bc883665ea5878def63c97e2cd311ce87c2981382a5a1",
+  "review_revision": 4,
+  "review_revision_reason": "审阅修正：用户问题默认使用账号级高考年份与 3+1+2 选科，不再要求提问中重复写年份；ri-004 改为账号年份下的通用录取规则直接回答样本；ri-039 明确改为 ANSWERED；ri-041 澄清城市筛选含义；ri-043~ri-047 标为操作级边界并补充用户可见拒绝提示；ri-048 明确为报告会话内的资格引导。",
+  "review_sha256": "f80610e4fd6b74055ab70df85554e3bfb705e1125a3716cdc3cfb8fc7870678f",
   "runtime_resolution_schema_version": 1,
   "signed_off_at": null
 }

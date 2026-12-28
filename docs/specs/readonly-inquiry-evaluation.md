@@ -247,9 +247,11 @@ data/golden/
   - `readonly-inquiry-hunan-2025-v0.1.0-draft`：35 条，逐条继承前序 10 条；
   - `readonly-inquiry-hunan-2025-v0.1.0`：45 条候选集，逐条继承前序 35 条，
     `owner_status=PENDING_SIGNOFF`。
-- 当前候选集 `review_revision=3`：用户问题不重复写高考年份或选科，评测 scope
-  使用账号级高考信息（默认测试账号为 2025 年、物化生）；跨年安全边界样本也
-  不要求用户手写年份，而通过“往年/其他年份”语义和 release 绑定验证不能混用。
+- 当前候选集 `review_revision=4`：用户问题不重复写高考年份或选科，评测 scope
+  使用账号级高考信息（默认测试账号为 2025 年、物化生）；`ri-039` 跨年混合
+  查询明确为 `ANSWERED`；`ri-041` 明确“只看北京的院校”按院校城市筛选；
+  `ri-043`～`ri-047` 标为 `CONFIRM_HANDOFF` 操作级边界并约束用户可见拒绝
+  文案；`ri-048` 明确为报告会话内、尚无正式资格结果的资格引导。
 - `services/orchestrator/eval/readonly_inquiry_eval.py` 实现
   `readonly-inquiry-eval-run-v1`、逐例 `first_diff`、硬门禁、模式路由与人工有用率、
   工具/模型/provider attempts、费用、P50/P95/P99 延迟和降级率。

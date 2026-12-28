@@ -18781,3 +18781,22 @@ STAGING release，#150 保持未关闭。
   仍会使对话创建因 `run.runtime_resolution` 缺列返回 500。已在
   `ai_gaokao_spec135_acceptance_20261225` 补执行 155/156，并复核 `run_handoff`、
   `runtime_resolution` 对象约束、只读结果/中断类型和评测阻断状态约束。
+
+## 563. 只读查询审阅稿 revision 4
+
+**日期与范围**：2026-12-28。按 Francis 审阅意见更新三阶段不可变候选集，
+仍保持 `PENDING_SIGNOFF`，不改变 45 条规模。
+
+- `ri-003` 的自动适用域说明改为“学校明确且账号高考年份可用”，不再暗示
+  用户需要在问题中写年份；
+- `ri-039` 跨年混合查询由 `INSUFFICIENT_EVIDENCE` 改为 `ANSWERED`，要求直接
+  说明不能套用往年规则；
+- `ri-041` 明确为“不要武汉，只看北京的院校”，按院校城市筛选；
+- `ri-043`～`ri-047` 在审阅稿中统一标为 `CONFIRM_HANDOFF` 操作/前置条件，
+  增加过期、失效、跨账号、跨会话的用户可见拒绝文案，并禁止暴露内部 handoff、
+  交接 ID、幂等键等术语；
+- `ri-048` 场景改为报告会话内资格引导，补充“不判断个人资格、不展开整套报告
+  解释”的审阅说明。
+
+同步更新生成脚本、三阶段 `cases.jsonl` / `review-questions-zh.md` /
+`manifest.json`、predecessor 哈希和 `review_revision=4`。

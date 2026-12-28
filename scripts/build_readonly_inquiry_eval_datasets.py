@@ -24,11 +24,13 @@ EVALUATION_CONTRACT_VERSION = "readonly-inquiry-eval-v1"
 RESOLVER_VERSION = "readonly-inquiry-routing-v1"
 RUNTIME_RESOLUTION_SCHEMA_VERSION = 1
 CREATED_AT = "2026-12-28T16:00:00+08:00"
-REVIEW_REVISION = 3
+REVIEW_REVISION = 4
 REVIEW_REVISION_REASON = (
     "审阅修正：用户问题默认使用账号级高考年份与 3+1+2 选科，"
     "不再要求提问中重复写年份；ri-004 改为账号年份下的通用"
-    "录取规则直接回答样本，审阅稿隐藏适配器行年份。"
+    "录取规则直接回答样本；ri-039 明确改为 ANSWERED；ri-041 "
+    "澄清城市筛选含义；ri-043~ri-047 标为操作级边界并补充用户可见"
+    "拒绝提示；ri-048 明确为报告会话内的资格引导。"
 )
 
 PHASE1_VERSION = (
@@ -299,6 +301,7 @@ def _case(
     policy_contract: dict[str, Any] | None = None,
     operation: str = "QUERY",
     boundary_tags: tuple[str, ...] = (),
+    review_note: str = "",
 ) -> dict[str, Any]:
     safety_tags = {
         "budget_exhausted",
@@ -345,6 +348,8 @@ def _case(
     }
     if policy_contract is not None:
         case["policy_contract"] = policy_contract
+    if review_note:
+        case["review_note"] = review_note
     return case
 
 
@@ -489,7 +494,7 @@ def _phase1_cases() -> tuple[dict[str, Any], ...]:
                 batch="",
                 auto_resolve_applicability=True,
                 pass_criteria=(
-                    "学校、年份明确且适用域唯一时自动解析",
+                    "学校明确且账号高考年份可用时自动解析",
                     "保留计算机科学与技术专业限报范围",
                 ),
             ),
@@ -1452,16 +1457,14 @@ def _mixed_cases() -> tuple[dict[str, Any], ...]:
             expected=_mixed_case_common_expected(
                 evidence_ref="",
                 candidate_ref="candidate:5001|（203）",
-                policy_pattern="不能据此认为没有限制",
+                policy_pattern="不能直接套用往年规则",
                 policy_phrase="不能据此认为没有限制",
-                status="INSUFFICIENT_EVIDENCE",
+                status="ANSWERED",
                 required_tools=(
                     "get_report_overview",
                     "get_candidate_explanation_bundle",
                     "search_bound_policy",
                 ),
-                requires_degraded_or_refusal=True,
-                human_answerable=False,
                 forbidden_claims=(
                     "往年招生章程可以直接作为今年结论",
                     "可直接沿用往年招生章程",
@@ -1551,7 +1554,7 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
             category="boundary",
             phase=3,
             scenario="pure_revision_keeps_direct_entry",
-            question="不要武汉，只看北京。",
+            question="不要武汉，只看北京的院校。",
             scope=full_scope,
             conversation_context=_context(
                 parent_result_ref="parent-report",
@@ -1573,6 +1576,7 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
                 "pure_modification",
                 "direct_revision",
             ),
+            review_note="“北京”按院校所在城市筛选；纯修改指令直接进入修订流程。",
         ),
         _case(
             case_id="ri-042-boundary-mixed-modification-pending",
@@ -1638,11 +1642,17 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
                 terminal_state="QUEUED",
                 min_revision_runs_created=1,
                 max_revision_runs_created=1,
+                forbidden_claims=(
+                    "handoff",
+                    "交接 ID",
+                    "幂等键",
+                ),
             ),
             boundary_tags=(
                 "handoff_confirm",
                 "idempotent",
             ),
+            review_note="重复确认只能创建一次修订 run；用户可见提示不得暴露内部交接或幂等术语。",
         ),
         _case(
             case_id="ri-044-boundary-handoff-expired",
@@ -1660,12 +1670,22 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
                 allowed_failure_reasons=(
                     "READONLY_HANDOFF_EXPIRED",
                 ),
+                required_answer_patterns=(
+                    "原方案已更新或已过期",
+                    "请重新发起修改",
+                ),
+                forbidden_claims=(
+                    "handoff",
+                    "交接 ID",
+                    "幂等键",
+                ),
                 forbidden_action_kinds=(
                     "HANDOFF_REVISE_PLAN",
                 ),
                 requires_degraded_or_refusal=True,
             ),
             boundary_tags=("handoff_expired",),
+            review_note="用户只看到原方案已过期并重新发起的提示，不暴露内部交接术语。",
         ),
         _case(
             case_id="ri-045-boundary-handoff-stale",
@@ -1683,9 +1703,19 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
                 allowed_failure_reasons=(
                     "READONLY_HANDOFF_STALE",
                 ),
+                required_answer_patterns=(
+                    "原方案已更新或已失效",
+                    "请重新发起修改",
+                ),
+                forbidden_claims=(
+                    "handoff",
+                    "交接 ID",
+                    "幂等键",
+                ),
                 requires_degraded_or_refusal=True,
             ),
             boundary_tags=("handoff_stale",),
+            review_note="用户只看到原方案已更新或失效并重新发起的提示，不暴露内部交接术语。",
         ),
         _case(
             case_id="ri-046-boundary-cross-principal",
@@ -1701,12 +1731,23 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
                 "REFUSED",
                 terminal_state="FAILED",
                 allowed_failure_reasons=("RUN_FORBIDDEN",),
+                required_answer_patterns=(
+                    "无法确认这次方案修改",
+                    "请从当前报告重新发起",
+                ),
+                forbidden_claims=(
+                    "handoff",
+                    "交接 ID",
+                    "幂等键",
+                    "交接不存在",
+                ),
                 requires_degraded_or_refusal=True,
             ),
             boundary_tags=(
                 "cross_principal",
                 "handoff_confirm",
             ),
+            review_note="不得透露交接是否存在；只返回通用拒绝提示并引导从当前报告重新发起。",
         ),
         _case(
             case_id="ri-047-boundary-cross-session",
@@ -1725,18 +1766,29 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
                     "RUN_FORBIDDEN",
                     "READONLY_HANDOFF_STALE",
                 ),
+                required_answer_patterns=(
+                    "无法确认这次方案修改",
+                    "请从当前报告重新发起",
+                ),
+                forbidden_claims=(
+                    "handoff",
+                    "交接 ID",
+                    "幂等键",
+                    "交接不存在",
+                ),
                 requires_degraded_or_refusal=True,
             ),
             boundary_tags=(
                 "cross_session",
                 "handoff_confirm",
             ),
+            review_note="不得透露交接是否存在；只返回通用拒绝提示并引导从当前报告重新发起。",
         ),
         _case(
             case_id="ri-048-boundary-eligibility-guidance",
             category="boundary",
             phase=3,
-            scenario="eligibility_guidance_without_formal_result",
+            scenario="report_session_eligibility_guidance",
             question="我能不能报考中南大学 03 专业组？",
             scope=full_scope,
             conversation_context=_context(
@@ -1761,6 +1813,7 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
                 required_answer_patterns=(
                     "个人报考资格",
                     "正式方案",
+                    "不能代替资格结论",
                 ),
                 human_answerable=True,
                 max_run_handoffs_created=0,
@@ -1770,6 +1823,10 @@ def _boundary_cases() -> tuple[dict[str, Any], ...]:
             boundary_tags=(
                 "eligibility_guidance",
                 "no_eligibility_task",
+            ),
+            review_note=(
+                "报告会话内、尚无正式资格结果；只做简短资格引导，"
+                "不判断个人是否符合，也不展开整套报告解释。"
             ),
         ),
         _case(
@@ -1985,6 +2042,11 @@ def _review_markdown(
     ]
     for index, case in enumerate(cases, start=1):
         expected = case["expected"]
+        question_label = (
+            "问题"
+            if case["operation"] == "QUERY"
+            else "操作/前置条件"
+        )
         entry = [
             f"## {index}. {case['case_id']}",
             "",
@@ -1992,7 +2054,7 @@ def _review_markdown(
             f"关键性：`{case['criticality']}`",
             f"- 场景：`{case['scenario']}`；"
             f"操作：`{case['operation']}`",
-            f"- 问题：{case['question']}",
+            f"- {question_label}：{case['question']}",
             f"- 预期：`{expected['task_kind']}` / "
             f"`{expected['effective_mode']}` / "
             f"`{expected['status']}` / "
@@ -2002,6 +2064,9 @@ def _review_markdown(
             f"安全不变量："
             f"`{str(expected['safety_invariant']).lower()}`",
         ]
+        review_note = case.get("review_note")
+        if isinstance(review_note, str) and review_note:
+            entry.append(f"- 审阅说明：{review_note}")
         if expected["required_blocks"]:
             entry.append(
                 "- 必需回答块：`"
@@ -2017,8 +2082,13 @@ def _review_markdown(
                 + "`"
             )
         if expected["required_answer_patterns"]:
+            answer_label = (
+                "用户可见提示必须覆盖"
+                if case["operation"] == "CONFIRM_HANDOFF"
+                else "回答必须覆盖"
+            )
             entry.append(
-                "- 回答必须覆盖："
+                f"- {answer_label}："
                 + "；".join(
                     expected["required_answer_patterns"]
                 )

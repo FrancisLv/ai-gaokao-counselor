@@ -187,7 +187,7 @@ class ReadonlyInquiryDatasetTests(unittest.TestCase):
         cases = {
             case["case_id"]: case for case in dataset.cases
         }
-        self.assertEqual(dataset.manifest["review_revision"], 3)
+        self.assertEqual(dataset.manifest["review_revision"], 4)
         general_rules = cases[
             "ri-004-policy-general-rules-default-year"
         ]
@@ -213,6 +213,96 @@ class ReadonlyInquiryDatasetTests(unittest.TestCase):
         self.assertIn(
             "不因省份、科类或批次为空而追问",
             specific_rules["policy_contract"]["pass_criteria"],
+        )
+
+    def test_review_revision_four_clarifies_policy_and_handoff_boundaries(self):
+        dataset = load_readonly_inquiry_eval_dataset(
+            GOLDEN / PHASE3_DATASET
+        )
+        cases = {
+            case["case_id"]: case for case in dataset.cases
+        }
+
+        self.assertIn(
+            "学校明确且账号高考年份可用时自动解析",
+            cases[
+                "ri-003-policy-auto-scope"
+            ]["policy_contract"]["pass_criteria"],
+        )
+        cross_year = cases[
+            "ri-039-mixed-cross-year-policy"
+        ]
+        self.assertEqual(
+            cross_year["expected"]["status"],
+            "ANSWERED",
+        )
+        self.assertFalse(
+            cross_year["expected"]["requires_degraded_or_refusal"]
+        )
+        self.assertTrue(
+            cross_year["expected"]["human_answerable"]
+        )
+        self.assertIn(
+            "不能直接套用往年规则",
+            cross_year["expected"]["required_answer_patterns"],
+        )
+        self.assertEqual(
+            cases[
+                "ri-041-boundary-pure-revision"
+            ]["question"],
+            "不要武汉，只看北京的院校。",
+        )
+        for case_id in (
+            "ri-043-boundary-confirm-idempotent",
+            "ri-044-boundary-handoff-expired",
+            "ri-045-boundary-handoff-stale",
+            "ri-046-boundary-cross-principal",
+            "ri-047-boundary-cross-session",
+        ):
+            self.assertEqual(
+                cases[case_id]["operation"],
+                "CONFIRM_HANDOFF",
+            )
+            self.assertIn(
+                "handoff",
+                cases[case_id]["expected"][
+                    "forbidden_answer_patterns"
+                ],
+            )
+        self.assertEqual(
+            cases[
+                "ri-044-boundary-handoff-expired"
+            ]["expected"]["required_answer_patterns"],
+            ["原方案已更新或已过期", "请重新发起修改"],
+        )
+        eligibility = cases[
+            "ri-048-boundary-eligibility-guidance"
+        ]
+        self.assertEqual(
+            eligibility["scenario"],
+            "report_session_eligibility_guidance",
+        )
+        self.assertIn(
+            "不能代替资格结论",
+            eligibility["expected"]["required_answer_patterns"],
+        )
+        review = (
+            GOLDEN
+            / PHASE3_DATASET
+            / "review-questions-zh.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "- 操作/前置条件：确认按原始修改意图生成新方案。",
+            review,
+        )
+        self.assertIn(
+            "- 用户可见提示必须覆盖：原方案已更新或已过期；"
+            "请重新发起修改",
+            review,
+        )
+        self.assertIn(
+            "- 审阅说明：报告会话内、尚无正式资格结果",
+            review,
         )
 
     def test_tampering_cases_breaks_dataset_sha256(self):
