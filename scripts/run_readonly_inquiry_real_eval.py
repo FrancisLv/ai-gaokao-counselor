@@ -1775,6 +1775,9 @@ def _validate_target_release(
             raise ValueError(
                 f"数据集契约与目标 release 不匹配：{dataset_key}"
             )
+    expected_route_versions = {
+        "report_explain": contract["model_route_version"],
+    }
     for role in ("profile", "report_explain"):
         route = conn.execute(
             """
@@ -1787,11 +1790,18 @@ def _validate_target_release(
         ).fetchone()
         if (
             route is None
-            or route["route_version"]
-            != contract["model_route_version"]
+            or not str(route["route_version"] or "").strip()
         ):
             raise ValueError(
                 f"目标 STAGING release 缺少 {role} 模型路由"
+            )
+        expected_route_version = expected_route_versions.get(role)
+        if (
+            expected_route_version is not None
+            and route["route_version"] != expected_route_version
+        ):
+            raise ValueError(
+                f"目标 STAGING release {role} 模型路由版本不匹配"
             )
 
 

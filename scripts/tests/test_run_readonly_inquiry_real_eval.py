@@ -9,6 +9,10 @@ import sys
 import tempfile
 import unittest
 
+from app.run_lifecycle.report_explain_contract import (
+    report_explain_contract_identity,
+)
+
 
 ROOT = Path(__file__).resolve().parents[2]
 for path in (
@@ -45,6 +49,47 @@ def _bound_dataset(root: Path):
         release_metadata=BINDER_TEST._release_metadata(),
     )
     return load_readonly_inquiry_eval_dataset(output)
+
+
+class _LookupResult:
+    def __init__(self, row):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _PreflightConnection:
+    def __init__(self, *, release_row, routes):
+        self._release_row = release_row
+        self._routes = routes
+
+    def execute(self, query, params):
+        normalized = " ".join(query.split())
+        if "FROM release" in normalized:
+            self.assert_release_lookup(params)
+            return _LookupResult(self._release_row)
+        if "FROM llm_role_route" in normalized:
+            self.assert_route_lookup(params)
+            role = params[1]
+            route_version = self._routes.get(role)
+            return _LookupResult(
+                None
+                if route_version is None
+                else {"route_version": route_version}
+            )
+        raise AssertionError(f"unexpected query: {normalized}")
+
+    def assert_release_lookup(self, params):
+        if params != (BINDER_TEST.RELEASE_ID,):
+            raise AssertionError(f"unexpected release params: {params}")
+
+    def assert_route_lookup(self, params):
+        if (
+            len(params) != 2
+            or params[0] != BINDER_TEST.RELEASE_ID
+        ):
+            raise AssertionError(f"unexpected route params: {params}")
 
 
 class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
@@ -134,6 +179,59 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
                 "PRINT_READONLY_INQUIRY_EVAL_BINDING",
             )
             self.assertEqual(payload["case_count"], 45)
+
+    def test_target_release_preflight_uses_role_specific_route_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = _bound_dataset(Path(directory))
+            metadata = BINDER_TEST._release_metadata()
+            contract = report_explain_contract_identity(
+                "report-explain-v3"
+            )
+            connection = _PreflightConnection(
+                release_row={
+                    "status": "STAGING",
+                    "revoked_at": None,
+                    "manifest": metadata["manifest"],
+                },
+                routes={
+                    "profile": "profile-intent-deepseek-v1",
+                    "report_explain": contract[
+                        "model_route_version"
+                    ],
+                },
+            )
+
+            RUNNER._validate_target_release(
+                connection,
+                dataset=dataset,
+                release_id=BINDER_TEST.RELEASE_ID,
+            )
+
+    def test_target_release_preflight_rejects_mismatched_report_explain_route(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = _bound_dataset(Path(directory))
+            metadata = BINDER_TEST._release_metadata()
+            connection = _PreflightConnection(
+                release_row={
+                    "status": "STAGING",
+                    "revoked_at": None,
+                    "manifest": metadata["manifest"],
+                },
+                routes={
+                    "profile": "profile-intent-deepseek-v1",
+                    "report_explain": "report-explain-wrong",
+                },
+            )
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "report_explain",
+            ):
+                RUNNER._validate_target_release(
+                    connection,
+                    dataset=dataset,
+                    release_id=BINDER_TEST.RELEASE_ID,
+                )
 
     def test_fault_retriever_only_injects_ri_007(self):
         class Delegate:

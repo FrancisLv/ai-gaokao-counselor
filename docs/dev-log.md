@@ -18843,3 +18843,10 @@ Francis 已于 `2026-12-28T21:20:34+08:00` 正式签核 Phase 3 的 45 条候选
 无费用 dry-run 计划结果为：45 条样本（40 `QUERY`、5 `CONFIRM_HANDOFF`），
 38 条可能调用模型，provider attempts 上限 304，绑定证据不匹配 1 条。该 dry-run
 未连接数据库或模型，也未产生模型费用；目标 release 仍为 `STAGING`，未激活。
+
+首次真实执行在预检阶段失败并安全退出，未产生任何模型调用或费用：真实评测器把
+`profile` 路由也错误地和 `report-explain-deepseek-v1` 比较，而目标 STAGING 与
+PUBLISHED 基线中的合法 `profile` 路由均为 `profile-intent-deepseek-v1`。已将校验
+改为按角色判断：`profile` 只要求存在有效路由，`report_explain` 必须匹配数据集契约
+指定的 `report-explain-deepseek-v1`；新增离线回归测试锁定角色专用版本校验，并在
+验收库上确认预检通过。
