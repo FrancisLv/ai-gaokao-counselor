@@ -282,6 +282,19 @@ describe("ReportCard", () => {
       "这份方案最重要的风险提示是什么？",
       "北京工业大学 203专业组有哪些资格限制？",
     ]);
+    const reportOrder = wrapper.findAll(
+      ".preview-tier, .result-footer, .result-followups",
+    );
+    expect(reportOrder.at(-1)?.classes()).toContain("result-followups");
+    expect(
+      reportOrder.findIndex((element) =>
+        element.classes().includes("result-footer"),
+      ),
+    ).toBeLessThan(
+      reportOrder.findIndex((element) =>
+        element.classes().includes("result-followups"),
+      ),
+    );
     await buttons[1]!.trigger("click");
     expect(wrapper.emitted("followUp")?.[0]).toEqual([
       "北京工业大学 203专业组有哪些资格限制？",

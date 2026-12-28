@@ -115,25 +115,6 @@ function candidateRestrictionText(candidate: CandidatePreview): string {
       </span>
     </div>
 
-    <section
-      v-if="suggestedFollowups?.length"
-      class="result-followups"
-      aria-label="可以继续提问"
-    >
-      <strong>你可以继续问我</strong>
-      <div class="result-followup-list">
-        <button
-          v-for="(followUp, index) in suggestedFollowups"
-          :key="`${followUp}-${index}`"
-          class="result-followup"
-          type="button"
-          @click="emit('followUp', followUp)"
-        >
-          {{ followUp }}
-        </button>
-      </div>
-    </section>
-
     <div
       v-for="group in tierGroups"
       :key="group.tier"
@@ -243,12 +224,31 @@ function candidateRestrictionText(candidate: CandidatePreview): string {
         {{ version.resultVersion?.slice(0, 8) }}
       </a>
     </div>
+
+    <section
+      v-if="suggestedFollowups?.length"
+      class="result-followups"
+      aria-label="可以继续提问"
+    >
+      <strong>你可以继续问我</strong>
+      <div class="result-followup-list">
+        <button
+          v-for="(followUp, index) in suggestedFollowups"
+          :key="`${followUp}-${index}`"
+          class="result-followup"
+          type="button"
+          @click="emit('followUp', followUp)"
+        >
+          {{ followUp }}
+        </button>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
 .result-followups {
-  margin: 14px 18px 0;
+  margin: 14px 18px 18px;
   padding: 12px 14px;
   border: 1px solid #dbe5f0;
   border-radius: 10px;
