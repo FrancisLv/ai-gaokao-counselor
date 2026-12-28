@@ -100,6 +100,13 @@ func (r *PostgresProfileScopeResolver) AvailableApplicationYears() []int32 {
 	return years
 }
 
+func (r *PostgresProfileScopeResolver) SupportedApplicationYear() int32 {
+	if r == nil || r.supportedYear <= 0 {
+		return 0
+	}
+	return int32(r.supportedYear)
+}
+
 func (r *PostgresProfileScopeResolver) ResolveProfileScope(
 	ctx context.Context,
 	principalID string,

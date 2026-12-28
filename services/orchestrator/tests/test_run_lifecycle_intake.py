@@ -202,6 +202,34 @@ class NaturalLanguageLifecycleTests(RunLifecyclePostgresTest):
             "ACCOUNT_PROFILE",
         )
 
+    async def test_unsupported_account_year_ends_before_profile_intake(self):
+        lifecycle = RunLifecycle(self.dsn)
+        self.addAsyncCleanup(lifecycle.close)
+
+        with self.assertRaises(RunLifecycleError) as raised:
+            await lifecycle.SubmitRun(
+                SubmitRunCommand(
+                    principal_id="principal-a",
+                    session_id=None,
+                    task_kind="GENERATE_PLAN",
+                    input=NaturalLanguageInput("我想报本科"),
+                    idempotency_key="unsupported-account-exam-year",
+                    account_exam_context=AccountExamContext(
+                        application_year=2026,
+                        subjects=("物理", "化学", "生物"),
+                    ),
+                )
+            )
+
+        self.assertEqual(
+            raised.exception.reason,
+            "APPLICATION_YEAR_UNSUPPORTED",
+        )
+        self.assertEqual(
+            str(raised.exception),
+            "当前系统仅支持 2025 年。",
+        )
+
     async def test_durable_acceptance_restart_and_answer_replay_apply_once(self):
         await self.seed_release()
         parser = Parser()

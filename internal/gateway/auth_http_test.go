@@ -678,6 +678,12 @@ func TestAccountViewIncludesSelectableApplicationYears(t *testing.T) {
 			t.Fatalf("available application years = %v, want %v", got, want)
 		}
 	}
+	if view.GetSupportedApplicationYear() != 2025 {
+		t.Fatalf(
+			"supported application year = %d, want 2025",
+			view.GetSupportedApplicationYear(),
+		)
+	}
 }
 
 func TestAccountPasswordChangeUsesCurrentSessionAndCSRF(t *testing.T) {

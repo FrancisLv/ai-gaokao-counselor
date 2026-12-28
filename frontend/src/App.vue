@@ -41,7 +41,7 @@ const hasReport = computed(() => Boolean(chat.reportRun?.formalResult));
 const isPolicyMode = computed(() => Boolean(chat.policyMode));
 const showComposer = computed(
   () =>
-    !["welcome", "preferences", "region", "running"].includes(
+    !["welcome", "preferences", "region", "running", "unsupported-year"].includes(
       chat.stage,
     ) &&
     !["backfill", "global-health", "blocked"].includes(chat.stage) &&
@@ -177,6 +177,7 @@ const confirmationFields = computed(() =>
 );
 const profileStep = computed(() => {
   if (chat.stage === "welcome") return 0;
+  if (chat.stage === "unsupported-year") return 0;
   if (chat.stage === "category") return 1;
   if (chat.stage === "score") return 2;
   if (chat.stage === "subjects") return 3;

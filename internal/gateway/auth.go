@@ -434,6 +434,7 @@ func (s *Service) accountView(account AuthenticatedAccount) *gatewayv1.AccountVi
 			[]int32(nil),
 			s.availableApplicationYears...,
 		),
+		SupportedApplicationYear: s.supportedApplicationYear,
 	}
 }
 

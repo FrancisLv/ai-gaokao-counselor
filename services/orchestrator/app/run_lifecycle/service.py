@@ -770,6 +770,22 @@ class RunLifecycle:
         if command.task_kind == "EXPLAIN_RESULT" and not command.user_message.strip():
             raise RunLifecycleError("MESSAGE_REQUIRED")
         command = self._apply_account_exam_context(command)
+        account_exam_context = self._validated_account_exam_context(
+            command.account_exam_context
+        )
+        if (
+            command.task_kind in {
+                "GENERATE_PLAN",
+                "REVISE_PLAN",
+                "POLICY_QA",
+            }
+            and account_exam_context is not None
+            and account_exam_context[0] != self._supported_application_year
+        ):
+            raise RunLifecycleError(
+                "APPLICATION_YEAR_UNSUPPORTED",
+                f"当前系统仅支持 {self._supported_application_year} 年。",
+            )
         if isinstance(command.input, PolicyQaInput):
             self._validate_policy_qa_input(command.input)
         request_payload = self._submit_request_payload(command)

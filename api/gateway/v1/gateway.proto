@@ -431,6 +431,7 @@ message AccountView {
   int32 application_year = 4;
   repeated string subjects = 5;
   repeated int32 available_application_years = 6;
+  int32 supported_application_year = 7;
 }
 
 message RegisterReply {

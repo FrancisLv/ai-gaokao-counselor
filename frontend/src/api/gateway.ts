@@ -146,6 +146,7 @@ export type Account = {
   applicationYear?: number;
   subjects?: string[];
   availableApplicationYears?: number[];
+  supportedApplicationYear?: number;
 };
 
 export type WishlistSummary = {

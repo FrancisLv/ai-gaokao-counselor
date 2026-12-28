@@ -65,6 +65,7 @@ type Stage =
   | "backfill"
   | "global-health"
   | "blocked"
+  | "unsupported-year"
   | "done"
   | "failed";
 
@@ -445,9 +446,12 @@ export function useConversation() {
       const accountSelection = Array.isArray(account.subjects)
         ? account.subjects.map((item) => String(item))
         : [];
+      const supportedYear = Number(account.supportedApplicationYear ?? 0);
       accountExamYear.value = year;
       accountSubjects.value = [...accountSelection];
       applicationYear.value = year;
+      supportedApplicationYear.value =
+        supportedYear > 0 ? supportedYear : null;
       subjects.value = [...accountSelection];
       category.value = categoryFromSubjects(accountSelection);
       examContextMissing.value = !(
@@ -576,6 +580,7 @@ export function useConversation() {
       );
       return;
     }
+    if (rejectUnsupportedAccountYear()) return;
     history.replaceState({}, "", location.pathname);
     policyMode.value = true;
     stage.value = "done";
@@ -664,6 +669,7 @@ export function useConversation() {
       );
       return;
     }
+    if (rejectUnsupportedAccountYear()) return;
     history.replaceState({}, "", location.pathname);
     stage.value = serverIntakeEnabled ? "intake" : "province";
     addMessage(
@@ -687,6 +693,7 @@ export function useConversation() {
   async function sendPrompt(): Promise<void> {
     const text = prompt.value.trim();
     if (!text || busy.value) return;
+    if (stage.value === "unsupported-year") return;
     prompt.value = "";
     addMessage("user", text);
     if (canAnswerIntake.value) {
@@ -821,9 +828,7 @@ export function useConversation() {
     supportedApplicationYear.value = result.supported_year || null;
     availableScopes.value = result.available_scopes ?? [];
     if (result.province) province.value = result.province;
-    if (result.status === "UNSUPPORTED_YEAR" && result.supported_year) {
-      applicationYear.value = result.supported_year;
-    } else if (result.application_year) {
+    if (result.application_year) {
       applicationYear.value = result.application_year;
     }
     if (result.category === "物理类" || result.category === "历史类") {
@@ -833,11 +838,58 @@ export function useConversation() {
     return result;
   }
 
+  function unsupportedApplicationYearMessage(
+    accountYear: number | null,
+    supportedYear: number | null,
+  ): string {
+    if (supportedYear) {
+      const actualYear = accountYear ? `你账户中设置的是 ${accountYear} 年，` : "";
+      return (
+        `当前系统仅支持 ${supportedYear} 年高考。` +
+        `${actualYear}本次对话已结束，请到账户设置修改高考年份后再试。`
+      );
+    }
+    return "当前系统暂不支持账户中设置的高考年份。本次对话已结束，请到账户设置修改高考年份后再试。";
+  }
+
+  function endUnsupportedApplicationYear(
+    accountYear = accountExamYear.value,
+    supportedYear = supportedApplicationYear.value,
+  ): void {
+    prompt.value = "";
+    stage.value = "unsupported-year";
+    addMessage(
+      "assistant",
+      unsupportedApplicationYearMessage(accountYear, supportedYear),
+    );
+  }
+
+  function rejectUnsupportedAccountYear(): boolean {
+    const accountYear = accountExamYear.value;
+    const supportedYear = supportedApplicationYear.value;
+    if (
+      accountYear === null ||
+      supportedYear === null ||
+      accountYear === supportedYear
+    ) {
+      return false;
+    }
+    endUnsupportedApplicationYear(accountYear, supportedYear);
+    return true;
+  }
+
   function handleScopeResolution(
     resolution: ProfileScopeResolution,
     preserveTextParsing = false,
   ): boolean {
     if (resolution.status === "READY") return true;
+    if (resolution.status === "UNSUPPORTED_YEAR") {
+      endUnsupportedApplicationYear(
+        resolution.application_year || accountExamYear.value,
+        resolution.supported_year || supportedApplicationYear.value,
+      );
+      return false;
+    }
     if (
       preserveTextParsing &&
       ["NEED_CATEGORY", "NEED_BATCH"].includes(resolution.status)
@@ -2296,6 +2348,9 @@ function errorMessage(cause: unknown): string {
     }
     if (cause.message.includes("ACCOUNT_EXAM_CONTEXT_REQUIRED")) {
       return "请先在账户设置中填写高考年份和选科组合，再开始生成推荐或查询招生章程。";
+    }
+    if (cause.message.includes("APPLICATION_YEAR_UNSUPPORTED")) {
+      return "当前系统不支持账户中设置的高考年份。本次对话已结束，请到账户设置修改高考年份后再试。";
     }
     if (cause.message.includes("EXAM_CONTEXT_INVALID")) {
       return "高考信息填写不合法，请到账户设置中重新选择高考年份、首选科目和两门再选科目。";

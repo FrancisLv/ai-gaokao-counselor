@@ -92,14 +92,15 @@ function profileScopeResponse(init?: RequestInit): Response {
   });
 }
 
-function examAccountResponse(): Response {
+function examAccountResponse(applicationYear = 2025): Response {
   return jsonResponse({
     account: {
       accountId: "account-1",
       username: "candidate",
       nickname: "湖南考生",
-      applicationYear: 2025,
+      applicationYear,
       subjects: ["物理", "化学", "生物"],
+      supportedApplicationYear: 2025,
     },
   });
 }
@@ -396,6 +397,39 @@ describe("conversation-first plan flow", () => {
         .findAll(".welcome-prompts button")
         .every((button) => button.attributes("disabled") !== undefined),
     ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("ends immediately when the account exam year is unsupported", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/v1/account") {
+        return examAccountResponse(2026);
+      }
+      if (url === "/v1/sessions?limit=20") {
+        return jsonResponse({ sessions: [] });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App);
+    await flushPromises();
+
+    await wrapper.findAll(".welcome-prompts button")[0].trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("当前系统仅支持 2025 年高考");
+    expect(wrapper.text()).toContain("你账户中设置的是 2026 年");
+    expect(wrapper.text()).toContain("本次对话已结束");
+    expect(wrapper.text()).not.toContain("请先确认你在哪个省市参加高考");
+    expect(
+      wrapper.find('textarea[aria-label="输入消息"]').exists(),
+    ).toBe(false);
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        ["/v1/profile-scope:resolve", "/v1/plans"].includes(String(input)),
+      ),
+    ).toBe(false);
     wrapper.unmount();
   });
 

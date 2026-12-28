@@ -179,7 +179,7 @@
 
 | FR | 现状 | 证据（文件:行） | 剩余工作 | 关联 | 里程碑 |
 | --- | --- | --- | --- | --- | --- |
-| FR-25 身份、账户与“我的志愿表”（P0） | ✅ 主流程已接 | `migrations/49_account_authentication.sql` 建立账号、邀请码、恢复码和登录会话；迁移 157 增加账号级高考年份与 3+1+2 选科，gateway 对未设置账号阻断新建推荐/政策查询并注入权威值；`internal/gateway/identity.go` 实现 Argon2id、邀请码消费、Cookie principal、改密/恢复码/删除及单实例登录失败限流；`cmd/gateway/main.go` 每日执行 24 个月不活跃账号清理；`RunLifecycle.ListWishlists/ListWishlistHistory/RestoreWishlistDraftVersion/DeleteWishlist` 提供列表、状态、历史、恢复和删除；前端新增 `login.html`、`account.html`、`wishlists.html` | 正式公网多实例前需共享限流；仍需安全/未成年人合规复核 | ADR-0131 | 2026-12-28 高考信息已接 |
+| FR-25 身份、账户与“我的志愿表”（P0） | ✅ 主流程已接 | `migrations/49_account_authentication.sql` 建立账号、邀请码、恢复码和登录会话；迁移 157 增加账号级高考年份与 3+1+2 选科，gateway 对未设置账号阻断新建推荐/政策查询并注入权威值；账号年份非系统支持年份时前端直接结束新对话，orchestrator 在创建 run 前再次阻断，不进入省份补问；`internal/gateway/identity.go` 实现 Argon2id、邀请码消费、Cookie principal、改密/恢复码/删除及单实例登录失败限流；`cmd/gateway/main.go` 每日执行 24 个月不活跃账号清理；`RunLifecycle.ListWishlists/ListWishlistHistory/RestoreWishlistDraftVersion/DeleteWishlist` 提供列表、状态、历史、恢复和删除；前端新增 `login.html`、`account.html`、`wishlists.html` | 正式公网多实例前需共享限流；仍需安全/未成年人合规复核 | ADR-0131 | 2026-12-28 高考信息已接 |
 
 ### 1.6 管理后台身份与访问控制（FR-26）
 
