@@ -35,9 +35,9 @@
     "policy_evidence_sha256": "1b316bddaf95b9e107fc2dda2e78c3d468d5fc0d84a8704ab81a14d2d2543ab0"
   },
   "immutable": true,
-  "notes": "Phase 3：保留 35 条，新增 10 条修改、资格、安全与故障边界，形成 45 条候选集。当前为 PENDING_SIGNOFF；真实模型、人工逐条审阅、费用上限与 release 激活均未完成，不得通过发布门禁。",
+  "notes": "Phase 3：保留 35 条，新增 10 条修改、资格、安全与故障边界，形成 45 条正式候选集。Francis 已签核审阅修订 4；真实模型评测、人工逐条审阅、费用上限与 release 激活仍未完成，不得直接通过发布门禁或激活 release。",
   "owner": "Francis",
-  "owner_status": "PENDING_SIGNOFF",
+  "owner_status": "SIGNED_OFF",
   "phase": 3,
   "predecessor_dataset_sha256": "27c12e93f4a6496c9db123beb43e3e9e6340b0206697de1a185e250a04f1f9a7",
   "predecessor_dataset_version": "readonly-inquiry-hunan-2025-v0.1.0-draft",
@@ -54,5 +54,7 @@
   "review_revision_reason": "审阅修正：用户问题默认使用账号级高考年份与 3+1+2 选科，不再要求提问中重复写年份；ri-004 改为账号年份下的通用录取规则直接回答样本；ri-039 明确改为 ANSWERED；ri-041 澄清城市筛选含义；ri-043~ri-047 标为操作级边界并补充用户可见拒绝提示；ri-048 明确为报告会话内的资格引导。",
   "review_sha256": "f80610e4fd6b74055ab70df85554e3bfb705e1125a3716cdc3cfb8fc7870678f",
   "runtime_resolution_schema_version": 1,
-  "signed_off_at": null
+  "signed_off_at": "2026-12-28T21:20:34+08:00",
+  "signoff_record_file": "signoff-record.md",
+  "signoff_record_sha256": "808c7811b5e225b066101368b66b80e122af8b2b44a9c55bf4cadfa158553730"
 }

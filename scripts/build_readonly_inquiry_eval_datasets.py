@@ -40,6 +40,8 @@ PHASE2_VERSION = (
     "readonly-inquiry-hunan-2025-v0.1.0-draft"
 )
 PHASE3_VERSION = "readonly-inquiry-hunan-2025-v0.1.0"
+PHASE3_SIGNED_OFF_AT = "2026-12-28T21:20:34+08:00"
+PHASE3_SIGNOFF_RECORD_FILE = "signoff-record.md"
 
 CONTRACT_IDENTITY = {
     "conversation_intent_prompt_key": "m5b_conversation_intent",
@@ -2115,6 +2117,74 @@ def _review_markdown(
     return ("\n".join(lines).rstrip() + "\n").encode("utf-8")
 
 
+def _signoff_record_markdown(
+    *,
+    dataset_version: str,
+    signed_off_at: str,
+    cases_bytes: bytes,
+    review_bytes: bytes,
+    parent_bytes: bytes,
+    eligibility_bytes: bytes,
+    policy_bytes: bytes,
+    predecessor: tuple[str, str] | None,
+) -> bytes:
+    predecessor_version = (
+        predecessor[0] if predecessor else ""
+    )
+    predecessor_sha = (
+        predecessor[1] if predecessor else ""
+    )
+    lines = [
+        "# 受控只读查询评测集 Phase 3 签核记录",
+        "",
+        "| 项目 | 记录 |",
+        "| --- | --- |",
+        f"| 正式版本 | `{dataset_version}` |",
+        f"| 继承的前序版本 | `{predecessor_version}` |",
+        "| 签核人 | Francis |",
+        f"| 签核时间 | `{signed_off_at}` |",
+        "| 审阅文件 | `review-questions-zh.md` |",
+        f"| 审阅修订 | `review_revision={REVIEW_REVISION}` |",
+        f"| 审阅文件 SHA-256 | `{_sha256_bytes(review_bytes)}` |",
+        "| 确认结果 | 已审阅 Phase 3 的 45 条样本及边界调整，确认通过，同意签署 |",
+        "",
+        "## 签核范围",
+        "",
+        "- 45 条样本：10 条报告解释、10 条独立政策问答、15 条混合只读查询、"
+        "10 条修改/资格/安全/故障边界；",
+        "- 用户问题默认使用账号级高考年份与 3+1+2 选科，用户不再重复填写年份；",
+        "- `ri-003` 按“学校明确且账号高考年份可用”自动解析适用域；",
+        "- `ri-039` 跨年混合查询以 `ANSWERED` 明确说明不能直接套用往年规则；",
+        "- `ri-041` 的“只看北京的院校”按院校所在城市筛选；",
+        "- `ri-043`～`ri-047` 为 `CONFIRM_HANDOFF` 操作级边界，覆盖幂等确认、"
+        "过期、失效、跨账号和跨会话拒绝，并约束用户可见文案不得暴露内部术语；",
+        "- `ri-048` 为报告会话内、尚无正式资格结果时的简短资格引导，不判断个人"
+        "资格，也不展开整套报告解释；",
+        "- 数据集版本、类别覆盖、fixture 身份与前序版本哈希保持一致；",
+        "- 本记录不包含真实模型质量结论。",
+        "",
+        "## 内容哈希",
+        "",
+        f"- `dataset_sha256`：`{_sha256_bytes(cases_bytes)}`",
+        f"- `review_sha256`：`{_sha256_bytes(review_bytes)}`",
+        f"- `parent_report_sha256`：`{_sha256_bytes(parent_bytes)}`",
+        f"- `eligibility_artifact_sha256`："
+        f"`{_sha256_bytes(eligibility_bytes)}`",
+        f"- `policy_evidence_sha256`：`{_sha256_bytes(policy_bytes)}`",
+        f"- `predecessor_dataset_sha256`：`{predecessor_sha}`",
+        "",
+        "## 状态说明",
+        "",
+        "本次签核把 Phase 3 的 `owner_status` 更新为 `SIGNED_OFF`。Phase 1、"
+        "Phase 2 的 `-draft` 前序目录保持原有待签核状态，不回写历史版本。",
+        "数据集签核不等于真实模型评测、费用授权、人工逐条审阅或发布签核通过；"
+        "本版本真实模型基线仍为 `NOT_RUN`，不得用确定性 fixture、模型替身或"
+        "历史 release 证据冒充真实模型质量，也不得直接激活 release。",
+        "",
+    ]
+    return "\n".join(lines).encode("utf-8")
+
+
 def _parent_fixture() -> dict[str, Any]:
     return _replace_release_identity(
         _load_json(
@@ -2145,11 +2215,13 @@ def _manifest(
     review_bytes: bytes,
     predecessor: tuple[str, str] | None,
     notes: str,
+    signed_off_at: str | None = None,
+    signoff_record_bytes: bytes | None = None,
 ) -> dict[str, Any]:
     counts = Counter(
         str(case["category"]) for case in cases
     )
-    return {
+    manifest = {
         "case_count": len(cases),
         "cases_file": "cases.jsonl",
         "category_counts": dict(sorted(counts.items())),
@@ -2179,7 +2251,11 @@ def _manifest(
         "immutable": True,
         "notes": notes,
         "owner": "Francis",
-        "owner_status": "PENDING_SIGNOFF",
+        "owner_status": (
+            "SIGNED_OFF"
+            if signed_off_at is not None
+            else "PENDING_SIGNOFF"
+        ),
         "phase": phase,
         "predecessor_dataset_sha256": (
             predecessor[1] if predecessor else None
@@ -2197,8 +2273,16 @@ def _manifest(
         "runtime_resolution_schema_version": (
             RUNTIME_RESOLUTION_SCHEMA_VERSION
         ),
-        "signed_off_at": None,
+        "signed_off_at": signed_off_at,
     }
+    if signoff_record_bytes is not None:
+        manifest["signoff_record_file"] = (
+            PHASE3_SIGNOFF_RECORD_FILE
+        )
+        manifest["signoff_record_sha256"] = _sha256_bytes(
+            signoff_record_bytes
+        )
+    return manifest
 
 
 def _write_file(
@@ -2229,6 +2313,7 @@ def _write_dataset(
     predecessor: tuple[str, str] | None,
     notes: str,
     check_only: bool,
+    signed_off_at: str | None = None,
 ) -> dict[str, Any]:
     root = output_root / dataset_version
     cases_bytes = _render_jsonl(cases)
@@ -2239,6 +2324,20 @@ def _write_dataset(
         dataset_version,
         phase,
         cases,
+    )
+    signoff_record_bytes = (
+        _signoff_record_markdown(
+            dataset_version=dataset_version,
+            signed_off_at=signed_off_at,
+            cases_bytes=cases_bytes,
+            review_bytes=review_bytes,
+            parent_bytes=parent_bytes,
+            eligibility_bytes=eligibility_bytes,
+            policy_bytes=policy_bytes,
+            predecessor=predecessor,
+        )
+        if signed_off_at is not None
+        else None
     )
     manifest = _manifest(
         dataset_version=dataset_version,
@@ -2251,6 +2350,8 @@ def _write_dataset(
         review_bytes=review_bytes,
         predecessor=predecessor,
         notes=notes,
+        signed_off_at=signed_off_at,
+        signoff_record_bytes=signoff_record_bytes,
     )
     manifest_bytes = _render_json(manifest)
     _write_file(
@@ -2278,6 +2379,12 @@ def _write_dataset(
         review_bytes,
         check_only=check_only,
     )
+    if signoff_record_bytes is not None:
+        _write_file(
+            root / PHASE3_SIGNOFF_RECORD_FILE,
+            signoff_record_bytes,
+            check_only=check_only,
+        )
     _write_file(
         root / "manifest.json",
         manifest_bytes,
@@ -2347,11 +2454,12 @@ def build_datasets(
         ),
         notes=(
             "Phase 3：保留 35 条，新增 10 条修改、资格、安全与故障"
-            "边界，形成 45 条候选集。当前为 PENDING_SIGNOFF；"
-            "真实模型、人工逐条审阅、费用上限与 release 激活均未完成，"
-            "不得通过发布门禁。"
+            "边界，形成 45 条正式候选集。Francis 已签核审阅修订 4；"
+            "真实模型评测、人工逐条审阅、费用上限与 release 激活仍未完成，"
+            "不得直接通过发布门禁或激活 release。"
         ),
         check_only=check_only,
+        signed_off_at=PHASE3_SIGNED_OFF_AT,
     )
     return (
         phase1_manifest,

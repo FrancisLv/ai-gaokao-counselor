@@ -18800,3 +18800,8 @@ STAGING release，#150 保持未关闭。
 
 同步更新生成脚本、三阶段 `cases.jsonl` / `review-questions-zh.md` /
 `manifest.json`、predecessor 哈希和 `review_revision=4`。
+
+Francis 已于 `2026-12-28T21:20:34+08:00` 正式签核 Phase 3 的 45 条候选集：
+`owner_status=SIGNED_OFF`，新增 `signoff-record.md` 并记录其 SHA-256；Phase 1/2
+前序 `-draft` 目录保持待签核历史状态。真实模型评测、费用授权、真实回答人工
+逐条审阅和目标 release 激活仍未完成。

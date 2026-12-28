@@ -245,8 +245,9 @@ data/golden/
 - 三阶段不可变数据集已按本契约落盘：
   - `readonly-inquiry-policy-hunan-2025-v0.1.0-draft`：10 条；
   - `readonly-inquiry-hunan-2025-v0.1.0-draft`：35 条，逐条继承前序 10 条；
-  - `readonly-inquiry-hunan-2025-v0.1.0`：45 条候选集，逐条继承前序 35 条，
-    `owner_status=PENDING_SIGNOFF`。
+  - `readonly-inquiry-hunan-2025-v0.1.0`：45 条正式候选集，逐条继承前序 35 条，
+    Francis 已于 `2026-12-28T21:20:34+08:00` 签核，`owner_status=SIGNED_OFF`；
+    签核记录为同目录 `signoff-record.md`。
 - 当前候选集 `review_revision=4`：用户问题不重复写高考年份或选科，评测 scope
   使用账号级高考信息（默认测试账号为 2025 年、物化生）；`ri-039` 跨年混合
   查询明确为 `ANSWERED`；`ri-041` 明确“只看北京的院校”按院校城市筛选；
@@ -261,6 +262,6 @@ data/golden/
 - `eval_run_record.gate_status` 通过前向迁移
   `156_readonly_inquiry_eval_gate_statuses.sql` 支持上述明确阻断状态；EvalRun
   可由原始逐例结果重新计算并校验，禁止篡改指标或 gate。
-- 当前尚未完成：45 条人工逐条审阅与签核、Phase 1～3 真实模型 EvalRun、费用上限
+- 当前尚未完成：Phase 1～3 真实模型 EvalRun、真实回答人工逐条审阅、费用上限
   确认、前序基线对比、目标 STAGING release 绑定与 `ACTIVATE`。这些门禁不得用
   `CONTRACT_STUB` 或旧 `report-explain-hunan-2025-v0.2.6` 签核替代。

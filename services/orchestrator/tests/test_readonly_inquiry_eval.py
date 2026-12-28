@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -144,12 +145,38 @@ class ReadonlyInquiryDatasetTests(unittest.TestCase):
         )
         self.assertEqual(
             datasets[PHASE3_DATASET].manifest["owner_status"],
-            "PENDING_SIGNOFF",
+            "SIGNED_OFF",
         )
-        self.assertIsNone(
+        self.assertEqual(
             datasets[PHASE3_DATASET].manifest[
                 "signed_off_at"
+            ],
+            "2026-12-28T21:20:34+08:00",
+        )
+        self.assertEqual(
+            datasets[PHASE1_DATASET].manifest[
+                "owner_status"
+            ],
+            "PENDING_SIGNOFF",
+        )
+        self.assertEqual(
+            datasets[PHASE2_DATASET].manifest[
+                "owner_status"
+            ],
+            "PENDING_SIGNOFF",
+        )
+        signoff_path = (
+            GOLDEN
+            / PHASE3_DATASET
+            / datasets[PHASE3_DATASET].manifest[
+                "signoff_record_file"
             ]
+        )
+        self.assertEqual(
+            datasets[PHASE3_DATASET].manifest[
+                "signoff_record_sha256"
+            ],
+            hashlib.sha256(signoff_path.read_bytes()).hexdigest(),
         )
 
     def test_contract_stub_is_always_blocked_contract_only(self):
@@ -345,7 +372,7 @@ class ReadonlyInquiryDatasetTests(unittest.TestCase):
 class ReadonlyInquiryGateTests(unittest.TestCase):
     def test_real_mode_on_unsigned_dataset_is_blocked(self):
         dataset = load_readonly_inquiry_eval_dataset(
-            GOLDEN / PHASE3_DATASET
+            GOLDEN / PHASE1_DATASET
         )
         outcomes = _real_outcomes(dataset)
         report = evaluate_readonly_inquiry_cases(
