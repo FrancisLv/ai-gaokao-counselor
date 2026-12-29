@@ -19783,3 +19783,5 @@ make versioned-release-activate-readonly \
   修复后 gateway 使用同一幂等键重试并返回 run；
 - `make py-check py-test` 通过（834 项）；资格解释 PostgreSQL 回归 17 项通过；
 - Go `make build check` 与全量 `make test` 通过。
+- 已确认无 `QUEUED`/`RUNNING` 任务后重启 orchestrator 与 gateway；
+  `9100`、`18002` 端口正常监听。
