@@ -37,6 +37,7 @@ from app.run_lifecycle.report_explain_agent import (
     _deterministic_policy_answer_payload,
     _elapsed_ms,
     _policy_trace_status,
+    _policy_question_major_group,
     _render_model_answer,
     _trace_evidence_ids,
     _validated_policy_scope,
@@ -146,6 +147,9 @@ class PolicyAnswerAgent:
             resolution=candidate_resolution,
             applicable_as_of=applicable_as_of,
             registry=registry,
+            candidate_major_group=_policy_question_major_group(
+                query_text
+            ),
             bound_query_text=query_text,
         )
         call = ReportToolCall(

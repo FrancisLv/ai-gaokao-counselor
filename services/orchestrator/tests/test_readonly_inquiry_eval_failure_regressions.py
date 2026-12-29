@@ -346,6 +346,50 @@ class ReadonlyInquiryFailureRoutingTests(unittest.TestCase):
 
 
 class PolicyExcerptFailureTests(unittest.TestCase):
+    def test_numbered_subclauses_are_not_bridged_when_unrelated(self):
+        from app.run_lifecycle.report_explain_agent import (
+            _policy_excerpt_for_question,
+        )
+
+        dataset = _bound_dataset()
+        excerpt = dataset.policy_evidence["cases"][
+            "ri-001-policy-bju203-english"
+        ]["evidence"][0]["excerpt"]
+
+        selected, _ = _policy_excerpt_for_question(
+            excerpt,
+            query_text="北京工业大学招生章程对外语单科有什么要求？",
+        )
+
+        self.assertIn("北京-都柏林国际学院", selected)
+        self.assertIn("外培计划", selected)
+        self.assertNotIn("体检标准", selected)
+        self.assertNotIn("英语专业只招收英语考生", selected)
+
+    def test_policy_question_major_group_requires_unique_group(self):
+        from app.run_lifecycle.report_explain_agent import (
+            _policy_question_major_group,
+        )
+
+        self.assertEqual(
+            _policy_question_major_group(
+                "北京工业大学 203 专业组有哪些资格限制？"
+            ),
+            "203",
+        )
+        self.assertEqual(
+            _policy_question_major_group(
+                "北京工业大学（203）专业组有哪些资格限制？"
+            ),
+            "203",
+        )
+        self.assertEqual(
+            _policy_question_major_group(
+                "北京工业大学 101、203 专业组有什么区别？"
+            ),
+            "",
+        )
+
     def test_named_major_rule_survives_without_candidate_context(self):
         from app.run_lifecycle.report_explain_agent import (
             _policy_excerpt_for_question,
@@ -799,6 +843,58 @@ class ReportExplanationFailureTests(
 class PolicyAnswerFailureTests(
     unittest.IsolatedAsyncioTestCase
 ):
+    async def test_policy_answer_filters_unrelated_subclauses(self):
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        result = _fixture_result(
+            dataset,
+            "ri-001-policy-bju203-english",
+        )
+
+        class Retriever:
+            def __init__(self):
+                self.academic_unit_queries = []
+
+            async def retrieve(self, query):
+                return result
+
+            async def academic_unit_names(self, **kwargs):
+                self.academic_unit_queries.append(kwargs)
+                if kwargs.get("major_group") == "203":
+                    return ("北京工业大学北京-都柏林国际学院",)
+                return ()
+
+        retriever = Retriever()
+        outcome = await PolicyAnswerAgent(
+            None,
+            policy_retriever=retriever,
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-eval",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text=(
+                "北京工业大学 203 专业组招生章程"
+                "对外语单科有什么要求？"
+            ),
+            resolution=_policy_resolution(school_id="30"),
+        )
+
+        answer = outcome.payload["answer"]
+        self.assertEqual(
+            retriever.academic_unit_queries[0]["major_group"],
+            "203",
+        )
+        self.assertIn("都柏林", answer)
+        self.assertIn("外语单科", answer)
+        self.assertIn("110分", answer)
+        self.assertNotIn("体检标准", answer)
+        self.assertNotIn("英语专业只招收英语考生", answer)
+        self.assertNotIn("外培计划", answer)
+
     async def test_named_major_question_keeps_color_restriction(self):
         from app.run_lifecycle.policy_answer import PolicyAnswerAgent
 

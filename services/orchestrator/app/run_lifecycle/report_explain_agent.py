@@ -295,6 +295,17 @@ _POLICY_QUESTION_GROUP_PATTERN = re.compile(
     r"(?:专业组\s*[（(]?\s*\d+\s*[）)]?"
     r"|[（(]?\s*\d+\s*[）)]?\s*专业组)"
 )
+_POLICY_QUESTION_MAJOR_GROUP_PATTERN = re.compile(
+    r"(?:专业组\s*[（(]?\s*"
+    r"([0-9A-Za-z]{1,8}"
+    r"(?:\s*[、,，/和及]\s*[0-9A-Za-z]{1,8})*)"
+    r"\s*[）)]?"
+    r"|[（(]?\s*"
+    r"([0-9A-Za-z]{1,8}"
+    r"(?:\s*[、,，/和及]\s*[0-9A-Za-z]{1,8})*)"
+    r"\s*[）)]?\s*专业组)",
+    re.IGNORECASE,
+)
 _POLICY_QUESTION_CODE_PATTERN = re.compile(
     r"(?:院校代码|学校代码)\s*[:：]?\s*\d+"
 )
@@ -306,6 +317,12 @@ _POLICY_SENTENCE_PATTERN = re.compile(
 )
 _POLICY_CLAUSE_NUMBER_PREFIX_PATTERN = re.compile(
     r"^\s*(?:\d+[.．、)）]|[（(]\d+[）)])"
+)
+_POLICY_CLAUSE_BOUNDARY_PATTERN = re.compile(
+    r"^\s*(?:"
+    r"[0-9一二三四五六七八九十]+[.．、)）]|"
+    r"[（(](?:[0-9]+|[一二三四五六七八九十]+)[）)]"
+    r")"
 )
 _POLICY_ACADEMIC_UNIT_PATTERN = re.compile(
     r"[\u4e00-\u9fffA-Za-z-]{2,}(?:学院|校区|书院)"
@@ -6499,6 +6516,24 @@ def _policy_question_number_anchors(
     return tuple(_unique(_POLICY_NUMBER_PATTERN.findall(cleaned)))
 
 
+def _policy_question_major_group(query_text: str) -> str:
+    labels = tuple(
+        dict.fromkeys(
+            label
+            for match in _POLICY_QUESTION_MAJOR_GROUP_PATTERN.finditer(
+                str(query_text or "")
+            )
+            for raw_group in match.groups()
+            if raw_group
+            for label in re.findall(
+                r"[0-9A-Za-z]{1,8}",
+                raw_group,
+            )
+        )
+    )
+    return labels[0] if len(labels) == 1 else ""
+
+
 def _policy_paragraph_numbers(paragraph: str) -> set[str]:
     cleaned = _POLICY_CLAUSE_NUMBER_PREFIX_PATTERN.sub(
         "",
@@ -6508,14 +6543,17 @@ def _policy_paragraph_numbers(paragraph: str) -> set[str]:
     return set(_POLICY_NUMBER_PATTERN.findall(cleaned))
 
 
-def _policy_text_units(excerpt: str) -> tuple[str, ...]:
+def _policy_text_unit_contexts(
+    excerpt: str,
+) -> tuple[tuple[str, ...], tuple[int, ...]]:
     paragraphs = [
         paragraph.strip()
         for paragraph in str(excerpt or "").splitlines()
         if paragraph.strip()
     ]
     units: list[str] = []
-    for paragraph in paragraphs:
+    unit_groups: list[int] = []
+    for group_index, paragraph in enumerate(paragraphs):
         sentences = [
             match.group(0).strip()
             for match in _POLICY_SENTENCE_PATTERN.finditer(
@@ -6523,13 +6561,10 @@ def _policy_text_units(excerpt: str) -> tuple[str, ...]:
             )
             if match.group(0).strip()
         ]
-        if sentences:
-            units.extend(sentences)
-        else:
-            units.append(paragraph)
-    return tuple(units)
-
-
+        block = sentences or [paragraph]
+        units.extend(block)
+        unit_groups.extend([group_index] * len(block))
+    return tuple(units), tuple(unit_groups)
 def _policy_major_categories(text: str) -> tuple[str, ...]:
     return tuple(
         _unique(
@@ -6615,11 +6650,19 @@ def _policy_advisory_scope_indices(
         ):
             selected.add(index)
             continue
+        unit_groups = policy_constraint_groups(unit)
+        if (
+            health_question
+            and not unit_groups
+            and _POLICY_HEALTH_ADVISORY_PATTERN.search(unit)
+        ):
+            selected.add(index)
+            continue
         categories = _policy_major_categories(unit)
         if not categories:
             continue
         if required_groups and not (
-            policy_constraint_groups(unit) & required_groups
+            unit_groups & required_groups
         ):
             if not (
                 health_question
@@ -6691,11 +6734,18 @@ def _select_policy_paragraphs(
     *,
     max_chars: int,
     allow_short_bridges: bool,
+    unit_groups: Sequence[int] = (),
 ) -> tuple[str, bool]:
     relevant_indexes = tuple(sorted(set(relevant)))
     if not relevant_indexes:
         return "", False
     relevant_set = set(relevant_indexes)
+    groups_available = len(unit_groups) == len(paragraphs)
+    relevant_groups = {
+        unit_groups[index]
+        for index in relevant_indexes
+        if groups_available and index < len(unit_groups)
+    }
     first_relevant, last_relevant = (
         relevant_indexes[0],
         relevant_indexes[-1],
@@ -6715,11 +6765,23 @@ def _select_policy_paragraphs(
         )
     for index in range(last_relevant):
         is_relevant = index in relevant_set
+        same_group_as_relevant = (
+            not groups_available
+            or (
+                index < len(unit_groups)
+                and unit_groups[index] in relevant_groups
+            )
+        )
         is_short_bridge = (
             allow_short_bridges
             and first_relevant < index < last_relevant
             and len(paragraphs[index])
             <= _POLICY_SHORT_ADJACENT_PARAGRAPH_CHARS
+            and same_group_as_relevant
+            and _POLICY_CLAUSE_BOUNDARY_PATTERN.match(
+                paragraphs[index]
+            )
+            is None
         )
         if not (is_relevant or is_short_bridge):
             continue
@@ -6786,6 +6848,22 @@ def _policy_generic_scope_indices(
     return tuple(sorted(selected))
 
 
+def _policy_unit_matches_candidate_scope(
+    unit: str,
+    *,
+    candidate_major_names: Sequence[str],
+    academic_unit_names: Sequence[str],
+) -> bool:
+    return any(
+        name.strip() and name.strip() in unit
+        for name in (
+            *candidate_major_names,
+            *academic_unit_names,
+        )
+        if isinstance(name, str)
+    )
+
+
 def _policy_excerpt_for_question(
     excerpt: str,
     *,
@@ -6800,7 +6878,7 @@ def _policy_excerpt_for_question(
     cleaned = str(excerpt or "").strip()
     if not cleaned:
         return cleaned, False
-    paragraphs = _policy_text_units(cleaned)
+    paragraphs, unit_groups = _policy_text_unit_contexts(cleaned)
     if len(paragraphs) <= 1:
         return cleaned, False
     flattened = " ".join(paragraphs)
@@ -6838,22 +6916,62 @@ def _policy_excerpt_for_question(
                 (*numeric_relevant, *advisory_scope),
                 max_chars=max_chars,
                 allow_short_bridges=False,
+                unit_groups=unit_groups,
             )
 
     if required_groups:
-        relevant = [
+        broadly_relevant = [
             index
             for index, paragraph in enumerate(paragraphs)
             if eligible[index]
             and policy_constraint_groups(paragraph)
             & required_groups
         ]
+        exact_relevant = [
+            index
+            for index in broadly_relevant
+            if required_groups.issubset(
+                policy_constraint_groups(paragraphs[index])
+            )
+        ]
+        relevant = exact_relevant or broadly_relevant
+        candidate_names = tuple(
+            name.strip()
+            for name in candidate_major_names
+            if isinstance(name, str) and name.strip()
+        )
+        named_candidate_majors = tuple(
+            name
+            for name in candidate_names
+            if name in query_text
+        )
+        academic_units = tuple(
+            name.strip()
+            for name in academic_unit_names
+            if isinstance(name, str) and name.strip()
+        )
+        scope_anchor_names = (
+            named_candidate_majors or academic_units
+        )
+        scope_relevant = [
+            index
+            for index in relevant
+            if scope_anchor_names
+            and _policy_unit_matches_candidate_scope(
+                paragraphs[index],
+                candidate_major_names=scope_anchor_names,
+                academic_unit_names=(),
+            )
+        ]
+        if scope_relevant:
+            relevant = scope_relevant
         if relevant:
             return _select_policy_paragraphs(
                 paragraphs,
                 (*relevant, *advisory_scope),
                 max_chars=max_chars,
                 allow_short_bridges=True,
+                unit_groups=unit_groups,
             )
 
     scope_relevant = _policy_generic_scope_indices(
@@ -6875,6 +6993,7 @@ def _policy_excerpt_for_question(
             scope_relevant,
             max_chars=max_chars,
             allow_short_bridges=False,
+            unit_groups=unit_groups,
         )
     return flattened, False
 
