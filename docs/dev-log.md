@@ -18990,3 +18990,26 @@ PUBLISHED 基线中的合法 `profile` 路由均为 `profile-intent-deepseek-v1`
 
 r3 批次已经消费，不能复用。下一轮真实模型评测若重新执行，必须使用新批次并再次
 确认费用、attempts 与 token 上限；目标 STAGING release 仍未激活。
+
+## 567. 完成 r4 真实模型评测复验
+
+**日期与范围**：2026-12-29。使用新批次 `readonly-inquiry-20261229-pilot-r4`
+对 v2 绑定集执行 45 条真实模型评测；授权上限与 r3 相同：
+`2,000,000 USD_MICRO / 304 attempts / 5,000,000 tokens`。
+
+### 结果
+
+- 45/45 通过，`hard_gate=PASS`；7 条上轮失败样本全部恢复。
+- `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；未把真实回答标记为人工审阅通过，
+  也未激活目标 STAGING。
+- 61 次 provider attempts，总费用 `162,099 USD_MICRO`（约 0.162 美元），未触及
+  费用、attempts 或 token 授权上限。
+- 模式路由准确率 100%，非法工具/写入操作 0，混合子问题遗漏 0，失败样本为空。
+- 不可变 EvalRun 已生成并持久化：
+  `eval_497d55910260f1e4866338dcacc39d48f74106a812a0f90c1d75bede856d0859`；
+  执行代码身份为 `ddc358960adc75c8bc3b75209c3136088f587c21`。
+- 临时 LLM Gateway 只监听 `127.0.0.1:19001`，评测完成后已停止；目标 release
+  仍为 `STAGING`，PUBLISHED 基线不变。
+
+下一步是人工逐条审阅 45 条真实回答。只有人工审阅通过并完成发布签核后，才考虑
+激活目标 STAGING release。
