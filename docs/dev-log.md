@@ -19713,3 +19713,39 @@ make versioned-release-activate-readonly \
   `weighted-hit-v2` / `weighted-hit-v2-defaults` / `report-explain-v3`；
 - 本次只部署代码和兼容性数据库迁移，没有执行 `PUBLISH` 或 `ACTIVATE`；
 - 人工验收入口：`http://127.0.0.1:5173/`。
+
+## 587. 修复待核验专业组因院校代码口径不同产生重复记录
+
+**日期与范围**：2026-12-29。验收报告 `e230b934-4857-4c73-b090-091c10dd0856`
+中，同一北京工业大学 203 专业组同时出现两条资格记录：
+
+- 推荐候选：代码 `1111`，状态 `PASS`；
+- 待核验候选：代码 `112002700`，状态 `UNAVAILABLE`，被错误标记为计划外。
+
+### 根因
+
+- `112002700` 是 `university.enrollment_code`（学校稳定招生标识码）；
+  `1111` 是湖南 2025 年招生计划中的院校代码。两者指向同一学校
+  `university_id=1676`、`school_id=30`，专业组均为 203。
+- 只读查询把学校稳定招生标识码写入待核验目标的 `university_code`；
+  候选处置构建却在补充 `school_id` 之前先按 `university_code` 比较，因此错误判定
+  为不同学校，并追加了一条 `OUTSIDE_CURRENT_PLAN` 合成记录。
+
+### 修复
+
+- 构建候选处置前先按 `university_id` 补充稳定 `school_id`；
+- 待核验目标匹配优先比较 `school_id`，稳定身份不可用时才比较计划代码或学校名称；
+- 同名同组出现多条候选时只接受唯一匹配，避免重复标记或猜测。
+
+### 验证
+
+- 回归用最小输入复现旧行为：同一候选出现 2 条记录；
+- 修复后单元测试与服务级 PostgreSQL 测试均只产生 1 条
+  `1111 / （203） / PASS / recommended=true / pending_target=true`；
+- `make py-check py-test` 通过（834 项）；资格核验与算法预览 PostgreSQL 回归
+  24 项通过。
+
+### 验收说明
+
+- 已发布的旧报告保持不可变，因此原报告中的重复记录不会原地改写；
+- 部署修复后应新建一份正式报告再核验，新报告不会出现 `112002700` 重复行。

@@ -994,6 +994,102 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
             )
         )
 
+    async def test_pending_target_uses_stable_school_id_over_plan_code(self):
+        from app.run_lifecycle import EligibilityCheckTarget
+
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO university (
+                    id, school_id, enrollment_code, name, province
+                )
+                VALUES (1676, '30', '112002700', '北京工业大学', '北京')
+                ON CONFLICT (id) DO NOTHING
+                """
+            )
+        finally:
+            await conn.close()
+
+        candidate = _candidate(
+            "1111",
+            major_codes=("M01",),
+        )
+        candidate.candidate.university_id = 1676
+        candidate.candidate.university_name = "北京工业大学"
+        candidate.candidate.major_group = "（203）"
+        group = _group(
+            "1111",
+            algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_PASS,
+            [
+                algo_pb2.MajorEligibility(
+                    major_code="M01",
+                    status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                )
+            ],
+        )
+        group.group_key = "1111|（203）"
+        reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
+            groups=[group],
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="SUBJECT_REQUIREMENT",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(
+                evaluated_rule_count=1,
+                unknown_count=0,
+            ),
+        )
+        algo = EligibilityAlgo(
+            [candidate],
+            reply,
+            dispositions=[_disposition(candidate)],
+        )
+
+        _, _, _, completed = await self._run_preview(
+            algo,
+            "same-school-code-mismatch",
+            EligibilityCheckTarget(
+                university_code="112002700",
+                university_name="北京工业大学",
+                major_group="203",
+                school_id="30",
+            ),
+        )
+
+        self.assertEqual(
+            completed.state,
+            "SUCCEEDED",
+            completed.terminal_reason,
+        )
+        qualification = next(
+            section
+            for section in completed.formal_result.report["sections"]
+            if section["section_key"] == "qualification"
+        )
+        self.assertEqual(
+            [
+                (
+                    item["university_code"],
+                    item["major_group"],
+                    item["status"],
+                    item["recommended"],
+                    item["pending_target"],
+                )
+                for item in qualification["qualification_results"]
+            ],
+            [("1111", "（203）", "PASS", True, True)],
+        )
+        self.assertFalse(
+            any(
+                "112002700" in section["body"]
+                for section in completed.formal_result.report["sections"]
+            )
+        )
+
     async def test_all_recommendations_failed_publishes_target_only_eligibility_result(self):
         from app.run_lifecycle import EligibilityCheckTarget
 

@@ -154,10 +154,10 @@ from app.run_lifecycle.candidate_disposition import (
     missing_recommendation_projection,
     new_report_fallback_projection,
     normalize_major_group,
-    pending_target_matches,
     qualification_guidance_projection,
     qualification_status_label,
     resolve_disposition_question,
+    select_pending_target_row,
     target_from_missing_question,
 )
 from app.run_lifecycle.eligibility_result import (
@@ -8632,10 +8632,21 @@ class RunLifecycle:
             pending_target = (
                 self._pending_eligibility_target_from_row(row)
             )
+            algorithm_dispositions = (
+                self._algorithm_disposition_payloads(
+                    estimate,
+                    source_candidates,
+                )
+            )
+            await self._attach_disposition_school_ids(
+                conn,
+                algorithm_dispositions,
+            )
             target_candidate = (
                 self._target_candidate_from_estimate(
                     estimate,
                     source_candidates,
+                    algorithm_dispositions,
                     pending_target,
                 )
             )
@@ -8725,12 +8736,6 @@ class RunLifecycle:
                 allow_no_eligible=(
                     pending_target is not None
                 ),
-            )
-            algorithm_dispositions = (
-                self._algorithm_disposition_payloads(
-                    estimate,
-                    source_candidates,
-                )
             )
             eligibility_group_payloads = (
                 self._eligibility_disposition_groups(
@@ -9472,17 +9477,58 @@ class RunLifecycle:
         cls,
         estimate,
         source_candidates,
+        algorithm_dispositions,
         target: Mapping[str, Any] | None,
     ):
         if not target:
             return None
+        snapshots = [
+            item.get("candidate")
+            for item in algorithm_dispositions
+            if isinstance(item, Mapping)
+            and isinstance(item.get("candidate"), Mapping)
+        ]
+        selected = select_pending_target_row(
+            snapshots,
+            target,
+        )
+        if selected is None:
+            return None
+        selected_code = str(
+            selected.get("university_code") or ""
+        ).strip()
+        selected_group = normalize_major_group(
+            selected.get("major_group")
+        )
         for item in estimate.candidate_dispositions:
-            candidate = cls._candidate_snapshot(item.candidate)
-            if pending_target_matches(candidate, target):
+            candidate = cls._candidate_snapshot(
+                item.candidate
+            )
+            if (
+                str(
+                    candidate.get("university_code") or ""
+                ).strip()
+                == selected_code
+                and normalize_major_group(
+                    candidate.get("major_group")
+                )
+                == selected_group
+            ):
                 return item.candidate
         for item in source_candidates:
-            candidate = cls._candidate_snapshot(item.candidate)
-            if pending_target_matches(candidate, target):
+            candidate = cls._candidate_snapshot(
+                item.candidate
+            )
+            if (
+                str(
+                    candidate.get("university_code") or ""
+                ).strip()
+                == selected_code
+                and normalize_major_group(
+                    candidate.get("major_group")
+                )
+                == selected_group
+            ):
                 return item.candidate
         return None
 
@@ -9535,10 +9581,25 @@ class RunLifecycle:
         *,
         pending_target: Mapping[str, Any] | None = None,
     ) -> None:
-        university_ids = sorted({
-            int(item.get("university_id") or 0)
+        def candidate_payload(
+            item: Mapping[str, Any],
+        ) -> dict[str, Any] | None:
+            nested = item.get("candidate")
+            if isinstance(nested, dict):
+                return nested
+            return item if isinstance(item, dict) else None
+
+        candidates = [
+            candidate
             for item in dispositions
-            if int(item.get("university_id") or 0) > 0
+            if isinstance(item, Mapping)
+            for candidate in (candidate_payload(item),)
+            if candidate is not None
+        ]
+        university_ids = sorted({
+            int(candidate.get("university_id") or 0)
+            for candidate in candidates
+            if int(candidate.get("university_id") or 0) > 0
         })
         if university_ids:
             rows = await (
@@ -9558,10 +9619,10 @@ class RunLifecycle:
                 ).strip()
                 for row in rows
             }
-            for item in dispositions:
-                item["school_id"] = school_by_id.get(
-                    int(item.get("university_id") or 0),
-                    str(item.get("school_id") or ""),
+            for candidate in candidates:
+                candidate["school_id"] = school_by_id.get(
+                    int(candidate.get("university_id") or 0),
+                    str(candidate.get("school_id") or ""),
                 )
         if pending_target:
             target_school_id = str(
@@ -9569,11 +9630,15 @@ class RunLifecycle:
             ).strip()
             if target_school_id:
                 for item in dispositions:
+                    if not isinstance(item, Mapping):
+                        continue
+                    candidate = candidate_payload(item)
                     if (
                         bool(item.get("pending_target"))
-                        and not item.get("school_id")
+                        and candidate is not None
+                        and not candidate.get("school_id")
                     ):
-                        item["school_id"] = target_school_id
+                        candidate["school_id"] = target_school_id
 
     @classmethod
     def _validate_eligibility_result(

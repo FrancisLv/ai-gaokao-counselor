@@ -188,6 +188,70 @@ class CandidateDispositionTests(unittest.TestCase):
             "无法核验",
         )
 
+    def test_pending_target_matches_same_school_by_name_when_plan_code_differs(
+        self,
+    ):
+        candidate = _candidate(
+            "1111",
+            "北京工业大学",
+            "（203）",
+        )
+        candidate["school_id"] = "30"
+        dispositions = build_candidate_dispositions(
+            algorithm_dispositions=[
+                {
+                    "candidate": candidate,
+                    "stage": "CANDIDATE_POOL",
+                },
+            ],
+            eligibility_groups=[
+                {
+                    "group_key": "1111|（203）",
+                    "status": QUALIFICATION_STATUS_PASS,
+                },
+            ],
+            recommended_ranks={
+                ("1111", "203"): 1,
+            },
+            pending_target={
+                "university_code": "112002700",
+                "university_name": "北京工业大学",
+                "major_group": "203",
+                "school_id": "30",
+            },
+            scope={
+                "application_year": 2025,
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+            },
+        )
+
+        self.assertEqual(len(dispositions), 1)
+        self.assertEqual(
+            dispositions[0]["university_code"],
+            "1111",
+        )
+        self.assertTrue(dispositions[0]["pending_target"])
+        self.assertTrue(dispositions[0]["recommended"])
+        self.assertEqual(
+            dispositions[0]["qualification_status"],
+            QUALIFICATION_STATUS_PASS,
+        )
+
+        visible = formal_qualification_results(dispositions)
+        self.assertEqual(len(visible), 1)
+        self.assertEqual(
+            (
+                visible[0]["university_code"],
+                visible[0]["major_group"],
+                visible[0]["pending_target"],
+                visible[0]["recommended"],
+                visible[0]["status"],
+            ),
+            ("1111", "（203）", True, True, "PASS"),
+        )
+
     def test_missing_recommendation_projects_reason_and_primary_action(self):
         dispositions = build_candidate_dispositions(
             algorithm_dispositions=[

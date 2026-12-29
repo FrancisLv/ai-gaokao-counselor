@@ -81,6 +81,14 @@ def pending_target_matches(
         candidate.get("major_group")
     ) != group:
         return False
+    target_school_id = str(
+        target.get("school_id") or ""
+    ).strip()
+    school_id = str(
+        candidate.get("school_id") or ""
+    ).strip()
+    if target_school_id and school_id:
+        return target_school_id == school_id
     target_code = str(
         target.get("university_code") or ""
     ).strip()
@@ -94,6 +102,37 @@ def pending_target_matches(
         str(candidate.get("university_name") or "").split()
     )
     return bool(target_name and name and target_name == name)
+
+
+def select_pending_target_row(
+    candidates: Sequence[Mapping[str, Any]],
+    target: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    """从候选中选出唯一的待核验目标，避免同名组被重复追加。"""
+    matches = [
+        candidate
+        for candidate in candidates
+        if isinstance(candidate, Mapping)
+        and pending_target_matches(candidate, target)
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) <= 1:
+        return None
+    target_code = str(
+        target.get("university_code") or ""
+    ).strip()
+    if not target_code:
+        return None
+    exact_code = [
+        candidate
+        for candidate in matches
+        if str(
+            candidate.get("university_code") or ""
+        ).strip()
+        == target_code
+    ]
+    return exact_code[0] if len(exact_code) == 1 else None
 
 
 def _candidate_snapshot(candidate: Mapping[str, Any]) -> dict[str, Any]:
@@ -179,11 +218,13 @@ def build_candidate_dispositions(
                 pending_target.get("university_name") or ""
             ).split()
         )
-        for row in rows:
-            if pending_target_matches(row, pending_target):
-                row["pending_target"] = True
-                target_identity = candidate_identity(row)
-                break
+        target_row = select_pending_target_row(
+            rows,
+            pending_target,
+        )
+        if target_row is not None:
+            target_row["pending_target"] = True
+            target_identity = candidate_identity(target_row)
         if target_identity is None:
             synthetic = _candidate_snapshot({
                 "university_code": target_code,
@@ -353,14 +394,13 @@ def find_target_disposition(
     dispositions: Sequence[Mapping[str, Any]],
     target: Mapping[str, Any],
 ) -> Mapping[str, Any] | None:
-    for row in dispositions:
-        if (
-            isinstance(row, Mapping)
-            and bool(row.get("pending_target"))
-            and pending_target_matches(row, target)
-        ):
-            return row
-    return None
+    pending_rows = [
+        row
+        for row in dispositions
+        if isinstance(row, Mapping)
+        and bool(row.get("pending_target"))
+    ]
+    return select_pending_target_row(pending_rows, target)
 
 
 def is_missing_recommendation_question(question: Any) -> bool:
