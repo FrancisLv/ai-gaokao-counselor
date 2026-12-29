@@ -959,6 +959,14 @@ class PolicyAnswerFailureTests(
             "色盲考生限报",
             outcome.payload["answer"],
         )
+        self.assertNotIn(
+            "色盲、色弱考生限报",
+            outcome.payload["answer"],
+        )
+        self.assertNotIn(
+            "建筑学、城乡规划",
+            outcome.payload["answer"],
+        )
 
     async def test_health_question_returns_policy_excerpt_and_boundary(self):
         from app.run_lifecycle.policy_answer import PolicyAnswerAgent

@@ -324,6 +324,11 @@ _POLICY_CLAUSE_BOUNDARY_PATTERN = re.compile(
     r"[（(](?:[0-9]+|[一二三四五六七八九十]+)[）)]"
     r")"
 )
+_POLICY_RULE_CLAUSE_BOUNDARY_PATTERN = re.compile(
+    r"(?:限报|限招|不招|只招|不得录取|不能报考|不予录取|"
+    r"不接收|不接受|谨慎填报|慎重填报|慎报|建议报考|"
+    r"不宜报考|谨慎报考)[，,；;]\s*(?![但且并而同及或])"
+)
 _POLICY_ACADEMIC_UNIT_PATTERN = re.compile(
     r"[\u4e00-\u9fffA-Za-z-]{2,}(?:学院|校区|书院)"
 )
@@ -6534,6 +6539,52 @@ def _policy_question_major_group(query_text: str) -> str:
     return labels[0] if len(labels) == 1 else ""
 
 
+def _policy_named_query_majors(
+    query_text: str,
+    *,
+    corpus_units: Sequence[str],
+) -> tuple[str, ...]:
+    query = str(query_text or "")
+    corpus = "\n".join(
+        str(unit)
+        for unit in corpus_units
+        if isinstance(unit, str) and unit.strip()
+    )
+    names: list[str] = []
+    for match in _POLICY_NAMED_MAJOR_PATTERN.finditer(query):
+        if match.end() < len(query) and query[match.end()] in {
+            "组",
+            "类",
+        }:
+            continue
+        raw = match.group(1).strip()
+        for offset in range(len(raw)):
+            phrase = raw[offset:]
+            if (
+                len(phrase) < 2
+                or any(
+                    prefix in phrase
+                    for prefix in _POLICY_GENERIC_MAJOR_PREFIXES
+                )
+                or any(
+                    token in phrase
+                    for token in (
+                        "大学",
+                        "学院",
+                        "学校",
+                        "招生",
+                        "章程",
+                    )
+                )
+                or phrase not in corpus
+            ):
+                continue
+            if phrase not in names:
+                names.append(phrase)
+            break
+    return tuple(names)
+
+
 def _policy_paragraph_numbers(paragraph: str) -> set[str]:
     cleaned = _POLICY_CLAUSE_NUMBER_PREFIX_PATTERN.sub(
         "",
@@ -6553,6 +6604,7 @@ def _policy_text_unit_contexts(
     ]
     units: list[str] = []
     unit_groups: list[int] = []
+    next_group = len(paragraphs)
     for group_index, paragraph in enumerate(paragraphs):
         sentences = [
             match.group(0).strip()
@@ -6561,10 +6613,41 @@ def _policy_text_unit_contexts(
             )
             if match.group(0).strip()
         ]
-        block = sentences or [paragraph]
-        units.extend(block)
-        unit_groups.extend([group_index] * len(block))
+        for sentence in sentences or [paragraph]:
+            subclauses = _split_policy_rule_subclauses(sentence)
+            if len(subclauses) > 1:
+                for subclause in subclauses:
+                    units.append(subclause)
+                    unit_groups.append(next_group)
+                    next_group += 1
+                continue
+            units.append(sentence)
+            unit_groups.append(group_index)
     return tuple(units), tuple(unit_groups)
+
+
+def _split_policy_rule_subclauses(
+    sentence: str,
+) -> tuple[str, ...]:
+    text = str(sentence or "").strip()
+    if not text:
+        return ()
+    parts: list[str] = []
+    start = 0
+    for match in _POLICY_RULE_CLAUSE_BOUNDARY_PATTERN.finditer(text):
+        end = match.end()
+        head = text[start:end].rstrip("，,；; ")
+        if head:
+            if not head.endswith(("。", "！", "？")):
+                head += "。"
+            parts.append(head)
+        start = end
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return tuple(parts) if len(parts) > 1 else (text,)
+
+
 def _policy_major_categories(text: str) -> tuple[str, ...]:
     return tuple(
         _unique(
@@ -6945,13 +7028,19 @@ def _policy_excerpt_for_question(
             for name in candidate_names
             if name in query_text
         )
+        named_query_majors = _policy_named_query_majors(
+            query_text,
+            corpus_units=paragraphs,
+        )
         academic_units = tuple(
             name.strip()
             for name in academic_unit_names
             if isinstance(name, str) and name.strip()
         )
         scope_anchor_names = (
-            named_candidate_majors or academic_units
+            named_candidate_majors
+            or named_query_majors
+            or academic_units
         )
         scope_relevant = [
             index
