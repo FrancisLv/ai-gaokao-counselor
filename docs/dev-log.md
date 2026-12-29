@@ -19215,6 +19215,15 @@ r5～r9 五个批次累计 307 次 provider attempts、费用 `810,451 USD_MICRO
   顺序输出并合并来源；不再附加硬性资格/风险提醒分类前缀。回答模型未覆盖全部
   policy facts 时回退确定性合并结果。
 
+### 部署
+
+- 重建 Go 二进制与前端生产包，重启 `algo`、`llm-gateway`、`gateway`、
+  `orchestrator`、`frontend`、`charter-extract-worker` 六个 release launchd
+  服务。
+- 端口 `9002 / 9001 / 18002 / 9100 / 5173` 恢复正常监听；前端返回 HTTP 200，
+  gateway 会话接口返回预期未登录 401。
+- 目标 STAGING 仍为 `STAGING`，PUBLISHED 基线未改变。
+
 ### 验证
 
 - 新增范围裁决、相邻问法边界、报告会话全校路由、章节 SQL 双通道过滤、多事实
