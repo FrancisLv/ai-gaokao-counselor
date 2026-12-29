@@ -262,6 +262,18 @@ _POLICY_CROSS_YEAR_QUESTION_PATTERN = re.compile(
     r"往年|往年招生章程|往年规则|其他年份|其它年份|"
     r"上一年(?:的)?(?:招生)?章程"
 )
+_POLICY_CROSS_YEAR_REUSE_BOUNDARY_PATTERN = re.compile(
+    r"直接(?:作为|套用|沿用|替代|适用|用于)|"
+    r"(?:能否|可否|能不能|是否可以|能够|可以|是否|能|可)"
+    r"(?:直接)?(?:可)?"
+    r"(?:作为|套用|沿用|替代|适用|用于)"
+)
+_POLICY_CURRENT_YEAR_REQUEST_PATTERN = re.compile(
+    r"(?:今年|当前|本年|本年度).{0,40}"
+    r"(?:有哪些|有什么|是什么|包括哪些|包含哪些|"
+    r"怎么规定|如何规定|哪些规则|什么规则|"
+    r"怎么要求|什么要求|要求是什么)"
+)
 _QUESTION_FORM_PATTERN = re.compile(
     r"是否|能否|可否|有没有|什么|哪些|哪个|怎么|如何|为什么|吗|呢|[？?]"
 )
@@ -7476,6 +7488,17 @@ def _normalize_conversation_context(
 
 def question_requires_policy_evidence(question: str) -> bool:
     return _POLICY_QUESTION_PATTERN.search(question) is not None
+
+
+def _policy_cross_year_reuse_boundary_question(
+    question: str,
+) -> bool:
+    text = str(question or "")
+    return bool(
+        _POLICY_CROSS_YEAR_QUESTION_PATTERN.search(text)
+        and _POLICY_CROSS_YEAR_REUSE_BOUNDARY_PATTERN.search(text)
+        and not _POLICY_CURRENT_YEAR_REQUEST_PATTERN.search(text)
+    )
 
 
 _FOLLOWUP_MAX_COUNT = 3

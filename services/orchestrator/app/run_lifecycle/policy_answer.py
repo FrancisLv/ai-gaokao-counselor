@@ -43,6 +43,7 @@ from app.run_lifecycle.report_explain_agent import (
     _deterministic_policy_answer_payload,
     _elapsed_ms,
     _policy_trace_status,
+    _policy_cross_year_reuse_boundary_question,
     _policy_question_major_group,
     _render_model_answer,
     _trace_evidence_ids,
@@ -76,6 +77,10 @@ _MODEL_BLOCK_KIND_MAP = {
     "FACT": "POLICY_EXPLANATION",
 }
 _UNKNOWN_PARENT_VERSION = UUID(int=0)
+_CROSS_YEAR_REUSE_BOUNDARY_ANSWER = (
+    "往年招生章程不能直接作为今年结论，也不能直接套用往年规则；"
+    "应以当前高考年份对应的正式招生章程为准。"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +193,45 @@ class PolicyAnswerAgent:
             evidence_ids=_trace_evidence_ids(outcome.bundle),
             error_code=trace_error,
         )
+        if _policy_cross_year_reuse_boundary_question(query_text):
+            rendered = {
+                "result_version": str(result_version),
+                "result_kind": "EXPLAIN_RESULT",
+                "parent_result_version": str(
+                    _UNKNOWN_PARENT_VERSION
+                ),
+                "answer": _CROSS_YEAR_REUSE_BOUNDARY_ANSWER,
+                "status": "ANSWERED",
+                "blocks": [{
+                    "kind": "SUMMARY",
+                    "text": _CROSS_YEAR_REUSE_BOUNDARY_ANSWER,
+                    "fact_refs": [],
+                    "evidence_ids": [],
+                }],
+                "candidate_refs": [],
+                "fact_refs": [],
+                "citations": [],
+                "limitations": [],
+                "suggested_followups": [],
+                "suggested_actions": [],
+                "degraded": False,
+                "degradation_reason": "",
+            }
+            return PolicyAnswerOutcome(
+                payload=_policy_answer_from_rendered(
+                    rendered=rendered,
+                    result_version=result_version,
+                    run_id=run_id,
+                    status=POLICY_ANSWER_STATUS_ANSWERED,
+                    degraded=False,
+                    degradation_reason="",
+                    personal_eligibility_requested=(
+                        resolution.personal_eligibility_requested
+                    ),
+                ),
+                tool_calls_used=1,
+                tool_trace=(trace,),
+            )
 
         if outcome.status != "FOUND":
             payload = _insufficient_policy_answer(

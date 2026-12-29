@@ -1256,6 +1256,41 @@ class PolicyAnswerFailureTests(
             "不能直接套用往年规则",
             outcome.payload["answer"],
         )
+        self.assertEqual(model.answer_requests, [])
+        self.assertEqual(outcome.payload["citations"], [])
+        self.assertEqual(outcome.payload["fact_refs"], [])
+        self.assertNotIn(
+            "北京工业大学在招生章程中的相关要求如下",
+            outcome.payload["answer"],
+        )
+        self.assertNotIn("北京工业大学", outcome.payload["answer"])
+        self.assertNotIn("北京-都柏林国际学院", outcome.payload["answer"])
+        self.assertNotIn("外语单科高考成绩", outcome.payload["answer"])
+
+    def test_cross_year_reuse_boundary_does_not_hide_current_year_request(
+        self,
+    ):
+        from app.run_lifecycle.report_explain_agent import (
+            _policy_cross_year_reuse_boundary_question,
+        )
+
+        self.assertTrue(
+            _policy_cross_year_reuse_boundary_question(
+                "北京工业大学 203 专业组往年招生章程的"
+                "资格限制可以直接作为今年的结论吗？"
+            )
+        )
+        self.assertTrue(
+            _policy_cross_year_reuse_boundary_question(
+                "往年招生章程是否可以作为今年依据？"
+            )
+        )
+        self.assertFalse(
+            _policy_cross_year_reuse_boundary_question(
+                "往年招生章程的限制可以直接套用吗？"
+                "今年北京工业大学 203 专业组有哪些资格限制？"
+            )
+        )
 
     async def test_retrieval_unavailable_copy_contains_confirmation_phrase(self):
         from app.run_lifecycle.policy_answer import PolicyAnswerAgent
