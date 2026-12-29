@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 数据集与评测门禁已实现；Phase 3 45 条已签核，真实模型、真实回答人工审阅、费用确认和目标 release 激活尚未完成 |
+| 状态 | 数据集与评测门禁已实现；Phase 3 45 条已签核，r10 真实模型评测与人工审阅通过，目标 release 激活尚未完成 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -318,7 +318,14 @@ data/golden/
   补齐报告/混合查询必需工具轨迹、健康类政策路由、证据裁剪与注入清洗、跨年
   稳定提示、资格引导、预算失败关闭和交接拒绝用户文案；失败修复后再做门禁重跑，
   不能把首轮失败结果作为启用依据。
-- 当前尚未完成：使用 v0.1.1 绑定集重跑真实模型 EvalRun、真实回答人工逐条
-  审阅、前序基线对比与 `ACTIVATE`。
-  这些门禁不得用
-  `CONTRACT_STUB` 或旧 `report-explain-hunan-2025-v0.2.6` 签核替代。
+- 2026-12-29 使用 v0.1.1 目标绑定集完成 r10 真实模型评测；Francis 审阅
+  `real-model-review-zh.md` 后确认通过。最终持久化 EvalRun 为
+  `eval_22f1eb88041e3bc37e0af22fafe4a05005c699cb7f9666a022db0a4eac3f15b3`：
+  45/45 通过、`hard_gate=PASS`、`release_gate=PASS`、
+  `authoritative_quality=true`，31/31 可人工判定回答通过，57 次 provider
+  attempts，费用 `148,367 USD_MICRO`。
+- 目标 STAGING release `rel_vp_235c2554254305a01f673ece` 尚未激活，active
+  release 仍为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`。现有版本化 release 激活入口
+  只接受 `report-explain-eval-run-v2`，尚未接入
+  `readonly-inquiry-eval-run-v1`；最终激活前必须先明确并落地对应门禁证据策略，
+  不得用 `CONTRACT_STUB` 或旧 `v0.2.6` 签核替代。

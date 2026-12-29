@@ -31,7 +31,7 @@
 | [Major Category Discovery](./major-category-discovery.md) | 国家目录、学校年度类别范围、官方目录发现与省份类别计划绑定 | 设计已确认 |
 | [Shared Official Policy Reference V1](./shared-official-policy-reference-v1.md) | 共享官方政策正文、完整条款索引、引用绑定与用户展示 | 设计已确认 |
 | [Controlled Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md) | 报告解释、独立政策问答、混合只读查询、服务端能力裁决与修订交接 | 设计已确认，分三阶段实施 |
-| [Controlled Readonly Inquiry Evaluation Contract](./readonly-inquiry-evaluation.md) | 三阶段不可变评测集、真实模型基线、硬门禁与发布签核 | 设计完成，尚未签署 |
+| [Controlled Readonly Inquiry Evaluation Contract](./readonly-inquiry-evaluation.md) | 三阶段不可变评测集、真实模型基线、硬门禁与发布签核 | 已实现，r10 真实评测与人工审阅通过，待目标 release 激活 |
 | [Operation Error Feedback Contract](./operation-error-feedback.md) | 操作失败弹窗、字段校验提示与后台状态异常的边界 | 已确认 |
 | [Security and Retention Contract](./security-retention-contract.md) | 身份授权、同意、敏感数据、删除与保留策略 | 已确认 |
 | [Proto and Database Change Plan](./proto-db-change-plan.md) | 迁移顺序、proto 演进和 GitHub issue 依赖图 | 执行中 |
