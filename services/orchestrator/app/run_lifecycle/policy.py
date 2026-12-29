@@ -313,8 +313,8 @@ class PostgresPolicyRetriever:
                     WHERE university.school_id = %s
                       AND binding.province = %s
                       AND binding.application_year = %s
-                      AND binding.category = %s
-                      AND binding.batch = %s
+                      AND (%s = '不限' OR binding.category = %s)
+                      AND (%s = '不限' OR binding.batch = %s)
                       AND binding.status = 'COMPLETE'
                       AND cardinality(
                             binding.academic_unit_resolution_ids
@@ -350,6 +350,8 @@ class PostgresPolicyRetriever:
                         scope.province,
                         scope.application_year,
                         scope.category,
+                        scope.category,
+                        scope.batch,
                         scope.batch,
                         normalized_group,
                         list(names),

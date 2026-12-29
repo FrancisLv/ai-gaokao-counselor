@@ -1708,18 +1708,86 @@ class PolicyRetrievalTests(unittest.TestCase):
             if "rule_template_plan_binding" in sql
         )
         self.assertIn("binding.status = 'COMPLETE'", query)
-        self.assertEqual(params[:5], (
+        self.assertEqual(params[:7], (
             "30",
             "湖南",
             2025,
             "物理类",
+            "物理类",
+            "本科批",
             "本科批",
         ))
-        self.assertEqual(params[5], "203")
+        self.assertEqual(params[7], "203")
         self.assertEqual(
-            params[6],
+            params[8],
             ["电子信息工程", "软件工程"],
         )
+
+    def test_postgres_retriever_wildcards_unknown_batch_for_scope_hints(self):
+        from unittest.mock import patch
+
+        from app.run_lifecycle.policy import (
+            PostgresPolicyRetriever,
+        )
+
+        class Result:
+            def fetchall(self):
+                return [{
+                    "academic_unit_name": (
+                        "北京工业大学北京-都柏林国际学院"
+                    ),
+                }]
+
+        class Connection:
+            def __init__(self):
+                self.calls = []
+                self.closed = False
+
+            def execute(self, sql, params=None):
+                self.calls.append((sql, params))
+                return Result()
+
+            def transaction(self):
+                return nullcontext()
+
+            def close(self):
+                self.closed = True
+
+        conn = Connection()
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ):
+            names = PostgresPolicyRetriever(
+                "postgresql://unused"
+            )._academic_unit_names_sync(
+                school_id="30",
+                scope=ApplicabilityScope(
+                    "湖南",
+                    2025,
+                    "物理类",
+                    "不限",
+                ),
+                major_group="203",
+                major_names=(),
+            )
+
+        self.assertEqual(
+            names,
+            ("北京工业大学北京-都柏林国际学院",),
+        )
+        query, params = next(
+            (sql, params)
+            for sql, params in conn.calls
+            if "rule_template_plan_binding" in sql
+        )
+        self.assertIn(
+            "(%s = '不限' OR binding.batch = %s)",
+            " ".join(query.split()),
+        )
+        self.assertIn("binding.category = %s", query)
+        self.assertEqual(params.count("不限"), 2)
+        self.assertEqual(params[5:7], ("不限", "不限"))
 
     def test_postgres_retriever_loads_major_catalog_classes(self):
         from unittest.mock import patch
