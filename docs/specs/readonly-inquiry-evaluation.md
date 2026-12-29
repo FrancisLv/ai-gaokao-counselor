@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 数据集与评测门禁已实现；Phase 3 45 条已签核，r10 真实模型评测与人工审阅通过，只读查询激活证据配置已接入，待最终激活 |
+| 状态 | 数据集与评测门禁已实现；Phase 3 45 条已签核，r10 真实模型评测与人工审阅通过，激活证据完成干跑校验，待最终激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -319,8 +319,11 @@ data/golden/
   稳定提示、资格引导、预算失败关闭和交接拒绝用户文案；失败修复后再做门禁重跑，
   不能把首轮失败结果作为启用依据。
 - 2026-12-29 使用 v0.1.1 目标绑定集完成 r10 真实模型评测；Francis 审阅
-  `real-model-review-zh.md` 后确认通过。最终持久化 EvalRun 为
-  `eval_22f1eb88041e3bc37e0af22fafe4a05005c699cb7f9666a022db0a4eac3f15b3`：
+  `real-model-review-zh.md` 后确认通过。人工审阅先在 `8cc6c49` 生成
+  `eval_22f1eb88041e3bc37e0af22fafe4a05005c699cb7f9666a022db0a4eac3f15b3`；
+  发布门禁代码提交后，又对同一批真实 outcomes 在干净提交 `a944203` 重算并持久化
+  正式发布证据
+  `eval_e8cdd887a17cee14361443155e3a8ee1a824b34c77020b8e08cb4a0614629572`：
   45/45 通过、`hard_gate=PASS`、`release_gate=PASS`、
   `authoritative_quality=true`，31/31 可人工判定回答通过，57 次 provider
   attempts，费用 `148,367 USD_MICRO`。
@@ -330,3 +333,7 @@ data/golden/
   `activate-readonly-inquiry` 入口，正式校验算法 golden、分布门禁、持久化
   `readonly-inquiry-eval-run-v1`、目标 release 契约与人工签核；不得用
   `CONTRACT_STUB` 或旧 `v0.2.6` 签核替代。
+- 发布证据已准备：同提交分布门禁 10/10、`release_gate=PASS`；人工签核文件
+  `release-signoff-readonly.json`；`evidence_bundle_sha256` 为
+  `ddcc0a6f7c2fb48dbca3ea5831504c69d1b76aee17a43b5d3a3a9eee0d588b9c`。
+  对验收库只读干跑已通过，但仍未写入 `PUBLISH`/`ACTIVATE`。

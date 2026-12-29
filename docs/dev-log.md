@@ -19518,3 +19518,59 @@ release。
   标准激活、只读查询激活、政策快照绑定、规则/省份复制及回滚均通过。
 - 新增单测覆盖合法只读查询激活、Git SHA 不一致、release 身份不一致、
   签核证据哈希不一致和 CLI 必需参数。
+
+## 582. 准备只读查询 release 激活证据并完成只读干跑
+
+**日期与范围**：2026-12-29。在干净提交
+`a944203f5398a8b74624f5c5ad99acab4f4f89f1` 上重算正式只读查询 EvalRun、生成
+同提交算法分布门禁和人工发布签核，对验收库执行只读干跑。本轮未调用模型，
+未写入 `PUBLISH`/`ACTIVATE`，release 状态未变化。
+
+### 正式证据
+
+- 只读查询 EvalRun：对既有已审阅 outcomes 重算并持久化
+  `eval_e8cdd887a17cee14361443155e3a8ee1a824b34c77020b8e08cb4a0614629572`；
+  45/45 通过、`hard_gate=PASS`、`release_gate=PASS`、
+  `authoritative_quality=true`；文件位于
+  `data/eval/readonly-inquiry-20261229-pilot-r10/eval-run-release-ready.json`，
+  SHA-256 `c4caa5cf1b7398eb64d81811596ce1b571e8be343a95d726c78db4112a01c86d`。
+- 算法分布门禁：`history-probability-hunan-2025-v0.1.1` 10/10 通过、
+  `hard_gate=PASS`、`release_gate=PASS`、2 个档位变化；文件位于
+  `data/eval/readonly-inquiry-20261229-pilot-r10/history-probability-gate-release-ready.json`，
+  SHA-256 `26fc03167d9b454682a56d6b44b0e2ee36a35b7c11a7afcb30c792352af7411c`。
+- 人工发布签核：
+  `data/eval/readonly-inquiry-20261229-pilot-r10/release-signoff-readonly.json`，
+  schema `versioned-readonly-inquiry-release-signoff-v1`，SHA-256
+  `f2f507bbea54255e6acfe8b4d30280e2954bb98cf1b1d7d2eca04050af8209c5`。
+- 两项执行证据均使用 `git_sha=a944203...`、`worktree_dirty=false`。
+
+### 只读干跑结果
+
+- `evidence_profile=READONLY_INQUIRY`；
+- 证据类型：`ALGORITHM_GOLDEN`、`DISTRIBUTION_GATE`、
+  `READONLY_INQUIRY_EVAL`、`HUMAN_SIGNOFF`；
+- `evidence_bundle_sha256`：
+  `ddcc0a6f7c2fb48dbca3ea5831504c69d1b76aee17a43b5d3a3a9eee0d588b9c`；
+- 目标 release manifest、政策快照、报告解释 Prompt/Schema/路由、
+  `m5b_conversation_intent@v7` / `m5b_conversation_intent_v1@v6`、`profile`
+  路由、评测契约和 `eval_run_record` 持久化身份全部匹配；
+- 目标 `rel_vp_235c2554254305a01f673ece` 仍为 `STAGING`，当前 active release
+  仍为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`，`runtime_release_operation` 最大操作
+  仍为 9。
+
+### 等待最终确认
+
+激活命令已准备好：
+
+```bash
+make versioned-release-activate-readonly \
+  DSN='postgresql://francis@localhost:5432/ai_gaokao_spec135_acceptance_20261225' \
+  RELEASE_ID='rel_vp_235c2554254305a01f673ece' \
+  ACTOR='Francis' \
+  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.1' \
+  DISTRIBUTION_GATE='data/eval/readonly-inquiry-20261229-pilot-r10/history-probability-gate-release-ready.json' \
+  READONLY_INQUIRY_EVAL='data/eval/readonly-inquiry-20261229-pilot-r10/eval-run-release-ready.json' \
+  HUMAN_SIGNOFF='data/eval/readonly-inquiry-20261229-pilot-r10/release-signoff-readonly.json'
+```
+
+在 Francis 明确确认执行激活前，本轮停止。
