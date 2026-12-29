@@ -12,8 +12,11 @@ import unittest
 from eval.eval_run import verify_eval_run
 from eval.readonly_inquiry_eval import (
     PHASE1_DATASET,
+    PHASE1_DATASET_V011_DRAFT,
     PHASE2_DATASET,
+    PHASE2_DATASET_V011_DRAFT,
     PHASE3_DATASET,
+    PHASE3_DATASET_V011_DRAFT,
     build_contract_stub_outcomes,
     build_readonly_inquiry_eval_run,
     evaluate_readonly_inquiry_cases,
@@ -108,6 +111,55 @@ def _real_outcomes(dataset):
 
 
 class ReadonlyInquiryDatasetTests(unittest.TestCase):
+    def test_v011_draft_uses_current_contract_and_retains_cases(self):
+        datasets = {
+            version: load_readonly_inquiry_eval_dataset(
+                GOLDEN / version
+            )
+            for version in (
+                PHASE1_DATASET_V011_DRAFT,
+                PHASE2_DATASET_V011_DRAFT,
+                PHASE3_DATASET_V011_DRAFT,
+            )
+        }
+
+        self.assertEqual(
+            {
+                version: len(dataset.cases)
+                for version, dataset in datasets.items()
+            },
+            {
+                PHASE1_DATASET_V011_DRAFT: 10,
+                PHASE2_DATASET_V011_DRAFT: 35,
+                PHASE3_DATASET_V011_DRAFT: 45,
+            },
+        )
+        phase3 = datasets[PHASE3_DATASET_V011_DRAFT]
+        self.assertEqual(
+            phase3.manifest["owner_status"],
+            "PENDING_SIGNOFF",
+        )
+        self.assertEqual(
+            phase3.manifest["contract_identity"][
+                "conversation_intent_prompt_version"
+            ],
+            "v7",
+        )
+        self.assertEqual(
+            phase3.manifest["contract_identity"][
+                "conversation_intent_schema_version"
+            ],
+            "v6",
+        )
+        self.assertEqual(
+            phase3.cases[:35],
+            datasets[PHASE2_DATASET_V011_DRAFT].cases,
+        )
+        self.assertEqual(
+            datasets[PHASE2_DATASET_V011_DRAFT].cases[:10],
+            datasets[PHASE1_DATASET_V011_DRAFT].cases,
+        )
+
     def test_three_stage_datasets_have_expected_counts_and_inheritance(self):
         datasets = {
             version: load_readonly_inquiry_eval_dataset(

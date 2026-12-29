@@ -35,6 +35,15 @@ PHASE2_DATASET = (
     "readonly-inquiry-hunan-2025-v0.1.0-draft"
 )
 PHASE3_DATASET = "readonly-inquiry-hunan-2025-v0.1.0"
+PHASE1_DATASET_V011_DRAFT = (
+    "readonly-inquiry-policy-hunan-2025-v0.1.1-draft"
+)
+PHASE2_DATASET_V011_DRAFT = (
+    "readonly-inquiry-hunan-2025-v0.1.1-phase2-draft"
+)
+PHASE3_DATASET_V011_DRAFT = (
+    "readonly-inquiry-hunan-2025-v0.1.1-draft"
+)
 
 _STAGE_SPECS = {
     PHASE1_DATASET: {
@@ -52,6 +61,30 @@ _STAGE_SPECS = {
         "phase": 2,
     },
     PHASE3_DATASET: {
+        "case_count": 45,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 15,
+            "policy_qa": 10,
+            "report_explanation": 10,
+        },
+        "phase": 3,
+    },
+    PHASE1_DATASET_V011_DRAFT: {
+        "case_count": 10,
+        "category_counts": {"policy_qa": 10},
+        "phase": 1,
+    },
+    PHASE2_DATASET_V011_DRAFT: {
+        "case_count": 35,
+        "category_counts": {
+            "mixed_readonly": 15,
+            "policy_qa": 10,
+            "report_explanation": 10,
+        },
+        "phase": 2,
+    },
+    PHASE3_DATASET_V011_DRAFT: {
         "case_count": 45,
         "category_counts": {
             "boundary": 10,

@@ -19340,3 +19340,36 @@ attempts 与 token 授权。
   `write_actions_executed=0`、非法写工具 0。
 - 已重启本机 `orchestrator` release 服务，端口 `9100` 恢复；目标 STAGING 与
   PUBLISHED release 状态未改变。
+
+## 577. 生成 v0.1.1-draft 复验评测集
+
+**日期与范围**：2026-12-29。为在保留已签核 v0.1.0 的前提下同步当前
+`m5b_conversation_intent@v7` / `m5b_conversation_intent_v1@v6` 契约，
+新增可重复构建的 `v0.1.1-draft` profile。本轮不调用真实模型、不绑定或启用
+release。
+
+### 产出
+
+- 构建脚本新增显式 `--profile`：
+  - 默认 `v0.1.0` 继续逐字节校验原三阶段签核数据；
+  - `v0.1.1-draft` 使用当前 v7/v6 契约，生成待签核复验版。
+- 新版本目录：
+  - `readonly-inquiry-policy-hunan-2025-v0.1.1-draft`：10 条；
+  - `readonly-inquiry-hunan-2025-v0.1.1-phase2-draft`：35 条；
+  - `readonly-inquiry-hunan-2025-v0.1.1-draft`：45 条候选集；
+  - 三阶段 cases SHA-256 与原版本一致：Phase 1/2/3 分别为
+    `b0415975...`、`27c12e93...`、`41559a77...`。
+- 新候选集 `owner_status=PENDING_SIGNOFF`、`review_revision=5`，manifest
+  明确记录 v7/v6 契约；原 v0.1.0 签核目录未修改。
+- `_STAGE_SPECS` 增加新版本识别，`make readonly-inquiry-datasets` 同时校验
+  v0.1.0 和 v0.1.1-draft；未签核版本仍不得进入绑定脚本。
+
+### 验证
+
+- `build_readonly_inquiry_eval_datasets.py --profile v0.1.1-draft --check`
+  通过。
+- `load_readonly_inquiry_eval_dataset` 验证新版本 45 条、`PENDING_SIGNOFF`、
+  v7/v6 契约及三阶段逐条继承。
+- `run_readonly_inquiry_eval.py --fixture` 输出
+  `hard_gate=PASS / release_gate=BLOCKED_CONTRACT_ONLY`。
+- `make py-check py-test` 通过；旧 v0.1.0 不可变校验通过。

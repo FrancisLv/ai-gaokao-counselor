@@ -216,6 +216,8 @@ report-explain-eval-real: api-py ## 评测已授权真实模型 outcomes；需 O
 
 readonly-inquiry-datasets: ## 校验三阶段受控只读查询不可变数据集
 	$(PY) scripts/build_readonly_inquiry_eval_datasets.py --check
+	$(PY) scripts/build_readonly_inquiry_eval_datasets.py \
+		--profile v0.1.1-draft --check
 
 readonly-inquiry-eval: api-py ## 受控只读查询 45 条候选集离线契约评测
 	$(PY) scripts/run_readonly_inquiry_eval.py \

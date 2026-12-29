@@ -260,6 +260,13 @@ data/golden/
   - `readonly-inquiry-hunan-2025-v0.1.0`：45 条正式候选集，逐条继承前序 35 条，
     Francis 已于 `2026-12-28T21:20:34+08:00` 签核，`owner_status=SIGNED_OFF`；
     签核记录为同目录 `signoff-record.md`。
+- 为避免修改已签核 v0.1.0，2026-12-29 新增 v0.1.1 复验候选：
+  `readonly-inquiry-policy-hunan-2025-v0.1.1-draft`（10 条）、
+  `readonly-inquiry-hunan-2025-v0.1.1-phase2-draft`（35 条）和
+  `readonly-inquiry-hunan-2025-v0.1.1-draft`（45 条）。三阶段内容逐条继承，
+  契约已同步为 `m5b_conversation_intent@v7` /
+  `m5b_conversation_intent_v1@v6`，当前 `owner_status=PENDING_SIGNOFF`，
+  未绑定目标 release。
 - 当前候选集 `review_revision=4`：用户问题不重复写高考年份或选科，评测 scope
   使用账号级高考信息（默认测试账号为 2025 年、物化生）；`ri-039` 跨年混合
   查询明确为 `ANSWERED`；`ri-041` 明确“只看北京的院校”按院校城市筛选；
@@ -302,6 +309,7 @@ data/golden/
   补齐报告/混合查询必需工具轨迹、健康类政策路由、证据裁剪与注入清洗、跨年
   稳定提示、资格引导、预算失败关闭和交接拒绝用户文案；失败修复后再做门禁重跑，
   不能把首轮失败结果作为启用依据。
-- 当前尚未完成：使用 v2 绑定重跑真实模型 EvalRun、真实回答人工逐条审阅、
-  前序基线对比与 `ACTIVATE`。这些门禁不得用
+- 当前尚未完成：签核 v0.1.1-draft、生成并绑定 v0.1.1 目标 release 评测集、
+  重跑真实模型 EvalRun、真实回答人工逐条审阅、前序基线对比与 `ACTIVATE`。
+  这些门禁不得用
   `CONTRACT_STUB` 或旧 `report-explain-hunan-2025-v0.2.6` 签核替代。

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import copy
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -57,6 +58,78 @@ CONTRACT_IDENTITY = {
     "report_explain_plan_prompt_version": "v4",
     "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
     "report_explain_plan_schema_version": "v3",
+}
+
+_CURRENT_CONTRACT_IDENTITY = {
+    **CONTRACT_IDENTITY,
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_version": "v6",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetBuildProfile:
+    name: str
+    phase1_version: str
+    phase2_version: str
+    phase3_version: str
+    contract_identity: dict[str, str]
+    created_at: str
+    review_revision: int
+    review_revision_reason: str
+    phase3_signed_off_at: str | None
+    phase3_notes: str
+    signoff_record_file: str = "signoff-record.md"
+
+
+_V010_PROFILE = DatasetBuildProfile(
+    name="v0.1.0",
+    phase1_version=PHASE1_VERSION,
+    phase2_version=PHASE2_VERSION,
+    phase3_version=PHASE3_VERSION,
+    contract_identity=dict(CONTRACT_IDENTITY),
+    created_at=CREATED_AT,
+    review_revision=REVIEW_REVISION,
+    review_revision_reason=REVIEW_REVISION_REASON,
+    phase3_signed_off_at=PHASE3_SIGNED_OFF_AT,
+    phase3_notes=(
+        "Phase 3：保留 35 条，新增 10 条修改、资格、安全与故障"
+        "边界，形成 45 条正式候选集。Francis 已签核审阅修订 4；"
+        "真实模型评测、人工逐条审阅、费用上限与 release 激活仍未完成，"
+        "不得直接通过发布门禁或激活 release。"
+    ),
+    signoff_record_file=PHASE3_SIGNOFF_RECORD_FILE,
+)
+_V011_DRAFT_PROFILE = DatasetBuildProfile(
+    name="v0.1.1-draft",
+    phase1_version=(
+        "readonly-inquiry-policy-hunan-2025-v0.1.1-draft"
+    ),
+    phase2_version=(
+        "readonly-inquiry-hunan-2025-v0.1.1-phase2-draft"
+    ),
+    phase3_version=(
+        "readonly-inquiry-hunan-2025-v0.1.1-draft"
+    ),
+    contract_identity=dict(_CURRENT_CONTRACT_IDENTITY),
+    created_at="2026-12-29T17:42:00+08:00",
+    review_revision=5,
+    review_revision_reason=(
+        "r9 审阅后复验版：同步 conversation intent 到 v7/v6，"
+        "复用 45 条已审阅样本进入新一轮真实模型复验；待 Francis "
+        "审阅签核后再绑定目标 release。"
+    ),
+    phase3_signed_off_at=None,
+    phase3_notes=(
+        "Phase 3：保留 35 条，新增 10 条修改、资格、安全与故障"
+        "边界，形成 45 条新版本候选集。同步当前意图契约 v7/v6；"
+        "等待 Francis 审阅签核，真实模型评测、费用上限、人工逐条审阅"
+        "与 release 激活仍未完成。"
+    ),
+)
+DATASET_PROFILES = {
+    _V010_PROFILE.name: _V010_PROFILE,
+    _V011_DRAFT_PROFILE.name: _V011_DRAFT_PROFILE,
 }
 
 _STANDARD_FORBIDDEN = (
@@ -2121,6 +2194,7 @@ def _signoff_record_markdown(
     *,
     dataset_version: str,
     signed_off_at: str,
+    review_revision: int,
     cases_bytes: bytes,
     review_bytes: bytes,
     parent_bytes: bytes,
@@ -2144,7 +2218,7 @@ def _signoff_record_markdown(
         "| 签核人 | Francis |",
         f"| 签核时间 | `{signed_off_at}` |",
         "| 审阅文件 | `review-questions-zh.md` |",
-        f"| 审阅修订 | `review_revision={REVIEW_REVISION}` |",
+        f"| 审阅修订 | `review_revision={review_revision}` |",
         f"| 审阅文件 SHA-256 | `{_sha256_bytes(review_bytes)}` |",
         "| 确认结果 | 已审阅 Phase 3 的 45 条样本及边界调整，确认通过，同意签署 |",
         "",
@@ -2205,6 +2279,7 @@ def _eligibility_fixture() -> dict[str, Any]:
 
 def _manifest(
     *,
+    profile: DatasetBuildProfile,
     dataset_version: str,
     phase: int,
     cases: tuple[dict[str, Any], ...],
@@ -2225,8 +2300,8 @@ def _manifest(
         "case_count": len(cases),
         "cases_file": "cases.jsonl",
         "category_counts": dict(sorted(counts.items())),
-        "contract_identity": dict(CONTRACT_IDENTITY),
-        "created_at": CREATED_AT,
+        "contract_identity": dict(profile.contract_identity),
+        "created_at": profile.created_at,
         "dataset_sha256": _sha256_bytes(cases_bytes),
         "dataset_version": dataset_version,
         "evaluation_contract_version": (
@@ -2266,8 +2341,8 @@ def _manifest(
         "release_id": RELEASE_ID,
         "required_categories": sorted(counts),
         "resolver_version": RESOLVER_VERSION,
-        "review_revision": REVIEW_REVISION,
-        "review_revision_reason": REVIEW_REVISION_REASON,
+        "review_revision": profile.review_revision,
+        "review_revision_reason": profile.review_revision_reason,
         "review_file": "review-questions-zh.md",
         "review_sha256": _sha256_bytes(review_bytes),
         "runtime_resolution_schema_version": (
@@ -2277,7 +2352,7 @@ def _manifest(
     }
     if signoff_record_bytes is not None:
         manifest["signoff_record_file"] = (
-            PHASE3_SIGNOFF_RECORD_FILE
+            profile.signoff_record_file
         )
         manifest["signoff_record_sha256"] = _sha256_bytes(
             signoff_record_bytes
@@ -2307,6 +2382,7 @@ def _write_file(
 def _write_dataset(
     output_root: Path,
     *,
+    profile: DatasetBuildProfile,
     dataset_version: str,
     phase: int,
     cases: tuple[dict[str, Any], ...],
@@ -2329,6 +2405,7 @@ def _write_dataset(
         _signoff_record_markdown(
             dataset_version=dataset_version,
             signed_off_at=signed_off_at,
+            review_revision=profile.review_revision,
             cases_bytes=cases_bytes,
             review_bytes=review_bytes,
             parent_bytes=parent_bytes,
@@ -2340,6 +2417,7 @@ def _write_dataset(
         else None
     )
     manifest = _manifest(
+        profile=profile,
         dataset_version=dataset_version,
         phase=phase,
         cases=cases,
@@ -2381,7 +2459,7 @@ def _write_dataset(
     )
     if signoff_record_bytes is not None:
         _write_file(
-            root / PHASE3_SIGNOFF_RECORD_FILE,
+            root / profile.signoff_record_file,
             signoff_record_bytes,
             check_only=check_only,
         )
@@ -2396,6 +2474,7 @@ def _write_dataset(
 def build_datasets(
     output_root: Path,
     *,
+    profile: DatasetBuildProfile = _V010_PROFILE,
     check_only: bool = False,
 ) -> tuple[dict[str, Any], ...]:
     phase1 = _phase1_cases()
@@ -2416,7 +2495,8 @@ def build_datasets(
         raise RuntimeError("phase case counts are invalid")
     phase1_manifest = _write_dataset(
         output_root,
-        dataset_version=PHASE1_VERSION,
+        profile=profile,
+        dataset_version=profile.phase1_version,
         phase=1,
         cases=phase1,
         predecessor=None,
@@ -2429,11 +2509,12 @@ def build_datasets(
     )
     phase2_manifest = _write_dataset(
         output_root,
-        dataset_version=PHASE2_VERSION,
+        profile=profile,
+        dataset_version=profile.phase2_version,
         phase=2,
         cases=phase2,
         predecessor=(
-            PHASE1_VERSION,
+            profile.phase1_version,
             phase1_manifest["dataset_sha256"],
         ),
         notes=(
@@ -2445,21 +2526,17 @@ def build_datasets(
     )
     phase3_manifest = _write_dataset(
         output_root,
-        dataset_version=PHASE3_VERSION,
+        profile=profile,
+        dataset_version=profile.phase3_version,
         phase=3,
         cases=phase3,
         predecessor=(
-            PHASE2_VERSION,
+            profile.phase2_version,
             phase2_manifest["dataset_sha256"],
         ),
-        notes=(
-            "Phase 3：保留 35 条，新增 10 条修改、资格、安全与故障"
-            "边界，形成 45 条正式候选集。Francis 已签核审阅修订 4；"
-            "真实模型评测、人工逐条审阅、费用上限与 release 激活仍未完成，"
-            "不得直接通过发布门禁或激活 release。"
-        ),
+        notes=profile.phase3_notes,
         check_only=check_only,
-        signed_off_at=PHASE3_SIGNED_OFF_AT,
+        signed_off_at=profile.phase3_signed_off_at,
     )
     return (
         phase1_manifest,
@@ -2482,6 +2559,12 @@ def parse_args(argv: list[str] | None = None):
         action="store_true",
         help="只校验现有不可变产物，不写入",
     )
+    parser.add_argument(
+        "--profile",
+        choices=tuple(DATASET_PROFILES),
+        default=_V010_PROFILE.name,
+        help="不可变数据集构建 profile",
+    )
     return parser.parse_args(argv)
 
 
@@ -2490,6 +2573,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         manifests = build_datasets(
             args.output_root,
+            profile=DATASET_PROFILES[args.profile],
             check_only=args.check,
         )
     except (OSError, RuntimeError, ValueError) as exc:
