@@ -19151,3 +19151,25 @@ r5～r8 四个诊断/复验批次累计 245 次 provider attempts、费用
   科学与技术所属的色盲限报规则。
 - `make py-check py-test` 通过（831 项）；只读交接、政策问答、真实执行器与失败
   回归组合 56 项通过。
+
+## 572. 完成 r9 真实回答复验
+
+**日期与范围**：2026-12-29。部署具名专业规则收窄修复后，使用新批次
+`readonly-inquiry-20261229-pilot-r9` 重新生成 45 条真实回答；授权上限仍为
+`2,000,000 USD_MICRO / 304 attempts / 5,000,000 tokens`。
+
+### 结果
+
+- 45/45 机械门禁通过，`hard_gate=PASS`，`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`。
+- 62 次 provider attempts，总费用 `162,474 USD_MICRO`（约 0.162 美元）。
+- 模式路由准确率 100%，非法工具/写入操作 0，混合子问题遗漏 0，失败样本为空。
+- `ri-003` 实际回答现在只保留“计算机科学与技术等专业色盲考生限报”及其同一
+  规则内官方专业名单，不再包含“建筑学、城乡规划……等专业色盲、色弱考生限报”。
+- 不可变 EvalRun 已持久化：
+  `eval_7988d7ed579ac8e7c1669297227e828af25bea84c0706afa226dd07ce9207392`。
+- 中文人工审阅稿：
+  `data/eval/readonly-inquiry-20261229-pilot-r9/real-model-review-zh.md`。
+- 临时 LLM Gateway 已停止；目标 STAGING 与 PUBLISHED 基线均未变化。
+
+r5～r9 五个批次累计 307 次 provider attempts、费用 `810,451 USD_MICRO`
+（约 0.810 美元）。r9 是当前待人工审阅批次，r8 及更早批次保留为历史诊断证据。
