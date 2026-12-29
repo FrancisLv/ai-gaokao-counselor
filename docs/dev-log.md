@@ -19482,3 +19482,39 @@ release。
 - 现有版本化 release 激活入口仍只接受 `report-explain-eval-run-v2`，尚未接入
   `readonly-inquiry-eval-run-v1`。最终激活前需先确定并实现正式门禁证据衔接，
   不能把本次 EvalRun 伪装成旧 report-explain 证据，也不能复用旧 `v0.2.6` 签核。
+
+## 581. 版本化 release 激活接入只读查询证据配置
+
+**日期与范围**：2026-12-29。为支持只读查询 release 的正式激活，新增
+`READONLY_INQUIRY` 发布证据配置；保留原有 `REPORT_EXPLAIN` 五类证据路径不变。
+本轮不激活目标 release，不修改数据库 release 状态。
+
+### 实现
+
+- `eval/versioned_release.py` 新增 `validate_readonly_inquiry_eval`：校验
+  `readonly-inquiry-eval-run-v1` 的 schema、真实模型执行、已签核数据集、
+  目标 release、当前对话意图与报告解释契约、硬门禁、费用与人工审阅完整性。
+- 新增 `validate_readonly_inquiry_activation_evidence`，要求以下四项同时成立：
+  - 已签核算法 golden；
+  - 与目标 release 参数一致的算法分布门禁；
+  - 持久化只读查询真实 EvalRun；
+  - `versioned-readonly-inquiry-release-signoff-v1` 人工签核。
+- 只读查询 EvalRun 与分布门禁必须具有相同、非全零的 `git_sha` 且工作树干净；
+  EvalRun 的 Prompt/Schema/模型路由契约必须与目标 release 及当前代码一致。
+- 激活事务新增对目标 release 中 `m5b_conversation_intent` Prompt/Schema 的
+  ACTIVE 状态与 `profile` 模型路由校验，并继续校验报告解释契约、政策快照和
+  已持久化 EvalRun 数据库列与 payload 身份。
+- `scripts/versioned_release_cli.py` 新增
+  `activate-readonly-inquiry`；Makefile 新增
+  `versioned-release-activate-readonly`。激活操作仍写入同一
+  `runtime_release_operation`，证据引用使用 `READONLY_INQUIRY_EVAL`。
+- 新增 ADR-0132，并更新版本化 release Runbook、评测契约与现状矩阵。
+
+### 验证
+
+- `make py-check` 通过。
+- `make py-test` 通过：834 项通过，50 项需外部测试库按预期跳过。
+- 隔离测试库 `ai_gaokao_ticket2_test` 的版本化 release 集成回归 5/5 通过：
+  标准激活、只读查询激活、政策快照绑定、规则/省份复制及回滚均通过。
+- 新增单测覆盖合法只读查询激活、Git SHA 不一致、release 身份不一致、
+  签核证据哈希不一致和 CLI 必需参数。

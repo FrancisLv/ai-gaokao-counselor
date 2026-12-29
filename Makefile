@@ -31,7 +31,7 @@ SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import real-policy-snapshot-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
 .PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-v025-eval report-explain-eval-real readonly-inquiry-datasets readonly-inquiry-eval readonly-inquiry-phase1-eval readonly-inquiry-phase2-eval readonly-inquiry-phase3-eval readonly-inquiry-eval-real history-probability-eval \
         report-explain-v026-eval \
-        versioned-release-prepare versioned-release-activate versioned-release-rollback versioned-release-status
+        versioned-release-prepare versioned-release-activate versioned-release-activate-readonly versioned-release-rollback versioned-release-status
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -294,6 +294,23 @@ versioned-release-activate: api-py ## 校验五类证据后发布并切换 relea
 		--distribution-gate "$(DISTRIBUTION_GATE)" \
 		--report-explain-eval "$(REPORT_EXPLAIN_EVAL)" \
 		--real-model-baseline "$(REAL_MODEL_BASELINE)" \
+		--human-signoff "$(HUMAN_SIGNOFF)"
+
+versioned-release-activate-readonly: api-py ## 校验只读查询真实评测证据后发布并切换 release
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(RELEASE_ID)" || (echo '需设置 RELEASE_ID'; exit 1)
+	@test -n "$(ACTOR)" || (echo '需设置 ACTOR'; exit 1)
+	@test -n "$(ALGORITHM_GOLDEN)" || (echo '需设置 ALGORITHM_GOLDEN'; exit 1)
+	@test -n "$(DISTRIBUTION_GATE)" || (echo '需设置 DISTRIBUTION_GATE'; exit 1)
+	@test -n "$(READONLY_INQUIRY_EVAL)" || (echo '需设置 READONLY_INQUIRY_EVAL'; exit 1)
+	@test -n "$(HUMAN_SIGNOFF)" || (echo '需设置 HUMAN_SIGNOFF'; exit 1)
+	$(PY) scripts/manage_versioned_release.py activate-readonly-inquiry \
+		--dsn "$(DSN)" \
+		--release-id "$(RELEASE_ID)" \
+		--actor "$(ACTOR)" \
+		--algorithm-golden "$(ALGORITHM_GOLDEN)" \
+		--distribution-gate "$(DISTRIBUTION_GATE)" \
+		--readonly-inquiry-eval "$(READONLY_INQUIRY_EVAL)" \
 		--human-signoff "$(HUMAN_SIGNOFF)"
 
 versioned-release-rollback: api-py ## 追加回退记录到指定/上一个 release；需 DSN/ACTOR/REASON

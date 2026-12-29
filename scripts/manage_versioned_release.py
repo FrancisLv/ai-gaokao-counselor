@@ -55,6 +55,7 @@ from eval.versioned_release import (  # noqa: E402
     sha256_json,
     validate_activation_evidence,
     validate_algorithm_golden,
+    validate_readonly_inquiry_activation_evidence,
     validate_release_manifest,
     versioned_release_id,
 )
@@ -201,11 +202,11 @@ def _current_active_release_id(
     return str(row["release_id"]) if row is not None else None
 
 
-def _verify_persisted_report_explain_eval(
+def _verify_persisted_activation_eval(
     conn,
     *,
     release_id: str,
-    explain_ref: EvidenceRef,
+    eval_ref: EvidenceRef,
 ) -> None:
     row = conn.execute(
         """
@@ -214,32 +215,32 @@ def _verify_persisted_report_explain_eval(
         FROM eval_run_record
         WHERE eval_run_id = %s
         """,
-        (explain_ref.artifact_id,),
+        (eval_ref.artifact_id,),
     ).fetchone()
     if row is None:
         raise VersionedReleaseEvidenceError(
-            "report explain evaluation is not persisted"
+            "activation evaluation is not persisted"
         )
     try:
         record = verify_eval_run(dict(row["payload"]))
     except ValueError as exc:
         raise VersionedReleaseEvidenceError(
-            "persisted report explain evaluation is invalid"
+            "persisted activation evaluation is invalid"
         ) from exc
     if (
-        row["result_sha256"] != explain_ref.identity["result_sha256"]
+        row["result_sha256"] != eval_ref.identity["result_sha256"]
         or record.result_sha256
-        != explain_ref.identity["result_sha256"]
+        != eval_ref.identity["result_sha256"]
         or row["release_id"] != release_id
         or row["dataset_version"]
-        != explain_ref.identity["dataset_version"]
+        != eval_ref.identity["dataset_version"]
         or row["dataset_sha256"]
-        != explain_ref.identity["dataset_sha256"]
-        or row["git_sha"] != explain_ref.identity["git_sha"]
+        != eval_ref.identity["dataset_sha256"]
+        or row["git_sha"] != eval_ref.identity["git_sha"]
         or row["gate_status"] != "PASS"
     ):
         raise VersionedReleaseEvidenceError(
-            "persisted report explain evaluation identity mismatch"
+            "persisted activation evaluation identity mismatch"
         )
 
 
@@ -250,6 +251,7 @@ def _activation_payload(
 ) -> dict[str, Any]:
     return {
         "release_id": activation.release_id,
+        "evidence_profile": activation.evidence_profile,
         "probability_algorithm_version": (
             activation.runtime.probability_algorithm_version
         ),
@@ -546,16 +548,12 @@ def prepare_versioned_release(
     }
 
 
-def activate_versioned_release(
+def _activate_versioned_release(
     dsn: str,
     *,
     release_id: str,
     actor: str,
-    algorithm_golden: str | Path,
-    distribution_gate: str | Path,
-    report_explain_eval: str | Path,
-    real_model_baseline: str | Path,
-    human_signoff: str | Path,
+    evidence_loader,
 ) -> dict[str, Any]:
     actor_value = actor.strip()
     if not actor_value:
@@ -587,14 +585,9 @@ def activate_versioned_release(
             raise VersionedReleaseEvidenceError(
                 "target release runtime config is invalid"
             ) from exc
-        activation = validate_activation_evidence(
+        activation = evidence_loader(
             release_id=release_id,
             runtime=runtime,
-            algorithm_golden=algorithm_golden,
-            distribution_gate=distribution_gate,
-            report_explain_eval=report_explain_eval,
-            real_model_baseline=real_model_baseline,
-            human_signoff=human_signoff,
         )
         validate_release_manifest(
             release["manifest"],
@@ -602,10 +595,19 @@ def activate_versioned_release(
             manifest_sha256=release["manifest_sha256"],
             activation=activation,
         )
+        readonly_contract = next(
+            (
+                dict(ref.identity["contract"])
+                for ref in activation.refs
+                if ref.kind == "READONLY_INQUIRY_EVAL"
+            ),
+            None,
+        )
         verify_contract_records(
             conn,
             release_id=release_id,
             runtime=runtime,
+            readonly_inquiry_contract=readonly_contract,
         )
         try:
             verify_release_policy_snapshot(
@@ -618,15 +620,18 @@ def activate_versioned_release(
                 "target release policy snapshot does not match live "
                 "configuration"
             ) from exc
-        explain_ref = next(
+        eval_ref = next(
             ref
             for ref in activation.refs
-            if ref.kind == "REPORT_EXPLAIN_EVAL"
+            if ref.kind in {
+                "REPORT_EXPLAIN_EVAL",
+                "READONLY_INQUIRY_EVAL",
+            }
         )
-        _verify_persisted_report_explain_eval(
+        _verify_persisted_activation_eval(
             conn,
             release_id=release_id,
-            explain_ref=explain_ref,
+            eval_ref=eval_ref,
         )
         existing = conn.execute(
             """
@@ -752,6 +757,71 @@ def activate_versioned_release(
         "previous_release_id": previous_release_id,
         "replayed": False,
     }
+
+
+def activate_versioned_release(
+    dsn: str,
+    *,
+    release_id: str,
+    actor: str,
+    algorithm_golden: str | Path,
+    distribution_gate: str | Path,
+    report_explain_eval: str | Path,
+    real_model_baseline: str | Path,
+    human_signoff: str | Path,
+) -> dict[str, Any]:
+    def _load_evidence(
+        *,
+        release_id: str,
+        runtime: ReleaseRuntimeConfig,
+    ) -> ActivationEvidence:
+        return validate_activation_evidence(
+            release_id=release_id,
+            runtime=runtime,
+            algorithm_golden=algorithm_golden,
+            distribution_gate=distribution_gate,
+            report_explain_eval=report_explain_eval,
+            real_model_baseline=real_model_baseline,
+            human_signoff=human_signoff,
+        )
+    return _activate_versioned_release(
+        dsn,
+        release_id=release_id,
+        actor=actor,
+        evidence_loader=_load_evidence,
+    )
+
+
+def activate_readonly_inquiry_release(
+    dsn: str,
+    *,
+    release_id: str,
+    actor: str,
+    algorithm_golden: str | Path,
+    distribution_gate: str | Path,
+    readonly_inquiry_eval: str | Path,
+    human_signoff: str | Path,
+) -> dict[str, Any]:
+    def _load_evidence(
+        *,
+        release_id: str,
+        runtime: ReleaseRuntimeConfig,
+    ) -> ActivationEvidence:
+        return validate_readonly_inquiry_activation_evidence(
+            release_id=release_id,
+            runtime=runtime,
+            algorithm_golden=algorithm_golden,
+            distribution_gate=distribution_gate,
+            readonly_inquiry_eval=readonly_inquiry_eval,
+            human_signoff=human_signoff,
+        )
+
+    return _activate_versioned_release(
+        dsn,
+        release_id=release_id,
+        actor=actor,
+        evidence_loader=_load_evidence,
+    )
 
 
 def rollback_versioned_release(

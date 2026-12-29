@@ -18,6 +18,12 @@ from app.run_lifecycle.release_runtime import (
     ReleaseRuntimeConfigError,
     normalize_probability_parameters,
 )
+from app.run_lifecycle.conversation_intent import (
+    CONVERSATION_INTENT_PROMPT_KEY,
+    CONVERSATION_INTENT_PROMPT_VERSION,
+    CONVERSATION_INTENT_SCHEMA_KEY,
+    CONVERSATION_INTENT_SCHEMA_VERSION,
+)
 from app.run_lifecycle.report_explain_contract import (
     report_explain_contract_identity,
 )
@@ -27,6 +33,9 @@ from eval.policy_snapshot import (
     normalize_policy_snapshot,
     parse_release_policy_snapshot,
     policy_snapshot_sha256,
+)
+from eval.readonly_inquiry_eval import (
+    verify_readonly_inquiry_eval_run,
 )
 from eval.report_explain_eval import verify_report_explain_eval_run
 
@@ -41,6 +50,17 @@ REAL_MODEL_BASELINE_SCHEMA_VERSION = (
 RELEASE_SIGNOFF_SCHEMA_VERSION = (
     "versioned-report-release-signoff-v1"
 )
+READONLY_INQUIRY_EVAL_SCHEMA_VERSION = (
+    "readonly-inquiry-eval-run-v1"
+)
+READONLY_INQUIRY_EVALUATION_CONTRACT_VERSION = (
+    "readonly-inquiry-eval-v1"
+)
+READONLY_INQUIRY_RELEASE_SIGNOFF_SCHEMA_VERSION = (
+    "versioned-readonly-inquiry-release-signoff-v1"
+)
+ACTIVATION_PROFILE_REPORT_EXPLAIN = "REPORT_EXPLAIN"
+ACTIVATION_PROFILE_READONLY_INQUIRY = "READONLY_INQUIRY"
 _HEX_40 = re.compile(r"^[0-9a-f]{40}$")
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 _REQUIRED_ALGORITHM_COVERAGE = frozenset({
@@ -85,6 +105,7 @@ class ActivationEvidence:
     runtime: ReleaseRuntimeConfig
     refs: tuple[EvidenceRef, ...]
     evidence_bundle_sha256: str
+    evidence_profile: str = ACTIVATION_PROFILE_REPORT_EXPLAIN
 
 
 def sha256_bytes(value: bytes) -> str:
@@ -501,6 +522,199 @@ def validate_report_explain_eval(
     )
 
 
+def _readonly_inquiry_contract_identity(
+    runtime: ReleaseRuntimeConfig,
+) -> dict[str, str]:
+    explain = report_explain_contract_identity(
+        runtime.report_explain_contract_version
+    )
+    return {
+        "conversation_intent_prompt_key": (
+            CONVERSATION_INTENT_PROMPT_KEY
+        ),
+        "conversation_intent_prompt_version": (
+            CONVERSATION_INTENT_PROMPT_VERSION
+        ),
+        "conversation_intent_schema_key": (
+            CONVERSATION_INTENT_SCHEMA_KEY
+        ),
+        "conversation_intent_schema_version": (
+            CONVERSATION_INTENT_SCHEMA_VERSION
+        ),
+        "model_route_version": explain["model_route_version"],
+        "report_explain_answer_prompt_key": explain[
+            "answer_prompt_key"
+        ],
+        "report_explain_answer_prompt_version": explain[
+            "answer_prompt_version"
+        ],
+        "report_explain_answer_schema_key": explain[
+            "answer_schema_key"
+        ],
+        "report_explain_answer_schema_version": explain[
+            "answer_schema_version"
+        ],
+        "report_explain_plan_prompt_key": explain[
+            "plan_prompt_key"
+        ],
+        "report_explain_plan_prompt_version": explain[
+            "plan_prompt_version"
+        ],
+        "report_explain_plan_schema_key": explain[
+            "plan_schema_key"
+        ],
+        "report_explain_plan_schema_version": explain[
+            "plan_schema_version"
+        ],
+    }
+
+
+def validate_readonly_inquiry_eval(
+    eval_path: str | Path,
+    *,
+    release_id: str,
+    runtime: ReleaseRuntimeConfig,
+) -> EvidenceRef:
+    path = Path(eval_path)
+    payload = _read_json(path, "readonly inquiry evaluation")
+    try:
+        verify_readonly_inquiry_eval_run(payload)
+    except ValueError as exc:
+        raise VersionedReleaseEvidenceError(
+            "readonly inquiry evaluation integrity is invalid"
+        ) from exc
+    _require(
+        payload.get("schema_version")
+        == READONLY_INQUIRY_EVAL_SCHEMA_VERSION,
+        "readonly inquiry evaluation schema_version is unsupported",
+    )
+    execution = payload.get("execution")
+    dataset = payload.get("dataset")
+    contract = payload.get("contract")
+    metrics = payload.get("metrics")
+    code_identity = payload.get("code_identity")
+    _require(
+        isinstance(execution, Mapping)
+        and execution.get("execution_mode") == "REAL_MODEL",
+        "readonly inquiry evaluation must be REAL_MODEL",
+    )
+    _require(
+        isinstance(dataset, Mapping)
+        and dataset.get("owner_status") == "SIGNED_OFF"
+        and dataset.get("evaluation_contract_version")
+        == READONLY_INQUIRY_EVALUATION_CONTRACT_VERSION,
+        "readonly inquiry dataset must be SIGNED_OFF with v1 contract",
+    )
+    expected_contract = _readonly_inquiry_contract_identity(runtime)
+    _require(
+        contract == expected_contract,
+        "readonly inquiry evaluation contract does not match release",
+    )
+    _require(
+        payload.get("release_id") == release_id,
+        "readonly inquiry evaluation release_id does not match",
+    )
+    _require(
+        payload.get("hard_gate_status") == "PASS"
+        and payload.get("release_gate_status") == "PASS"
+        and payload.get("gate_status") == "PASS"
+        and payload.get("authoritative_quality") is True,
+        "readonly inquiry evaluation has not passed authoritative checks",
+    )
+    _require(
+        isinstance(metrics, Mapping)
+        and isinstance(metrics.get("case_count"), int)
+        and metrics["case_count"] >= 1
+        and metrics.get("case_passed_count")
+        == metrics["case_count"]
+        and isinstance(
+            metrics.get("human_answerable_case_count"),
+            int,
+        )
+        and metrics["human_answerable_case_count"] >= 1
+        and metrics.get("human_reviewed_count")
+        == metrics["human_answerable_case_count"]
+        and isinstance(
+            metrics.get("human_usefulness_rate"),
+            (int, float),
+        )
+        and not isinstance(
+            metrics.get("human_usefulness_rate"),
+            bool,
+        )
+        and float(metrics["human_usefulness_rate"]) >= 0.90,
+        "readonly inquiry evaluation lacks complete human review",
+    )
+    _require(
+        isinstance(code_identity, Mapping)
+        and code_identity.get("worktree_dirty") is False,
+        "readonly inquiry evaluation worktree must be clean",
+    )
+    git_sha = _hex(
+        code_identity.get("git_sha"),
+        40,
+        "readonly inquiry git_sha",
+    )
+    source_tree_sha = _hex(
+        code_identity.get("source_tree_sha256"),
+        64,
+        "readonly inquiry source_tree_sha256",
+    )
+    result_sha = _hex(
+        payload.get("result_sha256"),
+        64,
+        "readonly inquiry result_sha256",
+    )
+    eval_run_id = str(payload.get("eval_run_id") or "").strip()
+    _require(
+        eval_run_id == f"eval_{result_sha}",
+        "readonly inquiry eval_run_id is invalid",
+    )
+    dataset_version = str(dataset.get("version") or "").strip()
+    _require(
+        bool(dataset_version),
+        "readonly inquiry dataset version is required",
+    )
+    dataset_sha = _hex(
+        dataset.get("sha256"),
+        64,
+        "readonly inquiry dataset_sha256",
+    )
+    return EvidenceRef(
+        kind="READONLY_INQUIRY_EVAL",
+        artifact_id=eval_run_id,
+        sha256=_sha256_file(path),
+        identity={
+            "eval_run_id": eval_run_id,
+            "result_sha256": result_sha,
+            "release_id": release_id,
+            "dataset_version": dataset_version,
+            "dataset_sha256": dataset_sha,
+            "execution_mode": "REAL_MODEL",
+            "authoritative_quality": True,
+            "contract": expected_contract,
+            "git_sha": git_sha,
+            "source_tree_sha256": source_tree_sha,
+            "worktree_dirty": False,
+            "human_answerable_case_count": int(
+                metrics["human_answerable_case_count"]
+            ),
+            "human_reviewed_count": int(
+                metrics["human_reviewed_count"]
+            ),
+            "human_usefulness_rate": float(
+                metrics["human_usefulness_rate"]
+            ),
+            "provider_attempt_count_total": int(
+                metrics["provider_attempt_count_total"]
+            ),
+            "provider_cost_total_micro_usd": int(
+                metrics["provider_cost_total_micro_usd"]
+            ),
+        },
+    )
+
+
 def validate_real_model_baseline(
     baseline_path: str | Path,
     *,
@@ -692,6 +906,136 @@ def validate_activation_evidence(
         runtime=runtime,
         refs=all_refs,
         evidence_bundle_sha256=bundle_sha256,
+        evidence_profile=ACTIVATION_PROFILE_REPORT_EXPLAIN,
+    )
+
+
+def validate_readonly_inquiry_human_signoff(
+    signoff_path: str | Path,
+    *,
+    release_id: str,
+    runtime: ReleaseRuntimeConfig,
+    evidence_refs: tuple[EvidenceRef, ...],
+) -> EvidenceRef:
+    path = Path(signoff_path)
+    payload = _read_json(
+        path,
+        "readonly inquiry human signoff",
+    )
+    _require(
+        payload.get("schema_version")
+        == READONLY_INQUIRY_RELEASE_SIGNOFF_SCHEMA_VERSION,
+        "readonly inquiry signoff schema_version is unsupported",
+    )
+    _require(
+        payload.get("decision") == "APPROVED",
+        "readonly inquiry signoff decision must be APPROVED",
+    )
+    _require(
+        payload.get("release_id") == release_id,
+        "readonly inquiry signoff release_id does not match",
+    )
+    _require(
+        payload.get("probability_algorithm_version")
+        == runtime.probability_algorithm_version
+        and payload.get("probability_parameter_version")
+        == runtime.probability_parameter_version
+        and payload.get("report_explain_contract_version")
+        == runtime.report_explain_contract_version,
+        "readonly inquiry signoff runtime versions do not match release",
+    )
+    signed_by = str(payload.get("signed_by") or "").strip()
+    _require(
+        bool(signed_by),
+        "readonly inquiry signoff signed_by is required",
+    )
+    signed_at = _timestamp(
+        payload.get("signed_at"),
+        "readonly inquiry signoff signed_at",
+    )
+    expected_hashes = {
+        "algorithm_golden": next(
+            ref.sha256
+            for ref in evidence_refs
+            if ref.kind == "ALGORITHM_GOLDEN"
+        ),
+        "distribution_gate": next(
+            ref.sha256
+            for ref in evidence_refs
+            if ref.kind == "DISTRIBUTION_GATE"
+        ),
+        "readonly_inquiry_eval": next(
+            ref.sha256
+            for ref in evidence_refs
+            if ref.kind == "READONLY_INQUIRY_EVAL"
+        ),
+    }
+    _require(
+        payload.get("evidence_sha256") == expected_hashes,
+        "readonly inquiry signoff evidence hashes do not match",
+    )
+    return EvidenceRef(
+        kind="HUMAN_SIGNOFF",
+        artifact_id=f"{release_id}:{signed_by}",
+        sha256=_sha256_file(path),
+        identity={
+            "evidence_profile": (
+                ACTIVATION_PROFILE_READONLY_INQUIRY
+            ),
+            "decision": "APPROVED",
+            "release_id": release_id,
+            "signed_by": signed_by,
+            "signed_at": signed_at,
+            "evidence_sha256": expected_hashes,
+        },
+    )
+
+
+def validate_readonly_inquiry_activation_evidence(
+    *,
+    release_id: str,
+    runtime: ReleaseRuntimeConfig,
+    algorithm_golden: str | Path,
+    distribution_gate: str | Path,
+    readonly_inquiry_eval: str | Path,
+    human_signoff: str | Path,
+) -> ActivationEvidence:
+    golden = validate_algorithm_golden(
+        algorithm_golden,
+        runtime,
+    )
+    distribution = validate_distribution_gate(
+        distribution_gate,
+        runtime,
+        golden,
+    )
+    readonly_eval = validate_readonly_inquiry_eval(
+        readonly_inquiry_eval,
+        release_id=release_id,
+        runtime=runtime,
+    )
+    _require(
+        distribution.identity["git_sha"]
+        == readonly_eval.identity["git_sha"],
+        "algorithm and readonly inquiry evidence git_sha must match",
+    )
+    refs = (golden, distribution, readonly_eval)
+    signoff = validate_readonly_inquiry_human_signoff(
+        human_signoff,
+        release_id=release_id,
+        runtime=runtime,
+        evidence_refs=refs,
+    )
+    all_refs = (*refs, signoff)
+    bundle_sha256 = sha256_json(
+        [ref.payload() for ref in all_refs]
+    )
+    return ActivationEvidence(
+        release_id=release_id,
+        runtime=runtime,
+        refs=all_refs,
+        evidence_bundle_sha256=bundle_sha256,
+        evidence_profile=ACTIVATION_PROFILE_READONLY_INQUIRY,
     )
 
 
@@ -759,6 +1103,32 @@ def validate_release_manifest(
     manifest_sha256: str,
     activation: ActivationEvidence,
 ) -> None:
+    profile_refs = {
+        ACTIVATION_PROFILE_REPORT_EXPLAIN: frozenset({
+            "ALGORITHM_GOLDEN",
+            "DISTRIBUTION_GATE",
+            "REPORT_EXPLAIN_EVAL",
+            "REAL_MODEL_BASELINE",
+            "HUMAN_SIGNOFF",
+        }),
+        ACTIVATION_PROFILE_READONLY_INQUIRY: frozenset({
+            "ALGORITHM_GOLDEN",
+            "DISTRIBUTION_GATE",
+            "READONLY_INQUIRY_EVAL",
+            "HUMAN_SIGNOFF",
+        }),
+    }
+    expected_refs = profile_refs.get(activation.evidence_profile)
+    _require(
+        expected_refs is not None,
+        "release activation evidence profile is unsupported",
+    )
+    _require(
+        {
+            ref.kind for ref in activation.refs
+        } == expected_refs,
+        "release activation evidence kinds do not match profile",
+    )
     _require(
         isinstance(manifest, Mapping),
         "release manifest must be a JSON object",

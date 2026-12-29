@@ -51,6 +51,49 @@ class ManageVersionedReleaseTests(unittest.TestCase):
                     "/tmp/golden",
                 ])
 
+    def test_activate_readonly_inquiry_cli_requires_its_evidence_inputs(
+        self,
+    ):
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                RELEASE.parse_args([
+                    "activate-readonly-inquiry",
+                    "--dsn",
+                    "unused-dsn",
+                    "--release-id",
+                    "rel_vp_" + "a" * 24,
+                    "--actor",
+                    "Francis",
+                    "--algorithm-golden",
+                    "/tmp/golden",
+                    "--distribution-gate",
+                    "/tmp/distribution.json",
+                    "--readonly-inquiry-eval",
+                    "/tmp/readonly-eval.json",
+                ])
+
+        args = RELEASE.parse_args([
+            "activate-readonly-inquiry",
+            "--dsn",
+            "unused-dsn",
+            "--release-id",
+            "rel_vp_" + "a" * 24,
+            "--actor",
+            "Francis",
+            "--algorithm-golden",
+            "/tmp/golden",
+            "--distribution-gate",
+            "/tmp/distribution.json",
+            "--readonly-inquiry-eval",
+            "/tmp/readonly-eval.json",
+            "--human-signoff",
+            "/tmp/signoff.json",
+        ])
+        self.assertEqual(
+            args.command,
+            "activate-readonly-inquiry",
+        )
+
     def test_prepare_uses_current_v3_runtime_defaults(self):
         args = RELEASE.parse_args([
             "prepare",

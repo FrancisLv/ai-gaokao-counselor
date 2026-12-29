@@ -74,6 +74,47 @@
 }
 ```
 
+### 2.1 只读查询 release 的正式证据配置
+
+当 release 的主要变更是受控只读查询，激活时使用 `READONLY_INQUIRY` 配置。它
+保留算法 golden、分布门禁和人工签核，并用持久化的
+`readonly-inquiry-eval-run-v1` 替代 report-explain EvalRun 与旧基线状态：
+
+1. 已签核算法 golden；
+2. 与目标 release 参数一致、PASS 且工作树干净的分布门禁；
+3. 绑定目标 release、当前 Prompt/Schema 契约和对应数据集的
+   `readonly-inquiry-eval-run-v1`；
+4. `versioned-readonly-inquiry-release-signoff-v1` 人工签核。
+
+只读查询 EvalRun 必须满足：
+
+- `execution.execution_mode=REAL_MODEL`、数据集 `SIGNED_OFF`；
+- `hard_gate_status=PASS`、`release_gate_status=PASS`、
+  `authoritative_quality=true`；
+- 全部可人工判定样本均已审阅且人工有用率不低于 90%；
+- 已持久化到 `eval_run_record`，数据库列与 payload 身份一致；
+- 与分布门禁使用相同、非全零的 `git_sha`，且 `worktree_dirty=false`。
+
+人工签核格式：
+
+```json
+{
+  "schema_version": "versioned-readonly-inquiry-release-signoff-v1",
+  "decision": "APPROVED",
+  "release_id": "rel_vp_...",
+  "probability_algorithm_version": "weighted-hit-v2",
+  "probability_parameter_version": "weighted-hit-v2-defaults",
+  "report_explain_contract_version": "report-explain-v3",
+  "signed_by": "Francis",
+  "signed_at": "2026-12-29T18:30:00+08:00",
+  "evidence_sha256": {
+    "algorithm_golden": "<algorithm golden manifest.json SHA-256>",
+    "distribution_gate": "<distribution gate JSON SHA-256>",
+    "readonly_inquiry_eval": "<readonly inquiry EvalRun JSON SHA-256>"
+  }
+}
+```
+
 ## 3. 准备 STAGING release
 
 先完成算法 golden 签核和分布门禁报告，然后从当前有效的基础 release 准备新版：
@@ -240,6 +281,20 @@ make versioned-release-activate \
   HUMAN_SIGNOFF='/authorized/release-signoff.json'
 ```
 
+只读查询 release 使用独立入口，禁止把其 EvalRun 传入
+`REPORT_EXPLAIN_EVAL`：
+
+```bash
+make versioned-release-activate-readonly \
+  DSN='postgresql://...' \
+  RELEASE_ID='rel_vp_...' \
+  ACTOR='Francis' \
+  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.1' \
+  DISTRIBUTION_GATE='/authorized/history-probability-gate.json' \
+  READONLY_INQUIRY_EVAL='/authorized/readonly-inquiry-eval.json' \
+  HUMAN_SIGNOFF='/authorized/readonly-release-signoff.json'
+```
+
 `activate` 在一个事务内完成：
 
 1. 校验 release manifest 的 canonical hash 与内容哈希 `release_id`；
@@ -283,9 +338,12 @@ release：
 - golden/分布报告未签核、失败、finding 非零或身份不匹配；
 - `git_sha` 全零、工作树脏、算法分布与解释评测代码身份不一致，或实际阈值与
   golden/release 参数不一致；
-- 解释 EvalRun 为 `CONTRACT_STUB`、`authoritative_quality=false`、缺少人工审阅、
-  存在任何非 provider-backed 的可回答正常回答、未真实执行或未持久化；
+- 标准配置的解释 EvalRun 或只读查询配置的 EvalRun 为 `CONTRACT_STUB`、
+  `authoritative_quality=false`、缺少人工审阅、存在任何非 provider-backed 的
+  可回答正常回答、未真实执行或未持久化；
 - 真实基线仍为 `NOT_RUN` 或未引用同一 EvalRun；
+- 只读查询 EvalRun 与分布门禁的 `git_sha` 不一致，或目标 release 缺少 EvalRun
+  契约记录的对话意图 Prompt/Schema；
 - 人工签核缺失、驳回或任一证据文件哈希不匹配；
 - 目标 release 缺少/篡改契约 Prompt、Schema 或模型路由；
 - release manifest 与内容哈希 `release_id` 不一致。

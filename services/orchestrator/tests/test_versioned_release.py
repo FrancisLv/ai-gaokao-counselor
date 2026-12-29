@@ -280,6 +280,153 @@ def build_isolated_release_evidence(
     }
 
 
+def build_isolated_readonly_release_evidence(
+    root: Path,
+    *,
+    release_id: str = RELEASE_ID,
+    golden_dir: Path | None = None,
+    readonly_git_sha: str = "b" * 40,
+) -> dict[str, Path]:
+    from eval.readonly_inquiry_eval import (
+        build_contract_stub_outcomes,
+        build_readonly_inquiry_eval_run,
+        evaluate_readonly_inquiry_cases,
+        load_readonly_inquiry_eval_dataset,
+    )
+
+    runtime = _runtime()
+    common_root = root / "common"
+    common_root.mkdir(parents=True, exist_ok=True)
+    common = build_isolated_release_evidence(
+        common_root,
+        release_id=release_id,
+        golden_dir=golden_dir,
+        explain_git_sha=readonly_git_sha,
+    )
+    dataset = load_readonly_inquiry_eval_dataset(
+        ROOT
+        / "data"
+        / "golden"
+        / (
+            "readonly-inquiry-hunan-2025-v0.1.1-"
+            "rel_vp_235c2554254305a01f673ece"
+        )
+    )
+    manifest = dict(dataset.manifest)
+    manifest["release_id"] = release_id
+    binding = dict(manifest.get("binding") or {})
+    binding["target_release_id"] = release_id
+    manifest["binding"] = binding
+    dataset = replace(dataset, manifest=manifest)
+
+    deterministic_optional = {
+        "cross_year_reuse_boundary",
+        "mixed_cross_release_fail_closed",
+    }
+    stub = build_contract_stub_outcomes(dataset)
+    outcomes = {}
+    for case in dataset.cases:
+        case_id = case["case_id"]
+        expected = case["expected"]
+        provider_backed = bool(
+            expected["human_answerable"]
+            and stub[case_id].status == "ANSWERED"
+            and case["scenario"] not in deterministic_optional
+        )
+        outcomes[case_id] = replace(
+            stub[case_id],
+            provenance_execution_mode="REAL_MODEL",
+            provenance_source="test-readonly-real-runner-v1",
+            provider_backed=provider_backed,
+            provider_attempt_count=1 if provider_backed else 0,
+            model_call_count=1 if provider_backed else 0,
+            provider_cost_micro_usd=100 if provider_backed else 0,
+            latency_ms=100 if provider_backed else 10,
+            queue_ms=5,
+            active_execution_ms=90 if provider_backed else 5,
+            human_reviewed=expected["human_answerable"],
+            human_answer_quality_pass=(
+                True if expected["human_answerable"] else None
+            ),
+            human_action_clarity_pass=(
+                True
+                if expected["required_action_kinds"]
+                else None
+            ),
+        )
+    authorization = {
+        "confirmed_at": "2026-12-29T17:55:45+08:00",
+        "confirmed_by": "Francis",
+        "cost_limit_micro_usd": 100_000,
+    }
+    report = evaluate_readonly_inquiry_cases(
+        dataset,
+        outcomes,
+        execution_mode="REAL_MODEL",
+        cost_authorization=authorization,
+    )
+    contract = dataset.manifest["contract_identity"]
+    payload = build_readonly_inquiry_eval_run(
+        dataset,
+        report,
+        run_identity={
+            "git_sha": readonly_git_sha,
+            "source_tree_sha256": "e" * 64,
+            "worktree_dirty": False,
+            "release_id": release_id,
+            "environment": "isolated-test",
+            "hardware_profile": "test",
+            "python_version": "3.11",
+            **contract,
+        },
+        generated_at=datetime.now(timezone.utc).replace(
+            microsecond=0
+        ).isoformat(),
+        cost_authorization=authorization,
+    )
+    eval_path = root / "readonly-inquiry-real-eval.json"
+    _write_json(eval_path, payload)
+    signoff_path = root / "readonly-release-signoff.json"
+    _write_json(
+        signoff_path,
+        {
+            "schema_version": (
+                "versioned-readonly-inquiry-release-signoff-v1"
+            ),
+            "decision": "APPROVED",
+            "release_id": release_id,
+            "probability_algorithm_version": (
+                runtime.probability_algorithm_version
+            ),
+            "probability_parameter_version": (
+                runtime.probability_parameter_version
+            ),
+            "report_explain_contract_version": (
+                runtime.report_explain_contract_version
+            ),
+            "signed_by": "Francis",
+            "signed_at": "2026-12-29T18:30:00+08:00",
+            "evidence_sha256": {
+                "algorithm_golden": _sha256(
+                    common["algorithm_golden"] / "manifest.json"
+                ),
+                "distribution_gate": _sha256(
+                    common["distribution_gate"]
+                ),
+                "readonly_inquiry_eval": _sha256(
+                    eval_path
+                ),
+            },
+        },
+    )
+    return {
+        "algorithm_golden": common["algorithm_golden"],
+        "distribution_gate": common["distribution_gate"],
+        "readonly_inquiry_eval": eval_path,
+        "human_signoff": signoff_path,
+    }
+
+
 class VersionedReleaseEvidenceTests(unittest.TestCase):
     def test_release_manifest_id_is_content_addressed(self):
         from eval.versioned_release import (
@@ -378,6 +525,108 @@ class VersionedReleaseEvidenceTests(unittest.TestCase):
             activation.evidence_bundle_sha256,
             r"^[0-9a-f]{64}$",
         )
+
+    def test_matching_readonly_inquiry_evidence_passes_activation_gate(
+        self,
+    ):
+        from eval.versioned_release import (
+            validate_readonly_inquiry_activation_evidence,
+        )
+
+        runtime = _runtime()
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = build_isolated_readonly_release_evidence(
+                Path(directory)
+            )
+            activation = (
+                validate_readonly_inquiry_activation_evidence(
+                    release_id=RELEASE_ID,
+                    runtime=runtime,
+                    **evidence,
+                )
+            )
+
+        self.assertEqual(activation.release_id, RELEASE_ID)
+        self.assertEqual(
+            activation.evidence_profile,
+            "READONLY_INQUIRY",
+        )
+        self.assertEqual(
+            {ref.kind for ref in activation.refs},
+            {
+                "ALGORITHM_GOLDEN",
+                "DISTRIBUTION_GATE",
+                "READONLY_INQUIRY_EVAL",
+                "HUMAN_SIGNOFF",
+            },
+        )
+        self.assertRegex(
+            activation.evidence_bundle_sha256,
+            r"^[0-9a-f]{64}$",
+        )
+
+    def test_readonly_inquiry_activation_fails_closed_for_identity_mismatch(
+        self,
+    ):
+        from eval.versioned_release import (
+            VersionedReleaseEvidenceError,
+            validate_readonly_inquiry_activation_evidence,
+        )
+
+        runtime = _runtime()
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = build_isolated_readonly_release_evidence(
+                Path(directory),
+                readonly_git_sha="c" * 40,
+            )
+            with self.assertRaisesRegex(
+                VersionedReleaseEvidenceError,
+                "git_sha",
+            ):
+                validate_readonly_inquiry_activation_evidence(
+                    release_id=RELEASE_ID,
+                    runtime=runtime,
+                    **evidence,
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            other_release = "rel_vp_" + "f" * 24
+            evidence = build_isolated_readonly_release_evidence(
+                Path(directory),
+                release_id=other_release,
+            )
+            with self.assertRaisesRegex(
+                VersionedReleaseEvidenceError,
+                "release_id",
+            ):
+                validate_readonly_inquiry_activation_evidence(
+                    release_id=RELEASE_ID,
+                    runtime=runtime,
+                    **evidence,
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = build_isolated_readonly_release_evidence(
+                Path(directory)
+            )
+            signoff = json.loads(
+                evidence["human_signoff"].read_text(
+                    encoding="utf-8"
+                )
+            )
+            signoff["evidence_sha256"][
+                "readonly_inquiry_eval"
+            ] = "0" * 64
+            _write_json(evidence["human_signoff"], signoff)
+            with self.assertRaisesRegex(
+                VersionedReleaseEvidenceError,
+                "signoff evidence hashes",
+            ):
+                validate_readonly_inquiry_activation_evidence(
+                    release_id=RELEASE_ID,
+                    runtime=runtime,
+                    **evidence,
+                )
 
     def test_activation_fails_closed_for_unsigned_fixture_or_mismatch(self):
         from eval.versioned_release import (

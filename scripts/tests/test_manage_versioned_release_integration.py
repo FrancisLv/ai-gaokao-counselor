@@ -24,6 +24,7 @@ for path in (
         sys.path.insert(0, str(path))
 
 from manage_versioned_release import (  # noqa: E402
+    activate_readonly_inquiry_release,
     activate_versioned_release,
     prepare_versioned_release,
     release_status,
@@ -31,6 +32,7 @@ from manage_versioned_release import (  # noqa: E402
 )
 from run_lifecycle_support import RunLifecyclePostgresTest  # noqa: E402
 from test_versioned_release import (  # noqa: E402
+    build_isolated_readonly_release_evidence,
     build_isolated_release_evidence,
 )
 
@@ -212,6 +214,24 @@ class VersionedReleaseOperationIntegrationTests(
             )
             await conn.execute(
                 """
+                INSERT INTO llm_role_route (
+                    release_id, role, route_version,
+                    primary_model_id, fallback_model_ids,
+                    max_output_tokens, timeout_ms, max_attempts,
+                    price_table_version, requires_response_schema,
+                    allowed_data_classes, allow_result_cache
+                ) VALUES (
+                    %s, 'profile',
+                    'profile-intent-deepseek-v1',
+                    'deepseek-v4-pro', ARRAY['deepseek-flash'],
+                    4096, 20000, 2, 'test-price-v1', TRUE,
+                    ARRAY['PUBLIC_DATA', 'PRINCIPAL_DATA'], FALSE
+                )
+                """,
+                (base_release_id,),
+            )
+            await conn.execute(
+                """
                 INSERT INTO llm_prompt_template (
                     release_id, prompt_template_key,
                     prompt_template_version, system_template,
@@ -222,6 +242,32 @@ class VersionedReleaseOperationIntegrationTests(
                 )
                 """,
                 (base_release_id, "a" * 64),
+            )
+            await conn.execute(
+                """
+                INSERT INTO llm_prompt_template (
+                    release_id, prompt_template_key,
+                    prompt_template_version, system_template,
+                    user_template, template_sha256
+                ) VALUES (
+                    %s, 'm5b_conversation_intent', 'v7',
+                    'intent system', 'intent user', %s
+                )
+                """,
+                (base_release_id, "b" * 64),
+            )
+            await conn.execute(
+                """
+                INSERT INTO llm_response_schema (
+                    release_id, response_schema_key,
+                    response_schema_version, schema_json,
+                    schema_sha256
+                ) VALUES (
+                    %s, 'm5b_conversation_intent_v1', 'v6',
+                    '{"type":"object"}'::jsonb, %s
+                )
+                """,
+                (base_release_id, "c" * 64),
             )
         finally:
             await conn.close()
@@ -262,6 +308,28 @@ class VersionedReleaseOperationIntegrationTests(
         )
         eval_payload = json.loads(
             evidence["report_explain_eval"].read_text(
+                encoding="utf-8"
+            )
+        )
+        await persist_eval_run(self.dsn, eval_payload)
+        return evidence
+
+    async def _persist_isolated_readonly_release_evidence(
+        self,
+        *,
+        root: Path,
+        release_id: str,
+        golden_dir: Path,
+    ) -> dict[str, Path]:
+        from eval.eval_run import persist_eval_run
+
+        evidence = build_isolated_readonly_release_evidence(
+            root,
+            release_id=release_id,
+            golden_dir=golden_dir,
+        )
+        eval_payload = json.loads(
+            evidence["readonly_inquiry_eval"].read_text(
                 encoding="utf-8"
             )
         )
@@ -448,6 +516,88 @@ class VersionedReleaseOperationIntegrationTests(
                     ("ACTIVATE", target_release_id),
                     ("ROLLBACK", base_release_id),
                 ],
+            )
+
+    async def test_readonly_inquiry_activate_and_rollback(self):
+        base_release_id = await self._seed_base_llm_release(
+            release_id="rel-readonly-base",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            golden_dir = (
+                root / "history-probability-hunan-2025-v0.1.1"
+            )
+            shutil.copytree(
+                ROOT
+                / "data"
+                / "golden"
+                / "history-probability-hunan-2025-v0.1.1-draft",
+                golden_dir,
+            )
+            manifest_path = golden_dir / "manifest.json"
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8")
+            )
+            manifest["dataset_version"] = golden_dir.name
+            manifest["owner_status"] = "SIGNED_OFF"
+            manifest["signed_off_at"] = (
+                "2026-12-25T18:00:00+08:00"
+            )
+            manifest_path.write_text(
+                json.dumps(
+                    manifest,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            prepared = prepare_versioned_release(
+                self.dsn,
+                base_release_id=base_release_id,
+                actor="Francis-test",
+                algorithm_golden=golden_dir,
+            )
+            target_release_id = prepared["release_id"]
+            evidence = (
+                await self._persist_isolated_readonly_release_evidence(
+                    root=root,
+                    release_id=target_release_id,
+                    golden_dir=golden_dir,
+                )
+            )
+            activated = activate_readonly_inquiry_release(
+                self.dsn,
+                release_id=target_release_id,
+                actor="Francis-test",
+                **evidence,
+            )
+
+            self.assertEqual(
+                activated["evidence_profile"],
+                "READONLY_INQUIRY",
+            )
+            self.assertEqual(
+                release_status(self.dsn)["active_release_id"],
+                target_release_id,
+            )
+            self.assertIn(
+                "READONLY_INQUIRY_EVAL",
+                {
+                    ref["kind"]
+                    for ref in activated["evidence_refs"]
+                },
+            )
+
+            rolled_back = rollback_versioned_release(
+                self.dsn,
+                actor="Francis-test",
+                reason="readonly activation rollback drill",
+            )
+            self.assertEqual(
+                rolled_back["release_id"],
+                base_release_id,
             )
 
     async def test_policy_snapshot_prepare_activate_and_rollback(self):

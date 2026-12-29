@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 数据集与评测门禁已实现；Phase 3 45 条已签核，r10 真实模型评测与人工审阅通过，目标 release 激活尚未完成 |
+| 状态 | 数据集与评测门禁已实现；Phase 3 45 条已签核，r10 真实模型评测与人工审阅通过，只读查询激活证据配置已接入，待最终激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -325,7 +325,8 @@ data/golden/
   `authoritative_quality=true`，31/31 可人工判定回答通过，57 次 provider
   attempts，费用 `148,367 USD_MICRO`。
 - 目标 STAGING release `rel_vp_235c2554254305a01f673ece` 尚未激活，active
-  release 仍为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`。现有版本化 release 激活入口
-  只接受 `report-explain-eval-run-v2`，尚未接入
-  `readonly-inquiry-eval-run-v1`；最终激活前必须先明确并落地对应门禁证据策略，
-  不得用 `CONTRACT_STUB` 或旧 `v0.2.6` 签核替代。
+  release 仍为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`。版本化 release 激活现已增加
+  `READONLY_INQUIRY` 证据配置和显式
+  `activate-readonly-inquiry` 入口，正式校验算法 golden、分布门禁、持久化
+  `readonly-inquiry-eval-run-v1`、目标 release 契约与人工签核；不得用
+  `CONTRACT_STUB` 或旧 `v0.2.6` 签核替代。

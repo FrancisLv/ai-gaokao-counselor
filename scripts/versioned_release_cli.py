@@ -10,6 +10,7 @@ import sys
 import psycopg
 
 from manage_versioned_release import (
+    activate_readonly_inquiry_release,
     activate_versioned_release,
     prepare_versioned_release,
     release_status,
@@ -92,6 +93,36 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         required=True,
     )
 
+    activate_readonly = subparsers.add_parser(
+        "activate-readonly-inquiry",
+        help=(
+            "校验只读查询真实评测证据后发布并切换到目标 release"
+        ),
+    )
+    activate_readonly.add_argument("--dsn", required=True)
+    activate_readonly.add_argument("--release-id", required=True)
+    activate_readonly.add_argument("--actor", required=True)
+    activate_readonly.add_argument(
+        "--algorithm-golden",
+        type=Path,
+        required=True,
+    )
+    activate_readonly.add_argument(
+        "--distribution-gate",
+        type=Path,
+        required=True,
+    )
+    activate_readonly.add_argument(
+        "--readonly-inquiry-eval",
+        type=Path,
+        required=True,
+    )
+    activate_readonly.add_argument(
+        "--human-signoff",
+        type=Path,
+        required=True,
+    )
+
     rollback = subparsers.add_parser(
         "rollback",
         help="追加回退操作，不修改历史 release、run 或报告",
@@ -139,6 +170,16 @@ def main(argv: list[str] | None = None) -> int:
                 distribution_gate=args.distribution_gate,
                 report_explain_eval=args.report_explain_eval,
                 real_model_baseline=args.real_model_baseline,
+                human_signoff=args.human_signoff,
+            )
+        elif args.command == "activate-readonly-inquiry":
+            result = activate_readonly_inquiry_release(
+                args.dsn,
+                release_id=args.release_id,
+                actor=args.actor,
+                algorithm_golden=args.algorithm_golden,
+                distribution_gate=args.distribution_gate,
+                readonly_inquiry_eval=args.readonly_inquiry_eval,
                 human_signoff=args.human_signoff,
             )
         elif args.command == "rollback":

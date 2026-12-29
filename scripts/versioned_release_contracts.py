@@ -1,7 +1,7 @@
 """版本化 release 的 Prompt、Schema 与模型路由注册和校验。"""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from psycopg.types.json import Jsonb
 
@@ -81,6 +81,7 @@ def verify_contract_records(
     *,
     release_id: str,
     runtime: ReleaseRuntimeConfig,
+    readonly_inquiry_contract: Mapping[str, str] | None = None,
 ) -> None:
     contract = report_explain_prompt_contract(
         runtime.report_explain_contract_version
@@ -164,6 +165,84 @@ def verify_contract_records(
     ):
         raise VersionedReleaseEvidenceError(
             "release report_explain route is missing or mismatched"
+        )
+    if readonly_inquiry_contract is None:
+        return
+    key = str(
+        readonly_inquiry_contract.get(
+            "conversation_intent_prompt_key"
+        )
+        or ""
+    ).strip()
+    version = str(
+        readonly_inquiry_contract.get(
+            "conversation_intent_prompt_version"
+        )
+        or ""
+    ).strip()
+    prompt_row = conn.execute(
+        """
+        SELECT template_sha256
+        FROM llm_prompt_template
+        WHERE release_id = %s
+          AND prompt_template_key = %s
+          AND prompt_template_version = %s
+          AND status = 'ACTIVE'
+          AND revoked_at IS NULL
+        """,
+        (release_id, key, version),
+    ).fetchone()
+    if prompt_row is None:
+        raise VersionedReleaseEvidenceError(
+            "release conversation intent prompt is missing or inactive: "
+            f"{key}@{version}"
+        )
+    schema_key = str(
+        readonly_inquiry_contract.get(
+            "conversation_intent_schema_key"
+        )
+        or ""
+    ).strip()
+    schema_version = str(
+        readonly_inquiry_contract.get(
+            "conversation_intent_schema_version"
+        )
+        or ""
+    ).strip()
+    schema_row = conn.execute(
+        """
+        SELECT schema_sha256
+        FROM llm_response_schema
+        WHERE release_id = %s
+          AND response_schema_key = %s
+          AND response_schema_version = %s
+          AND status = 'ACTIVE'
+          AND revoked_at IS NULL
+        """,
+        (release_id, schema_key, schema_version),
+    ).fetchone()
+    if schema_row is None:
+        raise VersionedReleaseEvidenceError(
+            "release conversation intent schema is missing or inactive: "
+            f"{schema_key}@{schema_version}"
+        )
+    profile_route = conn.execute(
+        """
+        SELECT route_version
+        FROM llm_role_route
+        WHERE release_id = %s
+          AND role = 'profile'
+        """,
+        (release_id,),
+    ).fetchone()
+    if (
+        profile_route is None
+        or not str(
+            profile_route["route_version"] or ""
+        ).strip()
+    ):
+        raise VersionedReleaseEvidenceError(
+            "release profile route is missing"
         )
 
 
