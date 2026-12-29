@@ -19362,7 +19362,7 @@ release。
 - 新候选集 `owner_status=PENDING_SIGNOFF`、`review_revision=5`，manifest
   明确记录 v7/v6 契约；原 v0.1.0 签核目录未修改。
 - `_STAGE_SPECS` 增加新版本识别，`make readonly-inquiry-datasets` 同时校验
-  v0.1.0 和 v0.1.1-draft；未签核版本仍不得进入绑定脚本。
+  v0.1.0、v0.1.1-draft 和 v0.1.1；未签核版本仍不得进入绑定脚本。
 
 ### 验证
 
@@ -19373,3 +19373,29 @@ release。
 - `run_readonly_inquiry_eval.py --fixture` 输出
   `hard_gate=PASS / release_gate=BLOCKED_CONTRACT_ONLY`。
 - `make py-check py-test` 通过；旧 v0.1.0 不可变校验通过。
+
+## 578. 签核并绑定 v0.1.1 目标 STAGING 评测集
+
+**日期与范围**：2026-12-29。Francis 确认签核复用 45 条样本的 v0.1.1 复验版。
+本轮完成正式签核、目标 STAGING 绑定和只读预检，不调用真实模型、不激活 release。
+
+### 签核与绑定
+
+- 正式版本：`readonly-inquiry-hunan-2025-v0.1.1`；
+- 签核时间：`2026-12-29T17:49:17+08:00`；
+- `owner_status=SIGNED_OFF`，`review_revision=5`，样本与 v0.1.0 逐字节一致；
+- 契约：`m5b_conversation_intent@v7` /
+  `m5b_conversation_intent_v1@v6`；
+- 绑定目录：
+  `data/golden/readonly-inquiry-hunan-2025-v0.1.1-rel_vp_235c2554254305a01f673ece`；
+- 绑定 45 条样本全部保留，`policy_evidence_mismatch_count=0`。
+
+### 预检与执行计划
+
+- 目标 release：`rel_vp_235c2554254305a01f673ece`，状态仍为 `STAGING`；
+- 目标 Prompt/Schema、`report_explain` 路由、embedding 身份预检通过；
+- 无费用计划：45 条（40 `QUERY`、5 `CONFIRM_HANDOFF`），38 条可能调用模型，
+  provider attempts 上限 304；
+- `run_readonly_inquiry_eval.py --fixture` 输出
+  `hard_gate=PASS / release_gate=BLOCKED_CONTRACT_ONLY`；
+- 尚未执行真实模型批次，也未产生费用。

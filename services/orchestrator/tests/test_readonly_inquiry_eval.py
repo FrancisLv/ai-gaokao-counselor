@@ -16,6 +16,7 @@ from eval.readonly_inquiry_eval import (
     PHASE2_DATASET,
     PHASE2_DATASET_V011_DRAFT,
     PHASE3_DATASET,
+    PHASE3_DATASET_V011,
     PHASE3_DATASET_V011_DRAFT,
     build_contract_stub_outcomes,
     build_readonly_inquiry_eval_run,
@@ -158,6 +159,39 @@ class ReadonlyInquiryDatasetTests(unittest.TestCase):
         self.assertEqual(
             datasets[PHASE2_DATASET_V011_DRAFT].cases[:10],
             datasets[PHASE1_DATASET_V011_DRAFT].cases,
+        )
+
+        signed = load_readonly_inquiry_eval_dataset(
+            GOLDEN / PHASE3_DATASET_V011
+        )
+        self.assertEqual(
+            signed.manifest["owner_status"],
+            "SIGNED_OFF",
+        )
+        self.assertEqual(
+            signed.manifest["contract_identity"][
+                "conversation_intent_prompt_version"
+            ],
+            "v7",
+        )
+        self.assertEqual(
+            signed.manifest["contract_identity"][
+                "conversation_intent_schema_version"
+            ],
+            "v6",
+        )
+        self.assertEqual(
+            signed.cases,
+            phase3.cases,
+        )
+        signoff_path = (
+            GOLDEN
+            / PHASE3_DATASET_V011
+            / signed.manifest["signoff_record_file"]
+        )
+        self.assertEqual(
+            signed.manifest["signoff_record_sha256"],
+            hashlib.sha256(signoff_path.read_bytes()).hexdigest(),
         )
 
     def test_three_stage_datasets_have_expected_counts_and_inheritance(self):

@@ -80,6 +80,7 @@ class DatasetBuildProfile:
     phase3_signed_off_at: str | None
     phase3_notes: str
     signoff_record_file: str = "signoff-record.md"
+    signoff_scope_note: str = ""
 
 
 _V010_PROFILE = DatasetBuildProfile(
@@ -127,9 +128,34 @@ _V011_DRAFT_PROFILE = DatasetBuildProfile(
         "与 release 激活仍未完成。"
     ),
 )
+_V011_SIGNED_PROFILE = DatasetBuildProfile(
+    name="v0.1.1",
+    phase1_version=_V011_DRAFT_PROFILE.phase1_version,
+    phase2_version=_V011_DRAFT_PROFILE.phase2_version,
+    phase3_version="readonly-inquiry-hunan-2025-v0.1.1",
+    contract_identity=dict(_CURRENT_CONTRACT_IDENTITY),
+    created_at=_V011_DRAFT_PROFILE.created_at,
+    review_revision=_V011_DRAFT_PROFILE.review_revision,
+    review_revision_reason=(
+        _V011_DRAFT_PROFILE.review_revision_reason
+    ),
+    phase3_signed_off_at="2026-12-29T17:49:17+08:00",
+    phase3_notes=(
+        "Phase 3：复用 v0.1.0 的 45 条样本，仅同步当前意图契约 "
+        "v7/v6，形成 v0.1.1 正式候选集。Francis 已签核审阅修订 5；"
+        "真实模型评测、人工逐条审阅、费用上限与 release 激活仍未完成，"
+        "不得直接通过发布门禁或激活 release。"
+    ),
+    signoff_scope_note=(
+        "本次 v0.1.1 复用 v0.1.0 的 45 条问题与预期边界，仅将意图契约"
+        "同步为 `m5b_conversation_intent@v7` / "
+        "`m5b_conversation_intent_v1@v6`，用于修复后的真实模型复验。"
+    ),
+)
 DATASET_PROFILES = {
     _V010_PROFILE.name: _V010_PROFILE,
     _V011_DRAFT_PROFILE.name: _V011_DRAFT_PROFILE,
+    _V011_SIGNED_PROFILE.name: _V011_SIGNED_PROFILE,
 }
 
 _STANDARD_FORBIDDEN = (
@@ -2195,6 +2221,7 @@ def _signoff_record_markdown(
     dataset_version: str,
     signed_off_at: str,
     review_revision: int,
+    extra_scope_note: str = "",
     cases_bytes: bytes,
     review_bytes: bytes,
     parent_bytes: bytes,
@@ -2207,6 +2234,11 @@ def _signoff_record_markdown(
     )
     predecessor_sha = (
         predecessor[1] if predecessor else ""
+    )
+    extra_scope_lines = (
+        [f"- {extra_scope_note}"]
+        if extra_scope_note
+        else []
     )
     lines = [
         "# 受控只读查询评测集 Phase 3 签核记录",
@@ -2226,6 +2258,7 @@ def _signoff_record_markdown(
         "",
         "- 45 条样本：10 条报告解释、10 条独立政策问答、15 条混合只读查询、"
         "10 条修改/资格/安全/故障边界；",
+        *extra_scope_lines,
         "- 用户问题默认使用账号级高考年份与 3+1+2 选科，用户不再重复填写年份；",
         "- `ri-003` 按“学校明确且账号高考年份可用”自动解析适用域；",
         "- `ri-039` 跨年混合查询以 `ANSWERED` 明确说明不能直接套用往年规则；",
@@ -2406,6 +2439,7 @@ def _write_dataset(
             dataset_version=dataset_version,
             signed_off_at=signed_off_at,
             review_revision=profile.review_revision,
+            extra_scope_note=profile.signoff_scope_note,
             cases_bytes=cases_bytes,
             review_bytes=review_bytes,
             parent_bytes=parent_bytes,

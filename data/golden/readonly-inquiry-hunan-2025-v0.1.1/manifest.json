@@ -1,0 +1,60 @@
+{
+  "case_count": 45,
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "boundary": 10,
+    "mixed_readonly": 15,
+    "policy_qa": 10,
+    "report_explanation": 10
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v6",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2026-12-29T17:42:00+08:00",
+  "dataset_sha256": "41559a7707be64f5f32dcdd2bf434b84110a0aff43d0df15411b44c09d87b4df",
+  "dataset_version": "readonly-inquiry-hunan-2025-v0.1.1",
+  "evaluation_contract_version": "readonly-inquiry-eval-v1",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "06d19f6d67cb8fe137ffb827a6fcd85a7b2060b4626b9c4157672764391abdcc",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "1b316bddaf95b9e107fc2dda2e78c3d468d5fc0d84a8704ab81a14d2d2543ab0"
+  },
+  "immutable": true,
+  "notes": "Phase 3：复用 v0.1.0 的 45 条样本，仅同步当前意图契约 v7/v6，形成 v0.1.1 正式候选集。Francis 已签核审阅修订 5；真实模型评测、人工逐条审阅、费用上限与 release 激活仍未完成，不得直接通过发布门禁或激活 release。",
+  "owner": "Francis",
+  "owner_status": "SIGNED_OFF",
+  "phase": 3,
+  "predecessor_dataset_sha256": "27c12e93f4a6496c9db123beb43e3e9e6340b0206697de1a185e250a04f1f9a7",
+  "predecessor_dataset_version": "readonly-inquiry-hunan-2025-v0.1.1-phase2-draft",
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "required_categories": [
+    "boundary",
+    "mixed_readonly",
+    "policy_qa",
+    "report_explanation"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_revision": 5,
+  "review_revision_reason": "r9 审阅后复验版：同步 conversation intent 到 v7/v6，复用 45 条已审阅样本进入新一轮真实模型复验；待 Francis 审阅签核后再绑定目标 release。",
+  "review_sha256": "f80610e4fd6b74055ab70df85554e3bfb705e1125a3716cdc3cfb8fc7870678f",
+  "runtime_resolution_schema_version": 1,
+  "signed_off_at": "2026-12-29T17:49:17+08:00",
+  "signoff_record_file": "signoff-record.md",
+  "signoff_record_sha256": "f10d084df2585f513e58503285f3544b467a1b003ed613e58bc4b69709b7c02e"
+}
