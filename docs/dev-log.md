@@ -19276,3 +19276,33 @@ attempts 与 token 授权。
   `test_readonly_inquiry_eval_failure_regressions` 组合 43 项通过。
 - 已重启本机 `orchestrator` release 服务，监听端口 `9100` 恢复；目标 STAGING
   与 PUBLISHED release 状态未改变。
+
+## 575. 混合跨年问题保留报告分档且不再展示章程正文
+
+**日期与范围**：2026-12-29。Francis 要求把 r9 第 34 条与第 8 条一起收口：
+混合问题“为什么北京工业大学 203 专业组属于稳档，往年招生章程的限制可以直接
+套用吗？”应保留“稳档”报告解释，但不能继续展示 2025 年招生章程正文。本轮不
+调用真实模型，不修改评测数据或 release。
+
+### 根因与修复
+
+- 混合回答虽然已在跨年提示前保留报告分档骨架，但仍把检索到的 policy facts
+  交给模型和确定性回退，导致提示后继续附带“外语单科”“都柏林学院”等正文。
+- `ReportExplanationAgent` 在混合编排入口统一识别纯跨年复用边界，照常执行报告
+  概览、候选解释包和绑定政策检索三项工具并保留轨迹，然后直接返回边界答案，
+  不进入模型规划或回答，也不生成或引用 `policy.evidence.*`。
+- 外层只读投影继续补齐报告分档骨架；最终只包含报告分档解释、跨年边界和安全
+  边界，不包含当前年章程正文。确定性政策回退也增加了同一保护，避免其他路径
+  再次把章程正文拼回跨年回答。
+
+### 验证
+
+- 先补混合跨年红灯用例，精确复现 r9 第 34 条的“稳档 + 跨年提示 + 章程正文”
+  组合；修复后通过。
+- 回归断言保留三项工具轨迹、`REPORT_EXPLANATION / POLICY_EXPLANATION /
+  BOUNDARY_NOTICE` 三类块及报告分档事实，同时不存在 `policy.evidence.*`
+  引用，也不出现“外语单科高考成绩”或“北京-都柏林国际学院”。
+- `make py-check py-test` 通过；隔离测试库上的 `test_policy_qa_lifecycle` 与
+  `test_readonly_inquiry_eval_failure_regressions` 组合 44 项通过。
+- 已重启本机 `orchestrator` release 服务，监听端口 `9100` 恢复；目标 STAGING
+  与 PUBLISHED release 状态未改变。

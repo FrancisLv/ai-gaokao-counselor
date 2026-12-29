@@ -262,6 +262,10 @@ _POLICY_CROSS_YEAR_QUESTION_PATTERN = re.compile(
     r"往年|往年招生章程|往年规则|其他年份|其它年份|"
     r"上一年(?:的)?(?:招生)?章程"
 )
+_POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT = (
+    "往年招生章程不能直接作为今年结论，也不能直接套用往年规则；"
+    "应以当前高考年份对应的正式招生章程为准。"
+)
 _POLICY_CROSS_YEAR_REUSE_BOUNDARY_PATTERN = re.compile(
     r"直接(?:作为|套用|沿用|替代|适用|用于)|"
     r"(?:能否|可否|能不能|是否可以|能够|可以|是否|能|可)"
@@ -1887,6 +1891,98 @@ class ReportExplanationAgent:
             bound_query_text=question,
         )
         evidence_tool = ReportEvidenceTool(registry)
+
+        if (
+            policy_question_required
+            and candidate_resolution.status == "RESOLVED"
+            and _policy_cross_year_reuse_boundary_question(question)
+        ):
+            policy_call = ReportToolCall(
+                name=POLICY_SEARCH_TOOL_NAME,
+                arguments={
+                    "query_text": question.strip()[:500],
+                },
+            )
+            started = perf_counter()
+            policy_outcome = await policy_tool.search(
+                policy_call
+            )
+            trace_status, trace_error = _policy_trace_status(
+                policy_outcome
+            )
+            overview_result = overview_tool.execute(
+                ReportToolCall(
+                    name=OVERVIEW_TOOL_NAME,
+                    arguments={},
+                )
+            )
+            candidate_result = candidate_tool.execute(
+                ReportToolCall(
+                    name=CANDIDATE_TOOL_NAME,
+                    arguments={
+                        "candidate_ref": (
+                            candidate_resolution.candidate_ref
+                        ),
+                    },
+                )
+            )
+            boundary_payload = _deterministic_policy_answer_payload(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                fact_bundle=None,
+                resolution=candidate_resolution,
+                failure_reason="",
+                query_text=question,
+                degraded=False,
+            )
+            if boundary_payload is not None:
+                return ReportExplanationOutcome(
+                    payload=boundary_payload,
+                    decision_rounds=0,
+                    tool_calls_used=3,
+                    tool_trace=(
+                        ReportToolTrace(
+                            tool_name=_trace_tool_name(
+                                OVERVIEW_TOOL_NAME
+                            ),
+                            candidate_ref=(
+                                candidate_resolution.candidate_ref
+                            ),
+                            status="OK",
+                            duration_ms=0,
+                            evidence_ids=_trace_evidence_ids(
+                                overview_result
+                            ),
+                        ),
+                        ReportToolTrace(
+                            tool_name=_trace_tool_name(
+                                CANDIDATE_TOOL_NAME
+                            ),
+                            candidate_ref=(
+                                candidate_resolution.candidate_ref
+                            ),
+                            status="OK",
+                            duration_ms=0,
+                            evidence_ids=_trace_evidence_ids(
+                                candidate_result
+                            ),
+                        ),
+                        ReportToolTrace(
+                            tool_name=_trace_tool_name(
+                                POLICY_SEARCH_TOOL_NAME
+                            ),
+                            candidate_ref=(
+                                candidate_resolution.candidate_ref
+                            ),
+                            status=trace_status,
+                            duration_ms=_elapsed_ms(started),
+                            evidence_ids=_trace_evidence_ids(
+                                policy_outcome.bundle
+                            ),
+                            error_code=trace_error,
+                        ),
+                    ),
+                )
 
         if (
             self._model is not None
@@ -7929,6 +8025,17 @@ def _deterministic_policy_answer_payload(
     degraded: bool | None = None,
     policy_scope_kind: str = POLICY_SCOPE_TARGETED_POLICY,
 ) -> dict[str, Any] | None:
+    if (
+        _policy_cross_year_reuse_boundary_question(query_text)
+        and not selected_fact_id
+    ):
+        return _cross_year_reuse_boundary_policy_payload(
+            result_version=result_version,
+            parent_result_version=parent_result_version,
+            resolution=resolution,
+            failure_reason=failure_reason,
+            degraded=degraded,
+        )
     if fact_bundle is None:
         return None
     if (
@@ -8069,6 +8176,58 @@ def _deterministic_policy_answer_payload(
         "fact_refs": fact_refs,
         "citations": citations,
         "limitations": list(_unique(limitations)),
+        "suggested_followups": [],
+        "suggested_actions": [],
+        "degraded": is_degraded,
+        "degradation_reason": (
+            failure_reason or "POLICY_DETERMINISTIC_FALLBACK"
+            if is_degraded
+            else ""
+        ),
+    }
+
+
+def _cross_year_reuse_boundary_policy_payload(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+    resolution: CandidateResolution,
+    failure_reason: str,
+    degraded: bool | None,
+) -> dict[str, Any]:
+    limitations = [_POLICY_CHARTER_SCOPE_LIMITATION]
+    candidate_refs = (
+        [resolution.candidate_ref]
+        if resolution.status == "RESOLVED"
+        and resolution.candidate_ref
+        else []
+    )
+    is_degraded = (
+        bool(failure_reason)
+        if degraded is None
+        else bool(degraded)
+    )
+    return {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": "\n".join(
+            [
+                _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
+                *limitations,
+            ]
+        ),
+        "status": "ANSWERED",
+        "blocks": [{
+            "kind": "SUMMARY",
+            "text": _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
+            "fact_refs": [],
+            "evidence_ids": [],
+        }],
+        "candidate_refs": candidate_refs,
+        "fact_refs": [],
+        "citations": [],
+        "limitations": limitations,
         "suggested_followups": [],
         "suggested_actions": [],
         "degraded": is_degraded,

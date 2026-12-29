@@ -766,6 +766,143 @@ class ReportExplanationFailureTests(
                         "POLICY_EXPLANATION",
                     },
                 )
+                if case_id == "ri-039-mixed-cross-year-policy":
+                    self.assertIn(
+                        "不能直接套用往年规则",
+                        outcome.payload["answer"],
+                    )
+                    self.assertNotIn(
+                        "在招生章程中的相关要求如下",
+                        outcome.payload["answer"],
+                    )
+                    self.assertNotIn(
+                        "北京-都柏林国际学院",
+                        outcome.payload["answer"],
+                    )
+                    self.assertNotIn(
+                        "外语单科高考成绩",
+                        outcome.payload["answer"],
+                    )
+
+    async def test_mixed_cross_year_omits_current_charter_body(self):
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        result = PolicyRetrievalResult(
+            status="FOUND",
+            release_id=release_id,
+            evidence=(
+                conversation_support.policy_evidence(
+                    evidence_id="evidence-mixed-cross-year",
+                    release_id=release_id,
+                    school_id="30",
+                    title="北京工业大学2025年本科招生章程",
+                    section_path="第四章 录取 > 第十五条",
+                    excerpt=(
+                        "北京工业大学北京-都柏林国际学院只录取有"
+                        "该学院专业志愿的考生；该学院录取考生的"
+                        "外语单科高考成绩不得低于110分。"
+                    ),
+                ),
+            ),
+        )
+        policy_fact_id = (
+            "policy.evidence."
+            f"{result.evidence[0].evidence_id}.source"
+        )
+        retriever = conversation_support.ScriptedPolicyRetriever(
+            result=result
+        )
+        model = conversation_support.ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(action="READY_TO_ANSWER"),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "北京工业大学203专业组"
+                                "历史估计概率99%，属于稳档。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="REASON",
+                            text=(
+                                f"[[fact:{policy_fact_id}]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+
+        outcome = await self._explain(
+            question=(
+                "为什么北京工业大学 203 专业组属于稳档，"
+                "往年招生章程的限制可以直接套用吗？"
+            ),
+            model=model,
+            retriever=retriever,
+            effective_mode="MIXED_READONLY",
+            candidate_ref="candidate:5001|（203）",
+        )
+
+        self.assertTrue(
+            outcome.payload["answer"].startswith(
+                "北京工业大学 203专业组的策略分档：稳。"
+            )
+        )
+        self.assertIn(
+            "不能直接套用往年规则",
+            outcome.payload["answer"],
+        )
+        self.assertNotIn(
+            "在招生章程中的相关要求如下",
+            outcome.payload["answer"],
+        )
+        self.assertNotIn(
+            "北京-都柏林国际学院",
+            outcome.payload["answer"],
+        )
+        self.assertNotIn(
+            "外语单科高考成绩",
+            outcome.payload["answer"],
+        )
+        self.assertEqual(model.plan_requests, [])
+        self.assertEqual(model.answer_requests, [])
+        self.assertEqual(
+            {
+                trace.tool_name
+                for trace in outcome.tool_trace
+            },
+            {
+                "get_report_overview",
+                "get_candidate_explanation_bundle",
+                "search_bound_policy",
+            },
+        )
+        self.assertTrue(
+            {
+                "REPORT_EXPLANATION",
+                "POLICY_EXPLANATION",
+                "BOUNDARY_NOTICE",
+            }.issubset({
+                block["kind"]
+                for block in outcome.payload["blocks"]
+            })
+        )
+        self.assertFalse(
+            any(
+                fact_ref.startswith("policy.evidence.")
+                for block in outcome.payload["blocks"]
+                for fact_ref in block.get("fact_refs", ())
+            )
+        )
 
     async def test_injected_mixed_question_uses_bound_policy_evidence(self):
         dataset = _bound_dataset()

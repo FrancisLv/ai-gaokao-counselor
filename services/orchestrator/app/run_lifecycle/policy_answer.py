@@ -38,6 +38,7 @@ from app.run_lifecycle.report_explain_agent import (
     ReportToolCall,
     ReportToolTrace,
     _POLICY_CHARTER_SCOPE_LIMITATION,
+    _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
     _POLICY_NO_EVIDENCE_SUMMARY,
     _POLICY_UNAVAILABLE_SUMMARY,
     _deterministic_policy_answer_payload,
@@ -77,10 +78,6 @@ _MODEL_BLOCK_KIND_MAP = {
     "FACT": "POLICY_EXPLANATION",
 }
 _UNKNOWN_PARENT_VERSION = UUID(int=0)
-_CROSS_YEAR_REUSE_BOUNDARY_ANSWER = (
-    "往年招生章程不能直接作为今年结论，也不能直接套用往年规则；"
-    "应以当前高考年份对应的正式招生章程为准。"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,11 +197,11 @@ class PolicyAnswerAgent:
                 "parent_result_version": str(
                     _UNKNOWN_PARENT_VERSION
                 ),
-                "answer": _CROSS_YEAR_REUSE_BOUNDARY_ANSWER,
+                "answer": _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
                 "status": "ANSWERED",
                 "blocks": [{
                     "kind": "SUMMARY",
-                    "text": _CROSS_YEAR_REUSE_BOUNDARY_ANSWER,
+                    "text": _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
                     "fact_refs": [],
                     "evidence_ids": [],
                 }],
