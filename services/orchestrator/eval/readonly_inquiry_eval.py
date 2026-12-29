@@ -110,6 +110,10 @@ _STAGE_SPECS = {
 _OWNER_STATUSES = frozenset(
     {"DRAFT", "PENDING_SIGNOFF", "SIGNED_OFF"}
 )
+_DETERMINISTIC_PROVIDER_OPTIONAL_SCENARIOS = frozenset({
+    "cross_year_reuse_boundary",
+    "mixed_cross_release_fail_closed",
+})
 _CRITICALITIES = frozenset({"CRITICAL", "NORMAL"})
 _OPERATIONS = frozenset({"QUERY", "CONFIRM_HANDOFF"})
 _TASK_KINDS = frozenset(
@@ -1968,8 +1972,20 @@ def _release_gate_status(
         return "BLOCKED_PENDING_REAL_EXECUTION"
     if not dataset.is_authoritative_quality:
         return "BLOCKED_PENDING_SIGNOFF"
-    required = int(
-        metrics["answerable_answered_case_count"]
+    deterministic_optional = sum(
+        1
+        for case in dataset.cases
+        if (
+            str(case.get("scenario") or "").strip()
+            in _DETERMINISTIC_PROVIDER_OPTIONAL_SCENARIOS
+            and case["expected"].get("human_answerable") is True
+            and case["expected"].get("status") == "ANSWERED"
+        )
+    )
+    required = max(
+        0,
+        int(metrics["answerable_answered_case_count"])
+        - deterministic_optional,
     )
     backed = int(metrics["provider_backed_answer_count"])
     if required < 1 or backed < required:

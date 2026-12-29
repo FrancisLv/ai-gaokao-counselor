@@ -550,6 +550,54 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
                 1.0,
             )
 
+    def test_deterministic_cross_year_answers_do_not_claim_model_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = _signed_copy(Path(directory))
+            outcomes = _real_outcomes(dataset)
+            deterministic_ids = {
+                "ri-008-policy-cross-release",
+                "ri-039-mixed-cross-year-policy",
+            }
+            adapter = {
+                case_id: replace(
+                    outcome,
+                    human_reviewed=False,
+                    human_answer_quality_pass=None,
+                )
+                for case_id, outcome in outcomes.items()
+            }
+            for case_id in deterministic_ids:
+                adapter[case_id] = replace(
+                    adapter[case_id],
+                    provider_backed=False,
+                    provider_attempt_count=0,
+                    model_call_count=0,
+                    provider_cost_micro_usd=0,
+                )
+
+            report = evaluate_readonly_inquiry_cases(
+                dataset,
+                adapter,
+                execution_mode="REAL_MODEL",
+                cost_authorization={
+                    "confirmed_at": (
+                        "2026-12-29T17:55:45+08:00"
+                    ),
+                    "confirmed_by": "Francis",
+                    "cost_limit_micro_usd": 2_000_000,
+                },
+            )
+
+        self.assertEqual(report.hard_gate_status, "PASS")
+        self.assertEqual(
+            report.release_gate_status,
+            "BLOCKED_PENDING_HUMAN_REVIEW",
+        )
+        self.assertEqual(
+            report.metrics["provider_backed_answer_count"],
+            29,
+        )
+
     def test_cost_overrun_and_quality_below_target_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             dataset = _signed_copy(Path(directory))
