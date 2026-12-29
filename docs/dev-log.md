@@ -19232,7 +19232,8 @@ r5～r9 五个批次累计 307 次 provider attempts、费用 `810,451 USD_MICRO
 - `make build check test` 通过；前端 35 个测试文件、303 项测试通过，
   `npm run build` 通过。
 
-本轮没有生成新真实模型批次，也没有修改已签核 v2 评测集。目标 STAGING 当前只
-注册到旧契约 `m5b_conversation_intent@v6` /
-`m5b_conversation_intent_v1@v5`；下一次真实评测前需要先向目标 STAGING 注册
-`v7` / `v6`、生成新版本绑定评测集，并重新取得费用、attempts 与 token 授权。
+本轮没有生成新真实模型批次，也没有修改已签核 v2 评测集。已向未激活的目标
+STAGING 补注册 `m5b_conversation_intent@v7` /
+`m5b_conversation_intent_v1@v6`；该 release 仍为 `STAGING`，PUBLISHED 基线
+未改变。下一次真实评测前还需要生成新版本绑定评测集，并重新取得费用、
+attempts 与 token 授权。
