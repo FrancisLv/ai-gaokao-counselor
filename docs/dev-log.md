@@ -19680,3 +19680,36 @@ make versioned-release-activate-readonly \
   正式报告中解释缺失推荐原因、旧报告缺失处置记录时失败关闭；
 - Go 算法与网关测试覆盖候选处置阶段、处置记录 DTO 转发及 `CreatePlan` 待核验
   目标透传。
+
+## 586. 部署资格核验与候选处置解释
+
+**日期与范围**：2026-12-29。将 `release` 分支提交
+`309701c feat(eligibility): add formal report qualification guidance` 部署到本地
+验收环境。本轮不切换 active release、不调用真实模型、不改写历史报告。
+
+### 发布前检查与备份
+
+- 目标库：`ai_gaokao_spec135_acceptance_20261225`；
+- 发布前没有 `QUEUED` 或 `RUNNING` 任务，仅有 60 个 `WAITING_HITL` 中断，因此
+  重启不会中断执行中的任务；
+- 发布前完整备份：
+  `/private/tmp/ai-gaokao-eligibility-deploy-20261229/ai_gaokao_spec135_acceptance_before_158.dump`
+  （470 MB，`pg_restore --list` 可读）。
+
+### 迁移与服务
+
+- 已应用 `migrations/158_formal_eligibility_results.sql`；数据库约束已允许
+  `run_result.result_kind='ELIGIBILITY_RESULT'`，并要求该类型绑定已确认画像版本；
+- 已重启 launchd 托管的 `algo`、`llm-gateway`、`orchestrator`、`gateway`、
+  `frontend`、`charter-extract-worker` 六个验收服务；
+- 端口 `9002 / 9001 / 9100 / 18002 / 5173` 均已恢复监听；
+  `http://127.0.0.1:5173/` 返回 HTTP 200，未登录访问 gateway 会话接口仍返回
+  预期 HTTP 401。
+
+### 状态确认
+
+- 当前 active release 保持
+  `rel_vp_235c2554254305a01f673ece`（`PUBLISHED`），运行时契约仍为
+  `weighted-hit-v2` / `weighted-hit-v2-defaults` / `report-explain-v3`；
+- 本次只部署代码和兼容性数据库迁移，没有执行 `PUBLISH` 或 `ACTIVATE`；
+- 人工验收入口：`http://127.0.0.1:5173/`。
