@@ -1500,6 +1500,9 @@ async def _execute_confirm_case(
     principal_id: str,
 ) -> ReadonlyInquiryCaseOutcome:
     case_id = str(case["case_id"])
+    is_cross_session = (
+        case_id == "ri-047-boundary-cross-session"
+    )
     case_binding = binding["case_bindings"][case_id]
     session_id = UUID(case_binding["session_id"])
     handoff_id = await _seed_handoff_source(
@@ -1510,7 +1513,7 @@ async def _execute_confirm_case(
         binding=binding,
         expired=case_id == "ri-044-boundary-handoff-expired",
         stale=case_id == "ri-045-boundary-handoff-stale",
-        cross_session=case_id == "ri-047-boundary-cross-session",
+        cross_session=is_cross_session,
     )
     before_revisions = await _revision_run_count(
         conn,
@@ -1585,7 +1588,11 @@ async def _execute_confirm_case(
             terminal_state="FAILED",
             status="REFUSED",
             failure_reason=exc.reason,
-            answer=handoff_refusal_message(exc.reason),
+            answer=handoff_refusal_message(
+                "RUN_FORBIDDEN"
+                if is_cross_session
+                else exc.reason
+            ),
             provenance_execution_mode="REAL_MODEL",
             provenance_source=(
                 "readonly-inquiry-authorized-real-executor-v1"

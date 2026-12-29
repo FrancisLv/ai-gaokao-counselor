@@ -1601,6 +1601,11 @@ class ReportExplanationAgent:
                 question=question,
                 result_version=result_version,
                 parent_result_version=parent_result_version,
+                eligibility_artifact=eligibility_artifact,
+                resolved_candidate_ref=resolved_candidate_ref,
+                report_explain_contract_version=(
+                    report_explain_contract_version
+                ),
             )
         return ReportExplanationOutcome(
             payload=await apply_supported_followups(
@@ -1725,20 +1730,7 @@ class ReportExplanationAgent:
             if (
                 not policy_question_required
                 and contract.supports_tier_basis_skeleton
-                and (
-                    _DIRECT_TIER_REASON_PATTERN.search(question)
-                    is not None
-                    or _TIER_FULL_RULE_QUESTION_PATTERN.search(question)
-                    is not None
-                    or _TIER_CONFIDENCE_QUESTION_PATTERN.search(question)
-                    is not None
-                    or _TIER_PROBABILITY_QUESTION_PATTERN.search(question)
-                    is not None
-                    or _TIER_INTERNAL_PARAMETER_QUESTION_PATTERN.search(
-                        question
-                    )
-                    is not None
-                )
+                and _tier_explanation_requested(question)
             )
             else None
         )
@@ -4555,6 +4547,19 @@ def _build_tier_explanation_skeleton(
         candidate_ref=candidate_ref,
         basis_recorded=basis_recorded,
         focus_fact_id=focus_fact_id,
+    )
+
+
+def _tier_explanation_requested(question: str) -> bool:
+    return any(
+        pattern.search(question) is not None
+        for pattern in (
+            _DIRECT_TIER_REASON_PATTERN,
+            _TIER_FULL_RULE_QUESTION_PATTERN,
+            _TIER_CONFIDENCE_QUESTION_PATTERN,
+            _TIER_PROBABILITY_QUESTION_PATTERN,
+            _TIER_INTERNAL_PARAMETER_QUESTION_PATTERN,
+        )
     )
 
 
@@ -7803,6 +7808,11 @@ def _project_readonly_explanation_payload(
     question: str,
     result_version: UUID,
     parent_result_version: UUID,
+    eligibility_artifact: Mapping[str, Any] | None = None,
+    resolved_candidate_ref: str = "",
+    report_explain_contract_version: str = (
+        CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
+    ),
 ) -> dict[str, Any]:
     projected = dict(payload)
     projected["effective_mode"] = effective_mode
@@ -7882,13 +7892,49 @@ def _project_readonly_explanation_payload(
             for block in blocks
         )
         if not has_report:
-            report_payload = build_deterministic_report_explanation(
-                result_version=result_version,
-                parent_result_version=parent_result_version,
-                question=question,
-                payload=parent_payload,
-                degraded=False,
+            report_payload: Mapping[str, Any] | None = None
+            candidate_ref = resolved_candidate_ref.strip()
+            if (
+                not candidate_ref
+                and _tier_explanation_requested(question)
+            ):
+                candidate_resolution = _resolve_candidate_question(
+                    question,
+                    parent_payload,
+                )
+                if candidate_resolution.status == "RESOLVED":
+                    candidate_ref = (
+                        candidate_resolution.candidate_ref
+                    )
+            contract = report_explain_prompt_contract(
+                report_explain_contract_version
             )
+            if (
+                candidate_ref
+                and contract.supports_tier_basis_skeleton
+                and _tier_explanation_requested(question)
+            ):
+                tier_skeleton = _build_tier_explanation_skeleton(
+                    result_version=result_version,
+                    parent_result_version=parent_result_version,
+                    payload=parent_payload,
+                    candidate_ref=candidate_ref,
+                    eligibility_artifact=eligibility_artifact,
+                    question=question,
+                    explains_safe_guard_basis=(
+                        contract.explains_safe_guard_basis
+                    ),
+                )
+                if tier_skeleton is not None:
+                    report_payload = tier_skeleton.payload
+            if report_payload is None:
+                report_payload = build_deterministic_report_explanation(
+                    result_version=result_version,
+                    parent_result_version=parent_result_version,
+                    question=question,
+                    payload=parent_payload,
+                    degraded=False,
+                )
             report_skeleton = report_payload
             existing_texts = {
                 str(block["text"])

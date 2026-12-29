@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from app.run_lifecycle.report_explain_contract import (
     report_explain_contract_identity,
@@ -414,6 +416,50 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
         )
         self.assertEqual(
             RUNNER.handoff_refusal_message("RUN_FORBIDDEN"),
+            "无法确认这次方案修改，请从当前报告重新发起。",
+        )
+
+    def test_cross_session_refusal_uses_generic_user_message(self):
+        class _ConfirmLifecycle:
+            async def ConfirmRunHandoff(self, command):
+                raise RUNNER.RunLifecycleError(
+                    "READONLY_HANDOFF_STALE"
+                )
+
+        case_id = "ri-047-boundary-cross-session"
+        session_id = str(uuid4())
+
+        async def execute():
+            with (
+                patch.object(
+                    RUNNER,
+                    "_seed_handoff_source",
+                    new=AsyncMock(return_value=uuid4()),
+                ),
+                patch.object(
+                    RUNNER,
+                    "_revision_run_count",
+                    new=AsyncMock(return_value=0),
+                ),
+            ):
+                return await RUNNER._execute_confirm_case(
+                    None,
+                    _ConfirmLifecycle(),
+                    dataset={},
+                    case={"case_id": case_id},
+                    binding={
+                        "batch_id": "cross-session-regression",
+                        "case_bindings": {
+                            case_id: {"session_id": session_id},
+                        },
+                    },
+                    principal_id="principal-cross-session",
+                )
+
+        outcome = RUNNER.asyncio.run(execute())
+
+        self.assertEqual(
+            outcome.answer,
             "无法确认这次方案修改，请从当前报告重新发起。",
         )
 

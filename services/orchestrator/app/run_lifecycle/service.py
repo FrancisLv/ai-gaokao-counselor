@@ -10365,6 +10365,11 @@ class RunLifecycle:
                 question=question,
                 result_version=result_version,
                 parent_result_version=parent_result_version,
+                eligibility_artifact=eligibility_artifact,
+                resolved_candidate_ref=resolved_candidate_ref,
+                report_explain_contract_version=(
+                    release_runtime.report_explain_contract_version
+                ),
             )
             result_payload = await apply_supported_followups(
                 result_payload,
