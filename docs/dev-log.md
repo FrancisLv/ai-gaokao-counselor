@@ -19751,3 +19751,35 @@ make versioned-release-activate-readonly \
   `a3267d3`；`9100` 端口已恢复监听；
 - 已发布的旧报告保持不可变，因此原报告中的重复记录不会原地改写；
 - 部署修复后应新建一份正式报告再核验，新报告不会出现 `112002700` 重复行。
+
+## 588. 修复推荐学校缺失问法的 503 EOF 与会话路由
+
+**日期与范围**：2026-12-29。报告中已有北京工业大学时，询问
+“为什么没有北京工业大学？”出现 `503: error reading from server: EOF`。
+
+### 根因
+
+- 精确问法没有“报告、推荐、学校、专业组”等词，未命中
+  `_conversation_decision` 的确定性报告解释条件，错误进入 LLM 意图分类路径；
+  分类不可用时只会当作普通澄清处理，不创建 `EXPLAIN_RESULT` run；
+- gateway 调用 orchestrator 的会话消息接口时，连接瞬时断开会返回
+  `Unavailable: error reading from server: EOF`；接口虽然已有幂等键，
+  但 gateway 没有对该瞬时错误做一次安全重试，最终向用户暴露 503。
+
+### 修复
+
+- 将“为什么没有某学校/专业组”的确定性匹配前置到会话路由，直接创建
+  `EXPLAIN_RESULT`，不再依赖 LLM 意图分类；
+- 同一学校有多个专业组且至少一个已推荐时，回答先明确
+  “北京工业大学已出现在当前正式报告中”，再列出 102、203 专业组供选择；
+- `SubmitConversationMessage` 网关调用遇到一次 `Unavailable + EOF` 时复用同一
+  幂等请求重试一次；服务端若已受理，会返回同一 run。
+
+### 验证
+
+- 回归红测 1：无 LLM 分类器时，旧实现不创建 run；修复后正常创建
+  `EXPLAIN_RESULT` 并返回专业组澄清；
+- 回归红测 2：模拟首次 `Unavailable: error reading from server: EOF`，
+  修复后 gateway 使用同一幂等键重试并返回 run；
+- `make py-check py-test` 通过（834 项）；资格解释 PostgreSQL 回归 17 项通过；
+- Go `make build check` 与全量 `make test` 通过。

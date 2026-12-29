@@ -532,6 +532,10 @@ def missing_recommendation_projection(
         school = str(
             first.get("university_name") or ""
         ).strip()
+        has_recommended_group = any(
+            bool(row.get("recommended"))
+            for row in rows
+        )
         labels = [
             f"{school} {str(row.get('major_group') or '').strip()}专业组"
             for row in rows
@@ -539,7 +543,10 @@ def missing_recommendation_projection(
         return _missing_result_payload(
             status="CLARIFICATION_REQUIRED",
             summary=(
-                f"{school}在当前招生计划中有多个专业组，"
+                f"{school}已出现在当前正式报告中，"
+                "当前有多个专业组，请先明确要确认哪一个专业组。"
+                if has_recommended_group
+                else f"{school}在当前招生计划中有多个专业组，"
                 "请先明确要确认哪一个专业组。"
             ),
             details=tuple(

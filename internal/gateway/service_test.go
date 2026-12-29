@@ -29,6 +29,8 @@ type fakeRunClient struct {
 	listReq               *orchestratorv1.ListSessionsRequest
 	sessionReq            *orchestratorv1.GetSessionRequest
 	messageReq            *orchestratorv1.SubmitConversationMessageRequest
+	messageErrors         []error
+	messageCalls          int
 	draftReq              *orchestratorv1.SaveWishlistDraftRequest
 	previewDraftReq       *orchestratorv1.PreviewWishlistDraftRiskRequest
 	listWishlistsReq      *orchestratorv1.ListWishlistsRequest
@@ -218,8 +220,14 @@ func (f *fakeRunClient) SubmitConversationMessage(
 	req *orchestratorv1.SubmitConversationMessageRequest,
 	_ ...grpc.CallOption,
 ) (*orchestratorv1.SubmitConversationMessageReply, error) {
+	f.messageCalls++
 	f.messageReq = req
 	f.sessionMeta, _ = metadata.FromOutgoingContext(ctx)
+	if len(f.messageErrors) > 0 {
+		err := f.messageErrors[0]
+		f.messageErrors = f.messageErrors[1:]
+		return nil, err
+	}
 	return &orchestratorv1.SubmitConversationMessageReply{
 		SessionId:        req.GetSessionId(),
 		RunId:            "00000000-0000-0000-0000-000000000005",
@@ -506,6 +514,49 @@ func TestCreatePlanUsesRunLifecycleSubmit(t *testing.T) {
 	}
 	if reply.GetStatus() == "" {
 		t.Fatal("CreatePlan 未返回状态")
+	}
+}
+
+func TestSubmitConversationMessageRetriesTransientEOF(t *testing.T) {
+	client := &fakeRunClient{
+		messageErrors: []error{
+			status.Error(
+				codes.Unavailable,
+				"error reading from server: EOF",
+			),
+		},
+	}
+	svc := newServiceWithIdentity(
+		client,
+		testIdentity{},
+		AuthOptions{},
+	)
+
+	reply, err := svc.SubmitConversationMessage(
+		trustedContext("principal-conversation-retry"),
+		&gatewayv1.SubmitConversationMessageRequest{
+			SessionId:           "00000000-0000-0000-0000-000000000002",
+			ParentResultVersion: "00000000-0000-0000-0000-000000000006",
+			MessageText:         "为什么没有北京工业大学？",
+			IdempotencyKey:      "conversation-eof-retry",
+		},
+	)
+
+	if err != nil {
+		t.Fatalf("SubmitConversationMessage returned error: %v", err)
+	}
+	if client.messageCalls != 2 {
+		t.Fatalf(
+			"message calls = %d, want 2",
+			client.messageCalls,
+		)
+	}
+	if reply.GetRunId() == "" {
+		t.Fatalf("missing run id reply: %v", reply)
+	}
+	if client.messageReq.GetIdempotencyKey() != "conversation-eof-retry" ||
+		client.messageReq.GetMessageText() != "为什么没有北京工业大学？" {
+		t.Fatalf("retry changed request: %v", client.messageReq)
 	}
 }
 

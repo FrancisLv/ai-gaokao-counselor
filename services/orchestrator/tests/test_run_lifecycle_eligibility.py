@@ -1310,6 +1310,98 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
             ["ADJUST_FILTERS"],
         )
 
+    async def test_why_reported_school_is_missing_returns_group_clarification(
+        self,
+    ):
+        from app.run_lifecycle import StructuredProfileInput
+
+        candidates = []
+        groups = []
+        for group_code in ("102", "203"):
+            candidate = _candidate(
+                "1111",
+                major_codes=("M01",),
+            )
+            candidate.candidate.university_id = 1676
+            candidate.candidate.university_name = "北京工业大学"
+            candidate.candidate.major_group = f"（{group_code}）"
+            candidates.append(candidate)
+            group = _group(
+                "1111",
+                algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_PASS,
+                [
+                    algo_pb2.MajorEligibility(
+                        major_code="M01",
+                        status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                    )
+                ],
+            )
+            group.group_key = f"1111|（{group_code}）"
+            groups.append(group)
+        reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
+            groups=groups,
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="SUBJECT_REQUIREMENT",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(
+                evaluated_rule_count=2,
+                unknown_count=0,
+            ),
+        )
+        algo = EligibilityAlgo(candidates, reply)
+        lifecycle, _, _, parent = await self._run_preview(
+            algo,
+            "reported-school-question",
+        )
+
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-a",
+            session_id=parent.session_id,
+            profile=StructuredProfileInput(
+                province="湖南",
+                application_year=2025,
+                category="物理类",
+                batch="本科批",
+                score=600,
+                subjects=("物理", "化学", "生物"),
+            ),
+            parent_result_version=parent.result.result_version,
+            message_text="为什么没有北京工业大学？",
+            idempotency_key="why-reported-school-missing",
+        )
+        explained = await self._wait_for(
+            lifecycle,
+            submission.run_id,
+            "terminal",
+        )
+
+        self.assertEqual(
+            explained.state,
+            "SUCCEEDED",
+            explained.terminal_reason,
+        )
+        self.assertIsNotNone(explained.report_explanation)
+        self.assertIn(
+            "北京工业大学已出现在当前正式报告中",
+            explained.report_explanation.answer,
+        )
+        self.assertIn(
+            "多个专业组",
+            explained.report_explanation.answer,
+        )
+        self.assertIn(
+            "（102）专业组",
+            explained.report_explanation.answer,
+        )
+        self.assertIn(
+            "（203）专业组",
+            explained.report_explanation.answer,
+        )
+
     async def _wait_for(self, lifecycle, run_id, target: str, *, attempts: int = 300):
         import asyncio
 

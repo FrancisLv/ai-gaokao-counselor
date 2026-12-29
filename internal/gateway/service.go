@@ -718,16 +718,37 @@ func (s *Service) SubmitConversationMessage(
 			"CONVERSATION_COMMAND_INCOMPLETE",
 		)
 	}
-	return s.client.SubmitConversationMessage(
-		outgoingPrincipal(ctx, principal),
-		&orchestratorv1.SubmitConversationMessageRequest{
-			SessionId:           req.GetSessionId(),
-			ProfileInput:        req.GetProfileInput(),
-			ParentResultVersion: req.GetParentResultVersion(),
-			MessageText:         req.GetMessageText(),
-			IdempotencyKey:      req.GetIdempotencyKey(),
-			RegionAnswer:        req.GetRegionAnswer(),
-		},
+	outgoingCtx := outgoingPrincipal(ctx, principal)
+	upstreamRequest := &orchestratorv1.SubmitConversationMessageRequest{
+		SessionId:           req.GetSessionId(),
+		ProfileInput:        req.GetProfileInput(),
+		ParentResultVersion: req.GetParentResultVersion(),
+		MessageText:         req.GetMessageText(),
+		IdempotencyKey:      req.GetIdempotencyKey(),
+		RegionAnswer:        req.GetRegionAnswer(),
+	}
+	reply, err := s.client.SubmitConversationMessage(
+		outgoingCtx,
+		upstreamRequest,
+	)
+	if isTransientConversationReadEOF(err) {
+		// 该命令由幂等键约束；服务端可能已受理但回包前连接断开，
+		// 复用同一请求重试一次，避免把瞬时 EOF 暴露成 503。
+		return s.client.SubmitConversationMessage(
+			outgoingCtx,
+			upstreamRequest,
+		)
+	}
+	return reply, err
+}
+
+func isTransientConversationReadEOF(err error) bool {
+	if err == nil || status.Code(err) != codes.Unavailable {
+		return false
+	}
+	return strings.Contains(
+		strings.ToLower(err.Error()),
+		"eof",
 	)
 }
 

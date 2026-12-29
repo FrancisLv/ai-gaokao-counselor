@@ -3847,6 +3847,8 @@ class RunLifecycle:
         )
         if action is not None:
             return "REVISE_PLAN"
+        if is_missing_recommendation_question(text):
+            return "EXPLAIN_RESULT"
         if question_requires_policy_evidence(text):
             return "EXPLAIN_RESULT"
         asks_question = re.search(
