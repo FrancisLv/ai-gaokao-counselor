@@ -111,6 +111,132 @@ func TestRecommendUsecase_EstimateProb_HappyPath(t *testing.T) {
 	}
 }
 
+func TestRecommendUsecase_EstimateProbRecordsCandidateDispositions(
+	t *testing.T,
+) {
+	rank := NewRankUsecase(
+		&fakeRankRepo{table: fakeTable(), control: fakeControl},
+	)
+	match := []string{"首选物理，再选不限"}
+	admission := &fakeAdmissionRepo{
+		candidates: []Candidate{
+			{
+				UniversityCode: "SUBJECT",
+				MajorGroup:     "(1)",
+				SubjectReq:     []string{"首选历史，再选不限"},
+			},
+			{
+				UniversityCode: "FILTER",
+				MajorGroup:     "(2)",
+				SubjectReq:     match,
+				Location:       "武汉",
+				Province:       "湖北",
+			},
+			{
+				UniversityCode: "NO_HISTORY",
+				MajorGroup:     "(3)",
+				SubjectReq:     match,
+				Location:       "长沙",
+				Province:       "湖南",
+			},
+			{
+				UniversityCode: "CANDIDATE",
+				MajorGroup:     "(4)",
+				SubjectReq:     match,
+				Location:       "长沙",
+				Province:       "湖南",
+			},
+			{
+				UniversityCode: "BELOW",
+				MajorGroup:     "(5)",
+				SubjectReq:     match,
+				Location:       "长沙",
+				Province:       "湖南",
+			},
+		},
+		historyMap: map[GroupKey][]AdmissionRecord{
+			{UniversityCode: "CANDIDATE", MajorGroup: "(4)"}: {
+				rec(2024, 200000, 313685),
+				rec(2023, 200000, 313685),
+				rec(2022, 200000, 313685),
+			},
+			{UniversityCode: "BELOW", MajorGroup: "(5)"}: {
+				rec(2024, 100000, 313685),
+				rec(2023, 100000, 313685),
+				rec(2022, 100000, 313685),
+			},
+		},
+	}
+	uc := NewRecommendUsecase(admission, rank, &conf.Bootstrap{})
+	res, err := uc.EstimateProb(
+		context.Background(),
+		UserQuery{
+			ReleaseID: "rel-test",
+			Province:  "湖南",
+			Category:  "物理类",
+			Year:      2025,
+			Score:     450,
+			Subjects:  []string{"物理", "化学", "生物"},
+		},
+		UserProfile{ExcludedCities: []string{"武汉"}},
+	)
+	if err != nil {
+		t.Fatalf("EstimateProb: %v", err)
+	}
+	byCode := make(map[string]CandidateDisposition)
+	for _, item := range res.Dispositions {
+		byCode[item.Candidate.UniversityCode] = item
+	}
+	assertDisposition := func(
+		code string,
+		stage string,
+		reason string,
+	) {
+		t.Helper()
+		item, ok := byCode[code]
+		if !ok {
+			t.Fatalf("missing disposition for %s: %+v", code, res.Dispositions)
+		}
+		if item.Stage != stage {
+			t.Errorf("%s stage = %q, want %q", code, item.Stage, stage)
+		}
+		if reason == "" {
+			if len(item.ReasonCodes) != 0 {
+				t.Errorf("%s reason codes = %v, want empty", code, item.ReasonCodes)
+			}
+			return
+		}
+		if len(item.ReasonCodes) == 0 || item.ReasonCodes[0] != reason {
+			t.Errorf("%s reason codes = %v, want %q", code, item.ReasonCodes, reason)
+		}
+	}
+	assertDisposition(
+		"SUBJECT",
+		CandidateDispositionStageSubjectRequirement,
+		CandidateDispositionReasonSubjectMismatch,
+	)
+	assertDisposition(
+		"FILTER",
+		CandidateDispositionStageProfileFilter,
+		CandidateDispositionReasonProfileExcludedCity,
+	)
+	assertDisposition(
+		"NO_HISTORY",
+		CandidateDispositionStageNoHistory,
+		CandidateDispositionReasonNoReliableHistory,
+	)
+	assertDisposition(
+		"CANDIDATE",
+		CandidateDispositionStageCandidatePool,
+		"",
+	)
+	assertDisposition(
+		"BELOW",
+		CandidateDispositionStageProbabilityThreshold,
+		CandidateDispositionReasonBelowRushThreshold,
+	)
+}
+
 // TestRecommendUsecase_EstimateProb_BelowControlLine 分数低于本科线 → rank.Convert 报 ErrBelowControlLine，EstimateProb 透传。
 func TestRecommendUsecase_EstimateProb_BelowControlLine(t *testing.T) {
 	rank := NewRankUsecase(&fakeRankRepo{table: fakeTable(), control: fakeControl})

@@ -18,6 +18,7 @@ from app.run_lifecycle.report_explain_agent import (
 )
 from app.run_lifecycle.policy_scope import (
     resolve_policy_scope_decision,
+    unique_major_group,
 )
 
 
@@ -164,6 +165,9 @@ class ReadonlyInquiryResolution:
     model_policy_scope_proposal: str = ""
     policy_scope_kind: str = ""
     policy_scope_decision_source: str = ""
+    resolved_university_code: str = ""
+    resolved_university_name: str = ""
+    resolved_major_group: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -198,6 +202,13 @@ class ReadonlyInquiryResolution:
             "policy_scope_decision_source": (
                 self.policy_scope_decision_source
             ),
+            "resolved_university_code": (
+                self.resolved_university_code
+            ),
+            "resolved_university_name": (
+                self.resolved_university_name
+            ),
+            "resolved_major_group": self.resolved_major_group,
         }
 
     @classmethod
@@ -263,6 +274,15 @@ class ReadonlyInquiryResolution:
             policy_scope_decision_source=str(
                 payload.get("policy_scope_decision_source")
                 or ""
+            ),
+            resolved_university_code=str(
+                payload.get("resolved_university_code") or ""
+            ),
+            resolved_university_name=str(
+                payload.get("resolved_university_name") or ""
+            ),
+            resolved_major_group=str(
+                payload.get("resolved_major_group") or ""
             ),
         )
 
@@ -402,6 +422,38 @@ class ReadonlyInquiryResolver:
                 preferred_school_id=resolved_school_id,
             )
 
+        resolved_university_code = ""
+        resolved_university_name = ""
+        resolved_major_group = ""
+        if resolved_candidate_ref.startswith("candidate:"):
+            raw_identity = resolved_candidate_ref[len("candidate:"):]
+            raw_code, separator, raw_group = raw_identity.partition("|")
+            if separator:
+                resolved_university_code = raw_code.strip()
+                resolved_major_group = raw_group.strip()
+        if resolved_school_id:
+            school = next(
+                (
+                    item
+                    for item in context.schools
+                    if item.school_id == resolved_school_id
+                ),
+                None,
+            )
+            if school is not None:
+                resolved_university_name = school.name
+                if not resolved_university_code:
+                    resolved_university_code = (
+                        school.university_code
+                    )
+        if (
+            not resolved_major_group
+            and effective_mode == EFFECTIVE_MODE_POLICY_QA
+        ):
+            resolved_major_group = unique_major_group(
+                cleaned_query
+            )
+
         model_scope_proposal = ""
         if isinstance(proposals, Mapping):
             model_scope_proposal = (
@@ -471,6 +523,9 @@ class ReadonlyInquiryResolver:
             policy_scope_decision_source=(
                 scope_decision.decision_source
             ),
+            resolved_university_code=resolved_university_code,
+            resolved_university_name=resolved_university_name,
+            resolved_major_group=resolved_major_group,
         )
 
     def _resolve_policy_scope(

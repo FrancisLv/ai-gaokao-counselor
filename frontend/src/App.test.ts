@@ -2062,6 +2062,298 @@ describe("报告解释结构化结果", () => {
   });
 });
 
+describe("资格引导", () => {
+  it("无正式报告时保留政策问答，只补缺失信息并在同一会话提交待核验专业组", async () => {
+    vi.stubEnv("VITE_PROFILE_INTAKE_ENABLED", "true");
+    vi.useFakeTimers();
+    history.replaceState(
+      {},
+      "",
+      "/?session=session-1&run=run-policy",
+    );
+    const policyAnswer = {
+      resultVersion: "policy-result-1",
+      runId: "run-policy",
+      effectiveMode: "POLICY_QA",
+      schemaVersion: "readonly-inquiry-answer-v1",
+      status: "HANDOFF_REQUIRED",
+      blocks: [
+        {
+          kind: "POLICY_EXPLANATION",
+          text: "该专业组还有明确的资格要求，需要结合个人情况核验。",
+        },
+        {
+          kind: "BOUNDARY_NOTICE",
+          text: "以上仅说明招生章程要求，不代表个人资格结论。",
+        },
+      ],
+      candidateRefs: [],
+      limitations: [],
+      suggestedFollowups: [],
+      suggestedActions: [
+        {
+          kind: "HANDOFF_ELIGIBILITY_CHECK",
+          label: "生成正式报告并核验资格",
+          actionTarget: "START_FORMAL_REPORT",
+          targetUniversityCode: "1001",
+          targetUniversityName: "北京工业大学",
+          targetMajorGroup: "203",
+          targetSchoolId: "school-1001",
+        },
+      ],
+      degraded: false,
+      answer: "该专业组还有明确的资格要求，需要结合个人情况核验。",
+    };
+    const policyRun = {
+      runId: "run-policy",
+      sessionId: "session-1",
+      taskKind: "POLICY_QA",
+      state: "SUCCEEDED",
+      stage: "ANSWERED",
+      stateVersion: 2,
+      releaseId: "release-2025",
+    };
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/account") return examAccountResponse();
+        if (url === "/v1/sessions?limit=20") {
+          return jsonResponse({
+            sessions: [
+              {
+                sessionId: "session-1",
+                title: "招生章程问答",
+                latestRunId: "run-policy",
+                latestState: "SUCCEEDED",
+                runCount: 1,
+              },
+            ],
+          });
+        }
+        if (url === "/v1/runs/run-policy") {
+          return jsonResponse(policyRun);
+        }
+        if (url === "/v1/sessions/session-1") {
+          return jsonResponse({
+            summary: {
+              sessionId: "session-1",
+              title: "招生章程问答",
+              latestRunId: "run-policy",
+              latestState: "SUCCEEDED",
+              runCount: 1,
+            },
+            messages: [
+              {
+                messageId: "policy-user",
+                runId: "run-policy",
+                role: "USER",
+                kind: "TEXT",
+                content: "北京工业大学 203专业组有哪些资格限制？",
+              },
+              {
+                messageId: "policy-answer",
+                runId: "run-policy",
+                role: "ASSISTANT",
+                kind: "TEXT",
+                content: policyAnswer.answer,
+                policyAnswer,
+              },
+            ],
+            runs: [
+              {
+                runId: "run-policy",
+                taskKind: "POLICY_QA",
+                state: "SUCCEEDED",
+                stage: "ANSWERED",
+                resultVersion: "policy-result-1",
+                resultKind: "POLICY_ANSWER",
+              },
+            ],
+            profileFields: {},
+          });
+        }
+        if (url === "/v1/profile-scope:resolve") {
+          return profileScopeResponse(init);
+        }
+        if (url === "/v1/plans") {
+          return jsonResponse({
+            runId: "run-formal",
+            sessionId: "session-1",
+            status: "accepted",
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    await wrapper
+      .find(".policy-answer-card button")
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("保留刚才的招生章程问答");
+    expect(wrapper.text()).toContain("待核验专业组");
+
+    const provinceInput = wrapper.get(
+      'textarea[aria-label="输入消息"]',
+    );
+    await provinceInput.setValue("我是湖南考生");
+    await provinceInput.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(wrapper.text()).toContain("你的高考分数是多少");
+    expect(wrapper.text()).not.toContain("先确认你的科类");
+
+    await wrapper
+      .get('input[type="number"]')
+      .setValue("612");
+    await wrapper
+      .get(".inline-card .primary-button")
+      .trigger("click");
+    await wrapper
+      .get(".preference-card .primary-button")
+      .trigger("click");
+    await flushPromises();
+
+    const call = fetchMock.mock.calls.find(
+      ([input]) => String(input) === "/v1/plans",
+    );
+    const request = JSON.parse(String(call?.[1]?.body));
+    const plan = JSON.parse(request.user_text);
+    expect(plan.session_id).toBe("session-1");
+    expect(plan.pending_eligibility_target).toEqual({
+      university_code: "1001",
+      university_name: "北京工业大学",
+      major_group: "203",
+      school_id: "school-1001",
+    });
+    expect(
+      plan.messages.map((item: { content: string }) => item.content),
+    ).toEqual(
+      expect.arrayContaining([
+        "北京工业大学 203专业组有哪些资格限制？",
+        policyAnswer.answer,
+      ]),
+    );
+    wrapper.unmount();
+  });
+
+  it("展示正式报告未能生成时的点名专业组资格结果卡", async () => {
+    history.replaceState(
+      {},
+      "",
+      "/?session=session-1&run=run-eligibility",
+    );
+    const eligibilityResult = {
+      resultVersion: "eligibility-result-1",
+      runId: "run-eligibility",
+      status: "NO_FORMAL_REPORT",
+      answer:
+        "本次未能生成正式报告：当前推荐候选均未通过资格核验。" +
+        "仅核验你点名的该专业组，不代表正式报告的推荐候选结论。",
+      qualificationResults: [
+        {
+          candidateRef: "candidate:1001|203",
+          universityCode: "1001",
+          universityId: 1001,
+          universityName: "北京工业大学",
+          majorGroup: "203",
+          schoolId: "school-1001",
+          status: "FAIL",
+          reasonDetails: [
+            "按当前填写信息，不满足该专业组的硬性资格要求",
+          ],
+          recommended: false,
+          pendingTarget: true,
+        },
+      ],
+      suggestedActions: [],
+      degraded: false,
+      schemaVersion: "formal-eligibility-result-v1",
+    };
+    const runView = {
+      runId: "run-eligibility",
+      sessionId: "session-1",
+      taskKind: "GENERATE_PLAN",
+      state: "SUCCEEDED",
+      stage: "ELIGIBILITY_READY",
+      stateVersion: 3,
+      releaseId: "release-2025",
+      eligibilityResult,
+    };
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/account") return examAccountResponse();
+        if (url === "/v1/sessions?limit=20") {
+          return jsonResponse({
+            sessions: [
+              {
+                sessionId: "session-1",
+                title: "资格核验",
+                latestRunId: "run-eligibility",
+                latestState: "SUCCEEDED",
+                runCount: 1,
+              },
+            ],
+          });
+        }
+        if (url === "/v1/runs/run-eligibility") {
+          return jsonResponse(runView);
+        }
+        if (url === "/v1/sessions/session-1") {
+          return jsonResponse({
+            summary: {
+              sessionId: "session-1",
+              title: "资格核验",
+              latestRunId: "run-eligibility",
+              latestState: "SUCCEEDED",
+              runCount: 1,
+            },
+            messages: [
+              {
+                messageId: "eligibility-message",
+                runId: "run-eligibility",
+                role: "ASSISTANT",
+                kind: "RESULT",
+                content: eligibilityResult.answer,
+                metadata: {
+                  eligibility_result_version:
+                    "eligibility-result-1",
+                },
+                eligibilityResult,
+              },
+            ],
+            runs: [
+              {
+                runId: "run-eligibility",
+                taskKind: "GENERATE_PLAN",
+                state: "SUCCEEDED",
+                stage: "ELIGIBILITY_READY",
+                resultVersion: "eligibility-result-1",
+                resultKind: "ELIGIBILITY_RESULT",
+              },
+            ],
+            profileFields: {},
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const card = wrapper.get(".eligibility-result-card");
+    expect(card.text()).toContain("北京工业大学（1001）203专业组");
+    expect(card.text()).toContain("非推荐候选");
+    expect(card.text()).toContain("不满足硬性要求");
+    expect(card.text()).not.toContain("FAIL");
+    wrapper.unmount();
+  });
+});
+
 function routeFetch({
   run,
   conversation,

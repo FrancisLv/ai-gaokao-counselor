@@ -8,6 +8,7 @@ import type {
   ReportExplanationAction,
 } from "./api/types";
 import GlobalHealthPolicyClauses from "./components/GlobalHealthPolicyClauses.vue";
+import EligibilityResultCard from "./components/EligibilityResultCard.vue";
 import ReportCard from "./components/ReportCard.vue";
 import ReportExplanationCard from "./components/ReportExplanationCard.vue";
 import PolicyAnswerCard from "./components/PolicyAnswerCard.vue";
@@ -135,9 +136,16 @@ const reportMessageId = computed(() => {
       .find(
         (message) =>
           message.kind === "RESULT" &&
+          !message.eligibilityResult &&
           (!reportRunId || message.runId === reportRunId),
       ) ??
-    [...messages].reverse().find((message) => message.kind === "RESULT")
+    [...messages]
+      .reverse()
+      .find(
+        (message) =>
+          message.kind === "RESULT" &&
+          !message.eligibilityResult,
+      )
   )?.id ?? "";
 });
 const reportInitialFollowups = computed(() => {
@@ -573,6 +581,16 @@ function showConfirmationField(
               <ReportExplanationCard
                 :explanation="message.explanation"
                 @follow-up="useExplanationFollowUp"
+                @action="useExplanationAction"
+              />
+            </div>
+            <div
+              v-else-if="message.eligibilityResult"
+              class="chat-message assistant"
+            >
+              <div class="avatar">愿</div>
+              <EligibilityResultCard
+                :result="message.eligibilityResult"
                 @action="useExplanationAction"
               />
             </div>

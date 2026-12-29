@@ -34,6 +34,7 @@ import type {
   ConversationReply,
   CreatePlanReply,
   EnrollmentPlanQueryResult,
+  EligibilityCheckTarget,
   GlobalHealthPrerequisiteView,
   MajorCategoryDiscoveryJob,
   PolicyQueryForm,
@@ -2012,6 +2013,7 @@ export async function createPlan(
   idempotencyKey: string,
   messages: ChatMessageView[] = [],
   sessionId = "",
+  pendingEligibilityTarget?: EligibilityCheckTarget | null,
 ): Promise<CreatePlanReply> {
   const response = await fetch("/v1/plans", {
     method: "POST",
@@ -2049,6 +2051,14 @@ export async function createPlan(
           kind: message.kind,
           content: message.content,
         })),
+        pending_eligibility_target: pendingEligibilityTarget
+          ? {
+              university_code: pendingEligibilityTarget.universityCode,
+              university_name: pendingEligibilityTarget.universityName,
+              major_group: pendingEligibilityTarget.majorGroup,
+              school_id: pendingEligibilityTarget.schoolId ?? "",
+            }
+          : null,
         idempotency_key: idempotencyKey,
       }),
     }),

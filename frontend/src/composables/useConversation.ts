@@ -29,6 +29,9 @@ import type {
   ChatMessageView,
   CreatePlanReply,
   BackfillFieldSpec,
+  EligibilityCheckTarget,
+  EligibilityResult,
+  FormalQualificationResult,
   GlobalHealthPrerequisiteView,
   InterruptView,
   ProfileFieldView,
@@ -78,6 +81,7 @@ type ChatMessage = {
   kind: "TEXT" | "PROGRESS" | "RESULT" | "ERROR";
   explanation?: ReportExplanation;
   policyAnswer?: PolicyAnswer;
+  eligibilityResult?: EligibilityResult;
   metadata?: Record<string, string>;
 };
 
@@ -254,6 +258,8 @@ export function useConversation() {
   const receipt = ref<CreatePlanReply | null>(null);
   const run = ref<RunView | null>(null);
   const reportRun = ref<RunView | null>(null);
+  const pendingEligibilityTarget = ref<EligibilityCheckTarget | null>(null);
+  const manualFormalReportCollection = ref(false);
   const sessionRuns = ref<SessionRun[]>([]);
   const regionClarification = ref<RegionClarification | null>(null);
   const selectedRegionPresetIds = ref<string[]>([]);
@@ -394,8 +400,18 @@ export function useConversation() {
     role: ChatMessage["role"],
     text: string,
     kind: ChatMessage["kind"] = "TEXT",
+    extra: Pick<
+      ChatMessage,
+      "explanation" | "policyAnswer" | "eligibilityResult" | "metadata"
+    > = {},
   ): void {
-    messages.value.push({ id: newKey("message"), role, text, kind });
+    messages.value.push({
+      id: newKey("message"),
+      role,
+      text,
+      kind,
+      ...extra,
+    });
   }
 
   function currentProfile(): StructuredProfileForm {
@@ -479,6 +495,7 @@ export function useConversation() {
         kind: item.kind,
         explanation: item.reportExplanation,
         policyAnswer: item.policyAnswer,
+        eligibilityResult: item.eligibilityResult,
         metadata: item.metadata,
       }));
   }
@@ -489,7 +506,205 @@ export function useConversation() {
     prompt.value = value;
   }
 
-  function applyExplanationAction(
+  function eligibilityTargetFromAction(
+    action: ReportExplanationAction,
+  ): EligibilityCheckTarget | null {
+    const universityCode = String(
+      action.targetUniversityCode ?? "",
+    ).trim();
+    const universityName = String(
+      action.targetUniversityName ?? "",
+    ).trim();
+    const majorGroup = String(
+      action.targetMajorGroup ?? "",
+    ).trim();
+    const schoolId = String(
+      action.targetSchoolId ?? "",
+    ).trim();
+    if (!universityCode && !universityName && !majorGroup) {
+      return null;
+    }
+    return {
+      universityCode,
+      universityName,
+      majorGroup,
+      schoolId,
+    };
+  }
+
+  function qualificationResults(): FormalQualificationResult[] {
+    const section = reportRun.value?.formalResult?.report.sections.find(
+      (item) => item.sectionKey === "qualification",
+    );
+    return section?.qualificationResults ?? [];
+  }
+
+  function normalizeQualificationPart(value: string | undefined): string {
+    return String(value ?? "")
+      .replace(/\s+/gu, "")
+      .replace(/[（）()]/gu, "")
+      .trim();
+  }
+
+  function findQualificationResult(
+    target: EligibilityCheckTarget | null,
+  ): FormalQualificationResult | null {
+    const results = qualificationResults();
+    if (!results.length) return null;
+    if (!target) return results[0] ?? null;
+    const targetCode = target.universityCode.trim();
+    const targetName = normalizeQualificationPart(
+      target.universityName,
+    );
+    const targetGroup = normalizeQualificationPart(
+      target.majorGroup,
+    );
+    return (
+      results.find((item) => {
+        const codeMatches =
+          !targetCode ||
+          item.universityCode.trim() === targetCode;
+        const nameMatches =
+          !targetName ||
+          normalizeQualificationPart(item.universityName) ===
+            targetName;
+        const groupMatches =
+          !targetGroup ||
+          normalizeQualificationPart(item.majorGroup) ===
+            targetGroup;
+        return codeMatches && nameMatches && groupMatches;
+      }) ?? null
+    );
+  }
+
+  function openReportQualification(
+    result: FormalQualificationResult | null,
+  ): boolean {
+    const report = reportRun.value;
+    if (!report?.formalResult) return false;
+    const url = new URL(
+      `/reports/${encodeURIComponent(report.runId)}`,
+      location.origin,
+    );
+    url.hash = "qualification";
+    if (result) {
+      url.searchParams.set(
+        "qualification",
+        `${result.universityCode}|${result.majorGroup}`,
+      );
+    }
+    window.open(url.toString(), "_blank", "noopener,noreferrer");
+    return true;
+  }
+
+  function showReportRecordUnavailable(
+    target: EligibilityCheckTarget | null,
+  ): void {
+    const label =
+      [
+        target?.universityName,
+        target?.majorGroup
+          ? `${target.majorGroup}专业组`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ") || "该专业组";
+    const summary =
+      `当前正式报告没有记录${label}的资格核验结果，` +
+      "系统不能从旧报告反推。";
+    const limitation =
+      "历史正式报告保持不可变；需要最新资格结论时，请新建正式报告。";
+    const explanation: ReportExplanation = {
+      resultVersion: `local-${newKey("eligibility-record")}`,
+      parentResultVersion:
+        reportRun.value?.formalResult?.resultVersion ?? "",
+      status: "ANSWERED",
+      blocks: [
+        { kind: "SUMMARY", text: summary },
+        { kind: "LIMITATION", text: limitation },
+      ],
+      candidateRefs: [],
+      factRefs: [],
+      citations: [],
+      limitations: [limitation],
+      suggestedFollowups: [],
+      suggestedActions: [
+        {
+          kind: "HANDOFF_ELIGIBILITY_CHECK",
+          label: "新建正式报告并核验",
+          actionTarget: "START_FORMAL_REPORT",
+          targetUniversityCode: target?.universityCode ?? "",
+          targetUniversityName: target?.universityName ?? "",
+          targetMajorGroup: target?.majorGroup ?? "",
+          targetSchoolId: target?.schoolId ?? "",
+        },
+      ],
+      degraded: false,
+      degradationReason: "",
+      answer: `${summary}\n${limitation}`,
+    };
+    addMessage("assistant", explanation.answer, "TEXT", {
+      explanation,
+    });
+  }
+
+  async function beginEligibilityFormalReport(
+    target: EligibilityCheckTarget | null,
+  ): Promise<void> {
+    pendingEligibilityTarget.value = target;
+    manualFormalReportCollection.value = true;
+    policyMode.value = false;
+    if (reportRun.value?.formalResult && profileReady.value) {
+      await submitCurrentProfileReport(
+        target
+          ? "新建正式报告并核验该专业组资格"
+          : "新建正式报告",
+      );
+      return;
+    }
+    if (!examContextReady.value) {
+      error.value = "正在读取用户信息，请稍候。";
+      return;
+    }
+    if (examContextMissing.value) {
+      error.value =
+        "请先在账户设置中填写高考年份和选科组合，再生成正式报告。";
+      return;
+    }
+    if (rejectUnsupportedAccountYear()) return;
+    const targetLabel =
+      [
+        target?.universityName,
+        target?.majorGroup
+          ? `${target.majorGroup}专业组`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+    addMessage(
+      "assistant",
+      targetLabel
+        ? `我会保留刚才的招生章程问答，继续在当前对话中生成正式报告。` +
+            `系统会把${targetLabel}作为“待核验专业组”纳入资格核验，` +
+            "不会自动把它加入推荐；接下来只补问仍缺少的信息。"
+        : "我会保留刚才的招生章程问答，继续在当前对话中生成正式报告；" +
+            "接下来只补问仍缺少的信息，不会重复询问账户中的高考年份和选科。",
+    );
+    try {
+      const resolved = await resolveScope("", {
+        province: province.value,
+        applicationYear: applicationYear.value ?? 0,
+        category: category.value,
+        batch: batch.value,
+      });
+      if (!handleScopeResolution(resolved)) return;
+      advanceCollection();
+    } catch (cause) {
+      error.value = errorMessage(cause);
+    }
+  }
+
+  function applyStructuredAction(
     action: ReportExplanationAction,
   ): void {
     if (
@@ -499,12 +714,70 @@ export function useConversation() {
       void confirmHandoff(action.handoffId);
       return;
     }
+    const actionTarget = String(action.actionTarget ?? "")
+      .trim()
+      .toUpperCase();
+    const target = eligibilityTargetFromAction(action);
+    if (
+      action.kind === "HANDOFF_ELIGIBILITY_CHECK" ||
+      actionTarget
+    ) {
+      const operation =
+        actionTarget ||
+        (action.kind === "HANDOFF_ELIGIBILITY_CHECK"
+          ? "START_FORMAL_REPORT"
+          : "");
+      if (operation === "OPEN_QUALIFICATION") {
+        const qualification = findQualificationResult(target);
+        if (
+          qualification ||
+          (!target && qualificationResults().length > 0)
+        ) {
+          if (openReportQualification(qualification)) return;
+        }
+        showReportRecordUnavailable(target);
+        return;
+      }
+      if (operation === "START_FORMAL_REPORT") {
+        void beginEligibilityFormalReport(target);
+        return;
+      }
+      if (operation === "SUPPLEMENT_ELIGIBILITY_INFO") {
+        pendingEligibilityTarget.value = target;
+        if (reportRun.value?.formalResult && profileReady.value) {
+          void submitCurrentProfileReport(
+            "补充资格信息并重新核验",
+          );
+        } else {
+          void beginEligibilityFormalReport(target);
+        }
+        return;
+      }
+      if (operation === "ADJUST_PREFERENCES") {
+        pendingEligibilityTarget.value = target;
+        policyMode.value = false;
+        stage.value = "preferences";
+        addMessage(
+          "assistant",
+          "请调整城市、专业兴趣或风险偏好，然后重新生成正式报告。",
+        );
+        return;
+      }
+      if (operation === "ADJUST_FILTERS") {
+        pendingEligibilityTarget.value = target;
+        prompt.value = action.messageText || "调整筛选条件：";
+        return;
+      }
+      if (
+        operation === "VIEW_SUBJECT_REQUIREMENTS" ||
+        operation === "VIEW_ELIGIBILITY_REQUIREMENTS"
+      ) {
+        prompt.value = action.messageText || action.label;
+        return;
+      }
+    }
     if (action.kind === "HANDOFF_ELIGIBILITY_CHECK") {
-      addMessage(
-        "assistant",
-        action.messageText ||
-          "个人报考资格需要在正式方案中按当年规则核验。",
-      );
+      void beginEligibilityFormalReport(target);
       return;
     }
     const value = (action.messageText || action.label).trim();
@@ -512,27 +785,16 @@ export function useConversation() {
     prompt.value = value;
   }
 
+  function applyExplanationAction(
+    action: ReportExplanationAction,
+  ): void {
+    applyStructuredAction(action);
+  }
+
   function applyPolicyAnswerAction(
     action: PolicyAnswerAction,
   ): void {
-    if (
-      action.kind === "HANDOFF_REVISE_PLAN" &&
-      action.handoffId
-    ) {
-      void confirmHandoff(action.handoffId);
-      return;
-    }
-    if (action.kind === "HANDOFF_ELIGIBILITY_CHECK") {
-      addMessage(
-        "assistant",
-        action.messageText ||
-          "个人报考资格需要在正式方案中按当年规则核验。",
-      );
-      return;
-    }
-    const value = (action.messageText || action.label).trim();
-    if (!value) return;
-    prompt.value = value;
+    applyStructuredAction(action);
   }
 
   async function confirmHandoff(handoffId: string): Promise<void> {
@@ -672,6 +934,7 @@ export function useConversation() {
     }
     if (rejectUnsupportedAccountYear()) return;
     history.replaceState({}, "", location.pathname);
+    manualFormalReportCollection.value = false;
     stage.value = serverIntakeEnabled ? "intake" : "province";
     addMessage(
       "assistant",
@@ -716,7 +979,10 @@ export function useConversation() {
       await sendPolicyPrompt(text);
       return;
     }
-    if (serverIntakeEnabled) {
+    if (
+      serverIntakeEnabled &&
+      !manualFormalReportCollection.value
+    ) {
       await startIntake(text);
       return;
     }
@@ -1226,9 +1492,11 @@ export function useConversation() {
     }
   }
 
-  async function finishPreferences(): Promise<void> {
+  async function submitCurrentProfileReport(
+    userMessage: string,
+  ): Promise<void> {
     if (!profileReady.value || busy.value) return;
-    addMessage("user", "按当前偏好生成方案");
+    addMessage("user", userMessage);
     stage.value = "running";
     busy.value = true;
     error.value = "";
@@ -1252,12 +1520,22 @@ export function useConversation() {
         kind: message.kind,
         content: message.text,
       }));
+      const pendingTarget = pendingEligibilityTarget.value;
       receipt.value = await createPlan(
         profile,
-        planSubmitKey(JSON.stringify({ profile, messages: requestMessages })),
+        planSubmitKey(
+          JSON.stringify({
+            profile,
+            messages: requestMessages,
+            pendingEligibilityTarget: pendingTarget,
+          }),
+        ),
         requestMessages,
         sessionId.value,
+        pendingTarget,
       );
+      pendingEligibilityTarget.value = null;
+      manualFormalReportCollection.value = false;
       sessionId.value = receipt.value.sessionId;
       rememberRun(receipt.value);
       schedulePoll(receipt.value.runId, 0);
@@ -1267,6 +1545,10 @@ export function useConversation() {
     } finally {
       busy.value = false;
     }
+  }
+
+  async function finishPreferences(): Promise<void> {
+    await submitCurrentProfileReport("按当前偏好生成方案");
   }
 
   async function refreshRun(runId = receipt.value?.runId): Promise<void> {
@@ -1739,6 +2021,8 @@ export function useConversation() {
     receipt.value = null;
     run.value = null;
     reportRun.value = null;
+    pendingEligibilityTarget.value = null;
+    manualFormalReportCollection.value = false;
     sessionRuns.value = [];
     regionClarification.value = null;
     selectedRegionPresetIds.value = [];
@@ -1756,6 +2040,7 @@ export function useConversation() {
     globalHealthAttempt = null;
     policyClarificationAttempt = null;
     policyMode.value = false;
+    manualFormalReportCollection.value = false;
     lastInterruptId = "";
     sessionStorage.removeItem(ACTIVE_RUN_KEY);
     history.replaceState({}, "", location.pathname);
@@ -1964,6 +2249,8 @@ export function useConversation() {
     globalHealthAttempt = null;
     policyClarificationAttempt = null;
     policyMode.value = false;
+    pendingEligibilityTarget.value = null;
+    manualFormalReportCollection.value = false;
     const url = new URL(location.href);
     url.searchParams.set("session", entry.sessionId);
     if (entry.latestRunId) url.searchParams.set("run", entry.latestRunId);

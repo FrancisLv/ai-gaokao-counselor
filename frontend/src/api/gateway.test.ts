@@ -2,12 +2,86 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   confirmRunHandoff,
+  createPlan,
   getWishlistDraft,
   GatewayError,
   listWishlists,
   reviewAdminCharterEligibilityAdvisory,
   updateExamContext,
 } from "./gateway";
+
+describe("formal report eligibility target", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("同一会话提交正式报告时携带待核验专业组", async () => {
+    const fetchMock = vi.fn(async (
+      _input: RequestInfo | URL,
+      _init?: RequestInit,
+    ) =>
+      new Response(
+        JSON.stringify({
+          sessionId: "session-1",
+          runId: "run-formal",
+          status: "accepted",
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await createPlan(
+      {
+        province: "湖南",
+        applicationYear: 2025,
+        category: "物理类",
+        batch: "本科批",
+        score: 612,
+        subjects: ["物理", "化学", "生物"],
+        riskAppetite: "balanced",
+        priorityDims: ["major", "location"],
+        interests: [],
+        preferredCities: [],
+        preferredTiers: [],
+        requiredProvinces: [],
+        excludedProvinces: [],
+        requiredCities: [],
+        excludedCities: [],
+        requiredTiers: [],
+        requiredMajorNames: [],
+        requiredMajorKeywords: [],
+        excludedMajorKeywords: [],
+        excludedMajorNames: [],
+        excludedUniversities: [],
+      },
+      "plan-key",
+      [],
+      "session-1",
+      {
+        universityCode: "1001",
+        universityName: "北京工业大学",
+        majorGroup: "203",
+        schoolId: "school-1001",
+      },
+    );
+
+    const body = JSON.parse(
+      String(fetchMock.mock.calls[0]![1]!.body),
+    );
+    const plan = JSON.parse(body.user_text);
+    expect(plan.session_id).toBe("session-1");
+    expect(plan.pending_eligibility_target).toEqual({
+      university_code: "1001",
+      university_name: "北京工业大学",
+      major_group: "203",
+      school_id: "school-1001",
+    });
+  });
+});
 
 describe("readonly inquiry handoff", () => {
   afterEach(() => {

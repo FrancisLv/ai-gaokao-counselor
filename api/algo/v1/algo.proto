@@ -222,6 +222,14 @@ message RejectedCandidate {
   string reason = 3; // 人话原因（供前端/LLM 解释）
 }
 
+// 招生计划范围内每个院校专业组的确定性处置记录；用于正式报告解释“未进入本次推荐”。
+message CandidateDisposition {
+  Candidate candidate = 1;          // 身份与组内专业；不携带历史记录
+  string stage = 2;                 // CANDIDATE_POOL / SUBJECT_REQUIREMENT / PROFILE_FILTER / NO_HISTORY / PROBABILITY_THRESHOLD
+  repeated string reason_codes = 3; // 稳定原因码
+  repeated string reason_details = 4; // 用户可理解的原因说明
+}
+
 // ======== RPC 载荷 ========
 
 message RankConvertRequest {
@@ -261,6 +269,7 @@ message EstimateProbReply {
   int32      stable_total     = 5;
   int32      safe_total       = 6;
   AuditBasis basis            = 7; // 全局审计依据：用户位次/百分位、样本年份、method=weighted_hit
+  repeated CandidateDisposition candidate_dispositions = 8;
 }
 
 message CheckConstraintsRequest {

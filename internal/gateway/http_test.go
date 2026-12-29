@@ -648,6 +648,103 @@ func TestGetRunReturnsPolicyAnswerThroughHTTP(t *testing.T) {
 	}
 }
 
+func TestGetRunReturnsEligibilityResultThroughHTTP(t *testing.T) {
+	client := &fakeRunClient{
+		getReply: &orchestratorv1.RunViewReply{
+			RunId:        "00000000-0000-0000-0000-000000000001",
+			SessionId:    "00000000-0000-0000-0000-000000000002",
+			TaskKind:     orchestratorv1.TaskKind_GENERATE_PLAN,
+			State:        orchestratorv1.RunState_SUCCEEDED,
+			Stage:        "ELIGIBILITY_READY",
+			StateVersion: 5,
+			ReleaseId:    "rel-policy",
+			Result: &orchestratorv1.ResultReference{
+				ResultVersion: "00000000-0000-0000-0000-000000000003",
+				ResultKind:    "ELIGIBILITY_RESULT",
+			},
+			EligibilityResult: &orchestratorv1.EligibilityResult{
+				ResultVersion: "00000000-0000-0000-0000-000000000003",
+				RunId:         "00000000-0000-0000-0000-000000000001",
+				Status:        "NO_FORMAL_REPORT",
+				Answer:        "仅核验点名专业组，不代表正式报告候选结论。",
+				QualificationResults: []*orchestratorv1.FormalQualificationResult{
+					{
+						CandidateRef:   "candidate:1001|203",
+						UniversityCode: "1001",
+						UniversityName: "北京工业大学",
+						MajorGroup:     "203",
+						Status:         "FAIL",
+						ReasonDetails: []string{
+							"按当前填写信息，不满足该专业组的硬性资格要求",
+						},
+						PendingTarget: true,
+					},
+				},
+				SuggestedActions: []*orchestratorv1.ReportExplanationAction{
+					{
+						Kind:                 "HANDOFF_ELIGIBILITY_CHECK",
+						Label:                "查看资格要求",
+						ActionTarget:         "VIEW_ELIGIBILITY_REQUIREMENTS",
+						TargetUniversityCode: "1001",
+						TargetUniversityName: "北京工业大学",
+						TargetMajorGroup:     "203",
+					},
+				},
+			},
+		},
+	}
+	ts := newGatewayHTTPServer(t, client)
+	req, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/runs/00000000-0000-0000-0000-000000000001",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateRequest(req, "principal-eligibility")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var got map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	eligibility, ok := got["eligibilityResult"].(map[string]any)
+	if !ok {
+		t.Fatalf("eligibilityResult = %#v", got["eligibilityResult"])
+	}
+	if eligibility["status"] != "NO_FORMAL_REPORT" {
+		t.Fatalf("status = %#v", eligibility["status"])
+	}
+	results, _ := eligibility["qualificationResults"].([]any)
+	if len(results) != 1 {
+		t.Fatalf("qualificationResults = %#v", eligibility["qualificationResults"])
+	}
+	result, _ := results[0].(map[string]any)
+	if result["pendingTarget"] != true ||
+		result["status"] != "FAIL" ||
+		result["majorGroup"] != "203" {
+		t.Fatalf("qualification result = %#v", result)
+	}
+	actions, _ := eligibility["suggestedActions"].([]any)
+	if len(actions) != 1 {
+		t.Fatalf("suggestedActions = %#v", eligibility["suggestedActions"])
+	}
+	action, _ := actions[0].(map[string]any)
+	if action["actionTarget"] != "VIEW_ELIGIBILITY_REQUIREMENTS" ||
+		action["targetUniversityName"] != "北京工业大学" ||
+		action["targetMajorGroup"] != "203" {
+		t.Fatalf("action = %#v", action)
+	}
+}
+
 func TestGetRunReturnsMixedReportExplanationThroughHTTP(t *testing.T) {
 	client := &fakeRunClient{
 		getReply: &orchestratorv1.RunViewReply{

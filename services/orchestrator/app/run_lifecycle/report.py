@@ -33,6 +33,9 @@ from evidence.normalization import (
     text_exceeds_admission_boundary,
 )
 from app.run_lifecycle.formal import payload_sha256
+from app.run_lifecycle.candidate_disposition import (
+    formal_qualification_results,
+)
 from app.run_lifecycle.percent_format import format_whole_percent
 from app.run_lifecycle.release_runtime import (
     PROBABILITY_ALGORITHM_V1,
@@ -473,6 +476,15 @@ def build_formal_report(
 ) -> tuple[EvidencePackage, dict[str, Any]]:
     """从不可变算法结果生成报告、Claims、必需说明和证据注册表。"""
     qualification = _qualification_from_artifact(artifact)
+    candidate_dispositions = preview.get(
+        "candidate_dispositions"
+    )
+    if not isinstance(candidate_dispositions, list):
+        # 兼容尚未迁移的旧调用：资格处置只作为展示输入，
+        # 不进入正式门禁证据包。
+        candidate_dispositions = artifact.get(
+            "candidate_dispositions"
+        )
     notices = _required_notices(
         artifact=artifact,
         scope=scope,
@@ -535,6 +547,7 @@ def build_formal_report(
         notices=notices,
         claims=claims,
         eligibility_advisories=applicable_advisories,
+        candidate_dispositions=candidate_dispositions,
     )
 
 
@@ -1067,6 +1080,7 @@ def _report_payload(
     notices: tuple[RequiredNotice, ...],
     claims: tuple[Claim, ...],
     eligibility_advisories: tuple[ReportEligibilityAdvisory, ...] = (),
+    candidate_dispositions: Any = None,
 ) -> dict[str, Any]:
     sample_years = "、".join(
         str(int(year))
@@ -1240,9 +1254,10 @@ def _report_payload(
     allocation_warning = str(
         preview.get("allocation_warning") or ""
     ).strip()
-    qualification_text = "；".join(
-        f"{group.group_key}={group.status}"
-        for group in qualification.groups
+    qualification_results = formal_qualification_results(
+        candidate_dispositions
+        if isinstance(candidate_dispositions, list)
+        else ()
     )
     school_advisories = [
         advisory
@@ -1267,6 +1282,21 @@ def _report_payload(
             if candidate.probability_parameter_version
         }
     )
+    qualification_section = {
+        "section_key": "qualification",
+        "title": "资格核验",
+        "body": (
+            "以下为最终推荐候选及你明确要求核验的专业组；"
+            "仅按当前填写信息核验，最终以学校和招生考试机构审核为准。"
+            if qualification_results
+            else "当前未记录可用于展示的结构化资格核验结果。"
+        ),
+        "citations": _section_citations(
+            claims,
+            prefix="claim:qualification:",
+        ),
+        "qualification_results": qualification_results,
+    }
     return {
         "report_version": REPORT_VERSION,
         "generation_mode": "DETERMINISTIC",
@@ -1290,16 +1320,8 @@ def _report_payload(
                     claim_ids=("claim:rank",),
                 ),
             },
+            qualification_section,
             *candidate_sections,
-            {
-                "section_key": "qualification",
-                "title": "资格核验",
-                "body": qualification_text or "资格状态未知。",
-                "citations": _section_citations(
-                    claims,
-                    prefix="claim:qualification:",
-                ),
-            },
             {
                 "section_key": "advisories",
                 "title": "填报提醒",

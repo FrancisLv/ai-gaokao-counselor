@@ -332,6 +332,21 @@ def normalize_report_explanation_view(
                     if kind == "HANDOFF_REVISE_PLAN"
                     else None
                 ),
+                action_target=str(
+                    item.get("action_target") or ""
+                ).strip(),
+                target_university_code=str(
+                    item.get("target_university_code") or ""
+                ).strip(),
+                target_university_name=str(
+                    item.get("target_university_name") or ""
+                ).strip(),
+                target_major_group=str(
+                    item.get("target_major_group") or ""
+                ).strip(),
+                target_school_id=str(
+                    item.get("target_school_id") or ""
+                ).strip(),
             )
         )
 

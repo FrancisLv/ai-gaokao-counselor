@@ -694,7 +694,28 @@ func toPbEstimateProbReply(res biz.RecommendResult) *algov1.EstimateProbReply {
 		StableTotal:      i32(res.StableTotal),
 		SafeTotal:        i32(res.SafeTotal),
 		Basis:            toPbAuditBasis(res.Basis),
+		CandidateDispositions: toPbCandidateDispositionSlice(
+			res.Dispositions,
+		),
 	}
+}
+
+func toPbCandidateDispositionSlice(
+	list []biz.CandidateDisposition,
+) []*algov1.CandidateDisposition {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]*algov1.CandidateDisposition, 0, len(list))
+	for _, item := range list {
+		out = append(out, &algov1.CandidateDisposition{
+			Candidate:     toPbCandidate(item.Candidate),
+			Stage:         item.Stage,
+			ReasonCodes:   copyStrSlice(item.ReasonCodes),
+			ReasonDetails: copyStrSlice(item.ReasonDetails),
+		})
+	}
+	return out
 }
 
 // toPbCheckConstraintsReply kept + rejected → pb.CheckConstraintsReply（§4.2③）。

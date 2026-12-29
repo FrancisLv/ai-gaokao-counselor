@@ -428,9 +428,23 @@ class AlgorithmPreviewLifecycleTests(RunLifecyclePostgresTest):
                 (2024, 620, 16000, "MAJOR_NAME_JACCARD", 0.75),
             ],
         )
-        self.assertIn(
+        self.assertNotIn(
             "U001|01=PASS",
             sections["qualification"]["body"],
+        )
+        self.assertEqual(
+            [
+                (
+                    item["university_code"],
+                    item["major_group"],
+                    item["status"],
+                    item["recommended"],
+                )
+                for item in sections["qualification"][
+                    "qualification_results"
+                ]
+            ],
+            [("U001", "01", "PASS", True)],
         )
         self.assertEqual(formal.verification_report["status"], "PASS")
         self.assertEqual(

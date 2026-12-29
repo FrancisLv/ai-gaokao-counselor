@@ -186,6 +186,14 @@ message AccountExamContext {
   repeated string subjects = 2;
 }
 
+// 用户从只读资格引导带入正式报告流程的待核验专业组；不自动成为推荐候选。
+message EligibilityCheckTarget {
+  string university_code = 1;
+  string university_name = 2;
+  string major_group = 3;
+  string school_id = 4;
+}
+
 message SubmitRunRequest {
   common.v1.Trace trace = 1;
   string session_id = 2;
@@ -198,6 +206,7 @@ message SubmitRunRequest {
   string user_message = 9;
   NaturalLanguageInput natural_language_input = 10;
   AccountExamContext account_exam_context = 11;
+  EligibilityCheckTarget pending_eligibility_target = 12;
 }
 
 message ChatMessageInput {
@@ -217,6 +226,7 @@ message ChatMessageView {
   map<string, string> metadata = 7;
   ReportExplanation report_explanation = 8;
   PolicyAnswer policy_answer = 9;
+  EligibilityResult eligibility_result = 10;
 }
 
 message ReportExplanationBlock {
@@ -245,6 +255,11 @@ message ReportExplanationAction {
   string message_text = 3;
   string handoff_id = 4;
   google.protobuf.Timestamp expires_at = 5;
+  string action_target = 6;
+  string target_university_code = 7;
+  string target_university_name = 8;
+  string target_major_group = 9;
+  string target_school_id = 10;
 }
 
 message ReportExplanation {
@@ -749,6 +764,31 @@ message StrategyTierBasis {
   algo.v1.StrategyTierGate gate = 7;
 }
 
+message FormalQualificationResult {
+  string candidate_ref = 1;
+  string university_code = 2;
+  int64 university_id = 3;
+  string university_name = 4;
+  string major_group = 5;
+  string school_id = 6;
+  string status = 7; // PASS / PASS_PARTIAL / FAIL / UNKNOWN / UNAVAILABLE
+  repeated string reason_details = 8;
+  bool recommended = 9;
+  bool pending_target = 10;
+}
+
+message EligibilityResult {
+  string result_version = 1;
+  string run_id = 2;
+  string status = 3;
+  string answer = 4;
+  repeated FormalQualificationResult qualification_results = 5;
+  repeated ReportExplanationAction suggested_actions = 6;
+  bool degraded = 7;
+  string degradation_reason = 8;
+  string schema_version = 9;
+}
+
 message FormalReportSection {
   string section_key = 1;
   string title = 2;
@@ -778,6 +818,7 @@ message FormalReportSection {
   StrategyTierBasis strategy_tier_basis = 26;              // 分档依据摘要
   int64 university_id = 27;                                // 稳定院校主键
   string school_id = 28;                                   // 章程/掌上高考稳定学校身份
+  repeated FormalQualificationResult qualification_results = 29;
 }
 
 message FormalEvidenceCitation {
@@ -830,6 +871,7 @@ message RunViewReply {
   string personalized_content_block_reason = 24;
   ReportExplanation report_explanation = 25;
   PolicyAnswer policy_answer = 26;
+  EligibilityResult eligibility_result = 27;
 }
 
 message SessionRunView {
@@ -1075,5 +1117,6 @@ message RunEvent {
     FormalResultSummary formal_result = 14;
     ReportExplanation report_explanation = 15;
     PolicyAnswer policy_answer = 16;
+  EligibilityResult eligibility_result = 17;
   }
 }

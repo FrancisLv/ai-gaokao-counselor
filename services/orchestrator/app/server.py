@@ -24,6 +24,7 @@ from app.run_lifecycle import (
     ConfirmRunHandoffCommand,
     ConfirmProfileAnswer,
     DeclineFieldsAnswer,
+    EligibilityCheckTarget,
     GlobalHealthPrerequisiteAnswer,
     GlobalHealthPrerequisiteView,
     NaturalLanguageInput,
@@ -54,6 +55,9 @@ from app.run_lifecycle.report_explanation import (
     normalize_report_explanation_view,
 )
 from app.run_lifecycle.policy_answer import normalize_policy_answer_view
+from app.run_lifecycle.eligibility_result import (
+    normalize_eligibility_result_view,
+)
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +127,53 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 idempotency_key=(
                     payload.get("idempotency_key")
                     or request.trace.trace_id
+                ),
+                pending_eligibility_target=(
+                    EligibilityCheckTarget(
+                        university_code=str(
+                            (
+                                payload.get(
+                                    "pending_eligibility_target"
+                                )
+                                or {}
+                            ).get("university_code")
+                            or ""
+                        ).strip(),
+                        university_name=str(
+                            (
+                                payload.get(
+                                    "pending_eligibility_target"
+                                )
+                                or {}
+                            ).get("university_name")
+                            or ""
+                        ).strip(),
+                        major_group=str(
+                            (
+                                payload.get(
+                                    "pending_eligibility_target"
+                                )
+                                or {}
+                            ).get("major_group")
+                            or ""
+                        ).strip(),
+                        school_id=str(
+                            (
+                                payload.get(
+                                    "pending_eligibility_target"
+                                )
+                                or {}
+                            ).get("school_id")
+                            or ""
+                        ).strip(),
+                    )
+                    if isinstance(
+                        payload.get(
+                            "pending_eligibility_target"
+                        ),
+                        dict,
+                    )
+                    else None
                 ),
             )
             if not command.idempotency_key:
@@ -245,6 +296,32 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             if request.HasField("account_exam_context")
             else None
         )
+        pending_eligibility_target = (
+            EligibilityCheckTarget(
+                university_code=str(
+                    request.pending_eligibility_target
+                    .university_code
+                    or ""
+                ).strip(),
+                university_name=str(
+                    request.pending_eligibility_target
+                    .university_name
+                    or ""
+                ).strip(),
+                major_group=str(
+                    request.pending_eligibility_target
+                    .major_group
+                    or ""
+                ).strip(),
+                school_id=str(
+                    request.pending_eligibility_target
+                    .school_id
+                    or ""
+                ).strip(),
+            )
+            if request.HasField("pending_eligibility_target")
+            else None
+        )
         if sum(request.HasField(key) for key in (
             "profile_input", "policy_input", "natural_language_input"
         )) > 1:
@@ -311,6 +388,9 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                     ),
                     user_message=request.user_message,
                     account_exam_context=account_exam_context,
+                    pending_eligibility_target=(
+                        pending_eligibility_target
+                    ),
                 )
             )
         except ValueError:
@@ -1068,6 +1148,12 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                     view.policy_answer
                 )
             )
+        if view.eligibility_result is not None:
+            reply.eligibility_result.CopyFrom(
+                OrchestratorServicer._eligibility_result_message(
+                    view.eligibility_result
+                )
+            )
         if view.result_payload is not None:
             if view.result is not None and view.result.result_kind == "POLICY_EVIDENCE":
                 reply.policy_evidence.CopyFrom(
@@ -1116,6 +1202,15 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 kind=action.kind,
                 label=action.label,
                 message_text=action.message_text,
+                action_target=action.action_target,
+                target_university_code=(
+                    action.target_university_code
+                ),
+                target_university_name=(
+                    action.target_university_name
+                ),
+                target_major_group=action.target_major_group,
+                target_school_id=action.target_school_id,
             )
             if action.handoff_id:
                 item.handoff_id = action.handoff_id
@@ -1151,6 +1246,72 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 kind=action.kind,
                 label=action.label,
                 message_text=action.message_text,
+                action_target=action.action_target,
+                target_university_code=(
+                    action.target_university_code
+                ),
+                target_university_name=(
+                    action.target_university_name
+                ),
+                target_major_group=action.target_major_group,
+                target_school_id=action.target_school_id,
+            )
+            if action.handoff_id:
+                item.handoff_id = action.handoff_id
+            if action.expires_at is not None:
+                item.expires_at.FromDatetime(action.expires_at)
+        return message
+
+    @staticmethod
+    def _eligibility_result_message(
+        view,
+    ) -> "orchestrator_pb2.EligibilityResult":
+        message = orchestrator_pb2.EligibilityResult(
+            result_version=str(view.result_version),
+            run_id=str(view.run_id),
+            status=view.status,
+            answer=view.answer,
+            degraded=view.degraded,
+            degradation_reason=view.degradation_reason,
+            schema_version=view.schema_version,
+        )
+        for item in view.qualification_results:
+            message.qualification_results.add(
+                candidate_ref=str(item.get("candidate_ref") or ""),
+                university_code=str(
+                    item.get("university_code") or ""
+                ),
+                university_id=int(item.get("university_id") or 0),
+                university_name=str(
+                    item.get("university_name") or ""
+                ),
+                major_group=str(item.get("major_group") or ""),
+                school_id=str(item.get("school_id") or ""),
+                status=str(item.get("status") or ""),
+                recommended=bool(item.get("recommended")),
+                pending_target=bool(
+                    item.get("pending_target")
+                ),
+            )
+            message.qualification_results[-1].reason_details.extend(
+                str(detail)
+                for detail in item.get("reason_details") or ()
+                if str(detail).strip()
+            )
+        for action in view.suggested_actions:
+            item = message.suggested_actions.add(
+                kind=action.kind,
+                label=action.label,
+                message_text=action.message_text,
+                action_target=action.action_target,
+                target_university_code=(
+                    action.target_university_code
+                ),
+                target_university_name=(
+                    action.target_university_name
+                ),
+                target_major_group=action.target_major_group,
+                target_school_id=action.target_school_id,
             )
             if action.handoff_id:
                 item.handoff_id = action.handoff_id
@@ -1244,6 +1405,12 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 item.policy_answer.CopyFrom(
                     cls._policy_answer_message(
                         message.policy_answer
+                    )
+                )
+            if message.eligibility_result is not None:
+                item.eligibility_result.CopyFrom(
+                    cls._eligibility_result_message(
+                        message.eligibility_result
                     )
                 )
         for run in view.runs:
@@ -1456,6 +1623,31 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                             answer_view
                         )
                     )
+            elif event.payload.get("result_kind") == "ELIGIBILITY_RESULT":
+                eligibility_result = (
+                    event.payload.get("eligibility_result") or {}
+                )
+                try:
+                    result_view = normalize_eligibility_result_view(
+                        result_version=UUID(
+                            str(
+                                eligibility_result.get(
+                                    "result_version"
+                                )
+                                or ""
+                            )
+                        ),
+                        run_id=event.run_id,
+                        payload=eligibility_result,
+                    )
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    reply.eligibility_result.CopyFrom(
+                        OrchestratorServicer._eligibility_result_message(
+                            result_view
+                        )
+                    )
             else:
                 preview = event.payload.get("preview") or {}
                 reply.result.CopyFrom(
@@ -1466,7 +1658,14 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
     @staticmethod
     def _algorithm_preview_message(payload: dict):
         message = orchestrator_pb2.AlgorithmPreview()
-        json_format.ParseDict(payload, message)
+        public_payload = {
+            key: value
+            for key, value in payload.items()
+            if key != "candidate_dispositions"
+        }
+        # candidate_dispositions 是正式报告解释的内部快照，
+        # 不属于用户侧 AlgorithmPreview 协议。
+        json_format.ParseDict(public_payload, message)
         return message
 
     @staticmethod

@@ -422,6 +422,61 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             )
         )
 
+    async def test_legacy_report_missing_reason_fails_closed_and_offers_new_report(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(self.dsn, worker_owner="legacy-reason-worker")
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-legacy-reason",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="legacy-parent-plan",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-legacy-reason",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么推荐报告里没有同济大学01专业组？",
+            idempotency_key="legacy-missing-reason",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-legacy-reason",
+            run_id=submission.run_id,
+        )
+
+        self.assertEqual(view.state, "SUCCEEDED")
+        explanation = view.report_explanation
+        self.assertIsNotNone(explanation)
+        self.assertIn(
+            "不能从旧报告反推",
+            explanation.answer,
+        )
+        self.assertEqual(
+            [
+                (
+                    action.action_target,
+                    action.target_university_name,
+                    action.target_major_group,
+                )
+                for action in explanation.suggested_actions
+            ],
+            [("START_FORMAL_REPORT", "同济大学", "01")],
+        )
+
     async def test_explain_result_persists_structured_explanation_and_history(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
 

@@ -105,6 +105,7 @@ class AlgorithmPreviewPayload(TypedDict, total=False):
     formal_recommendation: bool
     internal_controlled_only: bool
     result_kind: str
+    candidate_dispositions: list[dict[str, Any]]
 
 
 class EligibilityGatePayload(TypedDict):
@@ -178,6 +179,19 @@ class PolicyAnswerPayload(TypedDict, total=False):
     answer: str
 
 
+class EligibilityResultPayload(TypedDict, total=False):
+    result_version: str
+    result_kind: str
+    run_id: str
+    status: str
+    answer: str
+    qualification_results: list[dict[str, Any]]
+    suggested_actions: list[dict[str, Any]]
+    degraded: bool
+    degradation_reason: str
+    schema_version: str
+
+
 class FormalResultPayload(TypedDict):
     result_version: str
     result_kind: str
@@ -192,6 +206,7 @@ class FormalResultPayload(TypedDict):
     no_admission_guarantee: str
     result_state: str
     stale_reason: str | None
+    candidate_dispositions: NotRequired[list[dict[str, Any]]]
 
 
 class ExplainResultPayload(TypedDict, total=False):
@@ -265,6 +280,22 @@ class AccountExamContext:
 
 
 @dataclass(frozen=True, slots=True)
+class EligibilityCheckTarget:
+    university_code: str = ""
+    university_name: str = ""
+    major_group: str = ""
+    school_id: str = ""
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "university_code": self.university_code,
+            "university_name": self.university_name,
+            "major_group": self.major_group,
+            "school_id": self.school_id,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class NaturalLanguageAnswer:
     text: str
 
@@ -301,6 +332,7 @@ class SubmitRunCommand:
     messages: tuple[ChatMessageInput, ...] = ()
     user_message: str = ""
     account_exam_context: AccountExamContext | None = None
+    pending_eligibility_target: EligibilityCheckTarget | None = None
     # 仅由服务端会话适配器传入的受限模型能力提议；不来自 proto。
     readonly_proposed_capabilities: dict[str, Any] | None = None
 
@@ -416,6 +448,7 @@ class ChatMessage:
     created_at: datetime
     explanation: "ReportExplanationView | None" = None
     policy_answer: "PolicyAnswerView | None" = None
+    eligibility_result: "EligibilityResultView | None" = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,6 +480,11 @@ class ReportExplanationActionView:
     message_text: str = ""
     handoff_id: str = ""
     expires_at: datetime | None = None
+    action_target: str = ""
+    target_university_code: str = ""
+    target_university_name: str = ""
+    target_major_group: str = ""
+    target_school_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,6 +521,19 @@ class PolicyAnswerView:
     degraded: bool
     degradation_reason: str
     answer: str
+
+
+@dataclass(frozen=True, slots=True)
+class EligibilityResultView:
+    result_version: UUID
+    run_id: UUID
+    status: str
+    answer: str
+    qualification_results: tuple[dict[str, Any], ...] = ()
+    suggested_actions: tuple[ReportExplanationActionView, ...] = ()
+    degraded: bool = False
+    degradation_reason: str = ""
+    schema_version: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,6 +698,7 @@ class RunView:
         AlgorithmPreviewPayload
         | PolicyEvidencePayload
         | PolicyAnswerPayload
+        | EligibilityResultPayload
         | FormalResultPayload
         | ExplainResultPayload
         | None
@@ -661,6 +713,7 @@ class RunView:
     personalized_content_block_reason: str = ""
     report_explanation: ReportExplanationView | None = None
     policy_answer: PolicyAnswerView | None = None
+    eligibility_result: EligibilityResultView | None = None
     runtime_resolution: dict[str, Any] = field(default_factory=dict)
 
 

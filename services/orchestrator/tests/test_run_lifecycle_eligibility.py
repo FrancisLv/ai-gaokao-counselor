@@ -62,12 +62,33 @@ def _group(
     )
 
 
+def _disposition(
+    candidate: algo_pb2.CandidateWithProb,
+    *,
+    stage: str = "CANDIDATE_POOL",
+    reason_codes: tuple[str, ...] = (),
+    reason_details: tuple[str, ...] = (),
+) -> algo_pb2.CandidateDisposition:
+    return algo_pb2.CandidateDisposition(
+        candidate=candidate.candidate,
+        stage=stage,
+        reason_codes=list(reason_codes),
+        reason_details=list(reason_details),
+    )
+
+
 class EligibilityAlgo(FakeAlgoClient):
-    def __init__(self, candidates: list[algo_pb2.CandidateWithProb], reply):
+    def __init__(
+        self,
+        candidates: list[algo_pb2.CandidateWithProb],
+        reply,
+        dispositions=(),
+    ):
         super().__init__()
         self.candidates = candidates
         self.reply = reply
-        self.candidate = candidates[0]
+        self.dispositions = list(dispositions)
+        self.candidate = candidates[0] if candidates else None
 
     async def EstimateProb(self, request):
         self.calls.append(("EstimateProb", request))
@@ -82,6 +103,7 @@ class EligibilityAlgo(FakeAlgoClient):
                 province="湖南",
                 category="物理类",
             ),
+            candidate_dispositions=self.dispositions,
         )
 
     async def EvaluateEligibility(self, request):
@@ -111,7 +133,12 @@ class EligibilityAlgo(FakeAlgoClient):
 
 
 class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
-    async def _run_preview(self, algo, suffix: str):
+    async def _run_preview(
+        self,
+        algo,
+        suffix: str,
+        pending_eligibility_target=None,
+    ):
         from app.run_lifecycle import (
             ConfirmProfileAnswer,
             ResumeRunCommand,
@@ -146,6 +173,9 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
                     subjects=("物理", "化学", "生物"),
                 ),
                 idempotency_key=f"{suffix}-submit",
+                pending_eligibility_target=(
+                    pending_eligibility_target
+                ),
             )
         )
         waiting = await self._wait_for(lifecycle, submitted.run_id, "interrupt")
@@ -250,7 +280,19 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
             for section in completed.formal_result.report["sections"]
             if section["section_key"] == "qualification"
         )
-        self.assertIn("U001|01=PASS", qualification["body"])
+        self.assertNotIn("U001|01=PASS", qualification["body"])
+        self.assertEqual(
+            [
+                (
+                    item["university_code"],
+                    item["major_group"],
+                    item["status"],
+                    item["recommended"],
+                )
+                for item in qualification["qualification_results"]
+            ],
+            [("U001", "01", "PASS", True)],
+        )
         candidate = next(
             section
             for section in completed.formal_result.report["sections"]
@@ -467,8 +509,25 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
             for section in completed.formal_result.report["sections"]
             if section["section_key"] == "qualification"
         )
-        self.assertIn("U001|01=PASS", qualification["body"])
+        self.assertNotIn("U001|01=PASS", qualification["body"])
+        self.assertEqual(
+            [
+                (
+                    item["university_code"],
+                    item["status"],
+                )
+                for item in qualification["qualification_results"]
+            ],
+            [("U001", "PASS")],
+        )
         self.assertNotIn("U002|01", qualification["body"])
+        self.assertNotIn(
+            "U002",
+            {
+                item["university_code"]
+                for item in qualification["qualification_results"]
+            },
+        )
         risk = next(
             section
             for section in completed.formal_result.report["sections"]
@@ -811,6 +870,349 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(completed.state, "FAILED")
         self.assertEqual(completed.terminal_reason, "VALIDATION_FAILED")
         self.assertNotIn("OptimizeWishlist", [name for name, _ in algo.calls])
+
+    async def test_pending_eligibility_target_is_verified_but_not_recommended(self):
+        from app.run_lifecycle import EligibilityCheckTarget
+
+        source = _candidate("U001")
+        target = _candidate("U002")
+        reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
+            groups=[
+                _group(
+                    "U001",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_PASS,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                        )
+                    ],
+                ),
+                _group(
+                    "U002",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_FAIL,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_FAIL,
+                            failure_rule_keys=["SUBJECT_REQUIREMENT"],
+                        )
+                    ],
+                ),
+            ],
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="SUBJECT_REQUIREMENT",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(
+                evaluated_rule_count=2,
+                unknown_count=0,
+            ),
+        )
+        algo = EligibilityAlgo(
+            [source],
+            reply,
+            dispositions=[
+                _disposition(source),
+                _disposition(
+                    target,
+                    stage="PROFILE_FILTER",
+                    reason_codes=("PROFILE_EXCLUDED_CITY",),
+                    reason_details=(
+                        "院校所在城市命中你设置的排除城市：北京",
+                    ),
+                ),
+            ],
+        )
+
+        lifecycle, run_id, _, completed = await self._run_preview(
+            algo,
+            "pending-target",
+            EligibilityCheckTarget(
+                university_code="U002",
+                university_name="U002大学",
+                major_group="01",
+                school_id="school-u002",
+            ),
+        )
+
+        if completed.state != "SUCCEEDED":
+            error_payload = await self._error_payload(
+                lifecycle,
+                run_id,
+            )
+            self.fail(
+                f"{completed.terminal_reason}: {error_payload}"
+            )
+        self.assertEqual(
+            completed.state,
+            "SUCCEEDED",
+            completed.terminal_reason,
+        )
+        self.assertEqual(completed.result.result_kind, "V1_FORMAL")
+        self.assertEqual(
+            [
+                item.university_code
+                for item in algo.calls[2][1].candidate_groups
+            ],
+            ["U001", "U002"],
+        )
+        self.assertEqual(
+            [
+                item.candidate.university_code
+                for item in algo.calls[3][1].candidates
+            ],
+            ["U001"],
+        )
+        qualification = next(
+            section
+            for section in completed.formal_result.report["sections"]
+            if section["section_key"] == "qualification"
+        )
+        self.assertEqual(
+            [
+                (
+                    item["university_code"],
+                    item["status"],
+                    item["pending_target"],
+                    item["recommended"],
+                )
+                for item in qualification["qualification_results"]
+            ],
+            [
+                ("U002", "FAIL", True, False),
+                ("U001", "PASS", False, True),
+            ],
+        )
+        self.assertFalse(
+            any(
+                section["section_key"] == "candidate:U002|01"
+                for section in completed.formal_result.report["sections"]
+            )
+        )
+
+    async def test_all_recommendations_failed_publishes_target_only_eligibility_result(self):
+        from app.run_lifecycle import EligibilityCheckTarget
+
+        source = _candidate("U001")
+        target = _candidate("U002")
+        reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
+            groups=[
+                _group(
+                    "U001",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_FAIL,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_FAIL,
+                            failure_rule_keys=["SUBJECT_REQUIREMENT"],
+                        )
+                    ],
+                ),
+                _group(
+                    "U002",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_PASS,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                        )
+                    ],
+                ),
+            ],
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="SUBJECT_REQUIREMENT",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(
+                evaluated_rule_count=2,
+                unknown_count=0,
+            ),
+        )
+        algo = EligibilityAlgo(
+            [source],
+            reply,
+            dispositions=[
+                _disposition(source),
+                _disposition(target),
+            ],
+        )
+
+        lifecycle, _, _, completed = await self._run_preview(
+            algo,
+            "target-only",
+            EligibilityCheckTarget(
+                university_code="U002",
+                university_name="U002大学",
+                major_group="01",
+                school_id="school-u002",
+            ),
+        )
+
+        self.assertEqual(
+            completed.state,
+            "SUCCEEDED",
+            completed.terminal_reason,
+        )
+        self.assertEqual(
+            completed.result.result_kind,
+            "ELIGIBILITY_RESULT",
+        )
+        self.assertIsNone(completed.formal_result)
+        self.assertNotIn(
+            "OptimizeWishlist",
+            [name for name, _ in algo.calls],
+        )
+        self.assertIsNotNone(completed.eligibility_result)
+        self.assertEqual(
+            completed.eligibility_result.status,
+            "NO_FORMAL_REPORT",
+        )
+        self.assertEqual(
+            [
+                (
+                    item["university_code"],
+                    item["status"],
+                    item["pending_target"],
+                )
+                for item in completed.eligibility_result.qualification_results
+            ],
+            [("U002", "PASS", True)],
+        )
+        self.assertIn(
+            "不代表正式报告的推荐候选结论",
+            completed.eligibility_result.answer,
+        )
+        session = await lifecycle.GetSession(
+            principal_id="principal-a",
+            session_id=completed.session_id,
+        )
+        self.assertTrue(
+            any(
+                message.eligibility_result is not None
+                for message in session.messages
+            )
+        )
+
+    async def test_missing_recommendation_explanation_uses_saved_disposition(self):
+        from app.run_lifecycle import (
+            EligibilityCheckTarget,
+            StructuredProfileInput,
+        )
+
+        source = _candidate("U001")
+        target = _candidate("U002")
+        reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
+            groups=[
+                _group(
+                    "U001",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_PASS,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                        )
+                    ],
+                ),
+                _group(
+                    "U002",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_PASS,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                        )
+                    ],
+                ),
+            ],
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="SUBJECT_REQUIREMENT",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(
+                evaluated_rule_count=2,
+                unknown_count=0,
+            ),
+        )
+        algo = EligibilityAlgo(
+            [source],
+            reply,
+            dispositions=[
+                _disposition(source),
+                _disposition(
+                    target,
+                    stage="PROFILE_FILTER",
+                    reason_codes=("PROFILE_EXCLUDED_CITY",),
+                    reason_details=(
+                        "院校所在城市命中你设置的排除城市：北京",
+                    ),
+                ),
+            ],
+        )
+        lifecycle, _, _, parent = await self._run_preview(
+            algo,
+            "missing-reason",
+            EligibilityCheckTarget(
+                university_code="U002",
+                university_name="U002大学",
+                major_group="01",
+                school_id="school-u002",
+            ),
+        )
+
+        self.assertEqual(
+            parent.state,
+            "SUCCEEDED",
+            parent.terminal_reason,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-a",
+            session_id=parent.session_id,
+            profile=StructuredProfileInput(
+                province="湖南",
+                application_year=2025,
+                category="物理类",
+                batch="本科批",
+                score=600,
+                subjects=("物理", "化学", "生物"),
+            ),
+            parent_result_version=parent.result.result_version,
+            message_text="为什么正式报告里没有U002大学01专业组？",
+            idempotency_key="missing-recommendation-reason",
+        )
+        explained = await self._wait_for(
+            lifecycle,
+            submission.run_id,
+            "terminal",
+        )
+
+        self.assertEqual(explained.state, "SUCCEEDED")
+        explanation = explained.report_explanation
+        self.assertIsNotNone(explanation)
+        self.assertIn(
+            "U002大学 01专业组未进入本次推荐",
+            explanation.answer,
+        )
+        self.assertIn(
+            "排除城市：北京",
+            explanation.answer,
+        )
+        self.assertEqual(
+            [
+                action.action_target
+                for action in explanation.suggested_actions
+            ],
+            ["ADJUST_FILTERS"],
+        )
 
     async def _wait_for(self, lifecycle, run_id, target: str, *, attempts: int = 300):
         import asyncio

@@ -101,6 +101,10 @@ class FreshSchemaTests(RunLifecyclePostgresTest):
             }.issubset(names)
         )
         self.assertIn("EXPLAIN_RESULT", constraint["definition"])
+        self.assertIn(
+            "ELIGIBILITY_RESULT",
+            constraint["definition"],
+        )
         self.assertEqual(
             lineage["name"],
             "admission_group_lineage",

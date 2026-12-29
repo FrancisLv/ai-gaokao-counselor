@@ -445,6 +445,7 @@ func TestCreatePlanUsesRunLifecycleSubmit(t *testing.T) {
 	reply, err := svc.CreatePlan(ctx, &gatewayv1.CreatePlanRequest{
 		UserText: `{
 			"task_kind":"GENERATE_PLAN",
+			"session_id":"session-1",
 			"profile_input":{
 				"province":"湖南",
 				"application_year":2025,
@@ -454,6 +455,12 @@ func TestCreatePlanUsesRunLifecycleSubmit(t *testing.T) {
 				"subjects":["物理","化学","生物"],
 				"interests":["物理学"],
 				"required_major_names":["物理学"]
+			},
+			"pending_eligibility_target":{
+				"university_code":"1001",
+				"university_name":"北京工业大学",
+				"major_group":"203",
+				"school_id":"school-1001"
 			},
 			"idempotency_key":"gateway-submit"
 		}`,
@@ -476,6 +483,19 @@ func TestCreatePlanUsesRunLifecycleSubmit(t *testing.T) {
 	}
 	if got := client.submitReq.GetProfileInput().GetRequiredMajorNames(); len(got) != 1 || got[0] != "物理学" {
 		t.Fatalf("required_major_names = %v", got)
+	}
+	if got := client.submitReq.GetPendingEligibilityTarget(); got == nil ||
+		got.GetUniversityCode() != "1001" ||
+		got.GetUniversityName() != "北京工业大学" ||
+		got.GetMajorGroup() != "203" ||
+		got.GetSchoolId() != "school-1001" {
+		t.Fatalf("pending_eligibility_target = %v", got)
+	}
+	if client.submitReq.GetSessionId() != "session-1" {
+		t.Fatalf(
+			"session_id = %q, want session-1",
+			client.submitReq.GetSessionId(),
+		)
 	}
 	if got := client.submitMeta.Get("x-principal-id"); len(got) != 1 || got[0] != "principal-a" {
 		t.Fatalf("principal metadata = %v", got)

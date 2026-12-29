@@ -89,3 +89,53 @@ func TestFilterCandidatesByProfileExcludesExactMajorNameOnly(t *testing.T) {
 		t.Fatalf("exact major filter result = %+v", got[0].Majors)
 	}
 }
+
+func TestFilterCandidatesByProfileReportsAllDeterministicReasons(
+	t *testing.T,
+) {
+	candidates := []Candidate{{
+		UniversityCode: "10486",
+		MajorGroup:     "（01）",
+		UniversityName: "武汉示例大学",
+		Location:       "武汉",
+		Province:       "湖北",
+		SchoolTier:     "985",
+		Majors: []MajorDetail{{
+			MajorCode: "080901",
+			MajorName: "软件工程",
+		}},
+	}}
+	kept, reasons := filterCandidatesByProfileWithReasons(
+		candidates,
+		UserProfile{
+			RequiredCities:       []string{"北京"},
+			ExcludedProvinces:    []string{"湖北"},
+			ExcludedUniversities: []string{"武汉示例大学"},
+			RequiredMajorNames:   []string{"计算机科学与技术"},
+		},
+	)
+	if len(kept) != 0 {
+		t.Fatalf("kept = %+v, want empty", kept)
+	}
+	got := reasons[GroupKey{
+		UniversityCode: "10486",
+		MajorGroup:     "（01）",
+	}]
+	codes := make(map[string]bool, len(got))
+	for _, reason := range got {
+		codes[reason.Code] = true
+		if reason.Detail == "" {
+			t.Fatal("filter reason detail is empty")
+		}
+	}
+	for _, want := range []string{
+		CandidateDispositionReasonProfileRequiredCity,
+		CandidateDispositionReasonProfileExcludedProvince,
+		CandidateDispositionReasonProfileExcludedUniversity,
+		CandidateDispositionReasonProfileMajorFilter,
+	} {
+		if !codes[want] {
+			t.Errorf("missing reason code %q: %+v", want, got)
+		}
+	}
+}

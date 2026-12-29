@@ -263,3 +263,80 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
             context.subjects,
             ("物理", "化学", "生物"),
         )
+
+    def test_eligibility_result_transport_preserves_target_actions(self):
+        from app.run_lifecycle.models import (
+            EligibilityResultView,
+            ReportExplanationActionView,
+        )
+        from app.server import OrchestratorServicer
+
+        view = EligibilityResultView(
+            result_version=UUID(
+                "00000000-0000-0000-0000-000000000030"
+            ),
+            run_id=UUID(
+                "00000000-0000-0000-0000-000000000031"
+            ),
+            status="NO_FORMAL_REPORT",
+            answer="仅核验该专业组，不代表正式报告候选结论。",
+            qualification_results=(
+                {
+                    "candidate_ref": "candidate:1001|203",
+                    "university_code": "1001",
+                    "university_id": 1001,
+                    "university_name": "北京工业大学",
+                    "major_group": "203",
+                    "school_id": "school-1001",
+                    "status": "FAIL",
+                    "reason_details": [
+                        "按当前填写信息，不满足该专业组的硬性资格要求"
+                    ],
+                    "recommended": False,
+                    "pending_target": True,
+                },
+            ),
+            suggested_actions=(
+                ReportExplanationActionView(
+                    kind="HANDOFF_ELIGIBILITY_CHECK",
+                    label="查看资格要求",
+                    action_target="VIEW_ELIGIBILITY_REQUIREMENTS",
+                    target_university_code="1001",
+                    target_university_name="北京工业大学",
+                    target_major_group="203",
+                    target_school_id="school-1001",
+                ),
+            ),
+            schema_version="formal-eligibility-result-v1",
+        )
+
+        message = (
+            OrchestratorServicer._eligibility_result_message(view)
+        )
+
+        self.assertEqual(message.status, "NO_FORMAL_REPORT")
+        self.assertEqual(
+            message.qualification_results[0].university_code,
+            "1001",
+        )
+        self.assertEqual(
+            message.qualification_results[0].major_group,
+            "203",
+        )
+        self.assertTrue(
+            message.qualification_results[0].pending_target
+        )
+        self.assertEqual(
+            list(message.qualification_results[0].reason_details),
+            ["按当前填写信息，不满足该专业组的硬性资格要求"],
+        )
+        action = message.suggested_actions[0]
+        self.assertEqual(
+            action.action_target,
+            "VIEW_ELIGIBILITY_REQUIREMENTS",
+        )
+        self.assertEqual(
+            action.target_university_name,
+            "北京工业大学",
+        )
+        self.assertEqual(action.target_major_group, "203")

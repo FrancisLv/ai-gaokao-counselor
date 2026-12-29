@@ -102,11 +102,11 @@ func (u *RecommendUsecase) EstimateProb(ctx context.Context, q UserQuery, profil
 
 	// c. 硬约束过滤（选科）：constraint.CheckConstraints 纯函数（组级 match-any，过滤先于概率，§3.3）。
 	//    EstimateProb 只推进 kept；rejected（选科不符/无法解析）在本 RPC 丢弃（独立 CheckConstraints RPC 才回传原因）。
-	kept, _, err := CheckConstraints(UserQuery{Subjects: q.Subjects, Category: q.Category}, candidates)
+	kept, rejected, err := CheckConstraints(UserQuery{Subjects: q.Subjects, Category: q.Category}, candidates)
 	if err != nil {
 		return RecommendResult{}, err
 	}
-	kept = FilterCandidatesByProfile(kept, profile)
+	kept, profileReasons := filterCandidatesByProfileWithReasons(kept, profile)
 	if len(kept) == 0 {
 		return RecommendResult{}, errs.ErrNoReliableData
 	}
@@ -127,7 +127,25 @@ func (u *RecommendUsecase) EstimateProb(ctx context.Context, q UserQuery, profil
 
 	attachMajorProbabilities(kept, userPercentile, majorHistoryMap, cfg)
 	selectRecommendedMajors(kept, profile)
-	res := RecommendCandidates(kept, userPercentile, historyMap, planMap, cfg)
+	res, withProb := recommendCandidatesDetailed(kept, userPercentile, historyMap, planMap, cfg)
+	selectedKeys := make(map[GroupKey]struct{}, len(withProb))
+	for _, item := range res.RushCandidates {
+		selectedKeys[GroupKey{UniversityCode: item.UniversityCode, MajorGroup: item.MajorGroup}] = struct{}{}
+	}
+	for _, item := range res.StableCandidates {
+		selectedKeys[GroupKey{UniversityCode: item.UniversityCode, MajorGroup: item.MajorGroup}] = struct{}{}
+	}
+	for _, item := range res.SafeCandidates {
+		selectedKeys[GroupKey{UniversityCode: item.UniversityCode, MajorGroup: item.MajorGroup}] = struct{}{}
+	}
+	res.Dispositions = buildCandidateDispositions(
+		candidates,
+		rejected,
+		profileReasons,
+		kept,
+		withProb,
+		selectedKeys,
+	)
 	// 回填全局审计依据（§4.2②：RecommendResult = 三档 + AuditBasis）。
 	// SampleYears = 概率窗口 [报考年-W, 报考年-1]（不含报考年，与 BatchGroupHistory 同口径）。
 	res.Basis = AuditBasis{

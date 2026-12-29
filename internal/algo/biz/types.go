@@ -290,6 +290,7 @@ type RecommendResult struct {
 	SafeCandidates   []CandidateWithProb // 保档候选
 	TotalCandidates  int                 // 候选总数
 	FilteredCount    int                 // 筛选后数量
+	Dispositions     []CandidateDisposition
 	// 分档总数（截断前，用于前端显示「还有 N 个」/分页）
 	RushTotal   int // 冲档候选总数
 	StableTotal int // 稳档候选总数

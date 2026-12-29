@@ -300,4 +300,47 @@ describe("ReportCard", () => {
       "北京工业大学 203专业组有哪些资格限制？",
     ]);
   });
+
+  it("聊天结果卡展示点名专业组的资格核验入口", () => {
+    const run = reportRun();
+    run.formalResult!.report.sections = [
+      {
+        sectionKey: "qualification",
+        title: "资格核验",
+        body: "仅按当前填写信息核验，最终以学校和招生考试机构审核为准。",
+        citations: [],
+        qualificationResults: [
+          {
+            candidateRef: "candidate:1001|203",
+            universityCode: "1001",
+            universityId: 1001,
+            universityName: "北京工业大学",
+            majorGroup: "203",
+            schoolId: "school-1001",
+            status: "PASS_PARTIAL",
+            reasonDetails: ["部分专业不满足硬性资格要求"],
+            recommended: false,
+            pendingTarget: true,
+          },
+        ],
+      },
+    ];
+    const wrapper = mount(ReportCard, {
+      props: {
+        reportRun: run,
+        tierGroups: [],
+        formalVersions: [],
+      },
+    });
+
+    const section = wrapper.get(".result-qualification");
+    expect(section.text()).toContain("北京工业大学 203专业组");
+    expect(section.text()).toContain("待核验专业组 · 非推荐候选");
+    expect(section.text()).toContain("部分专业不满足硬性要求");
+    expect(section.text()).toContain(
+      "查看完整报告中的资格核验",
+    );
+    expect(section.get("a[target='_blank']").attributes("href"))
+      .toContain("#qualification");
+  });
 });

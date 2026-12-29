@@ -116,6 +116,7 @@ from app.run_lifecycle.models import (
     ConversationSubmission,
     CancelRunCommand,
     DeclineFieldsAnswer,
+    EligibilityCheckTarget,
     GlobalHealthPrerequisiteAnswer,
     InterruptView,
     NaturalLanguageInput,
@@ -144,6 +145,24 @@ from app.run_lifecycle.models import (
     WishlistHistoryReadResult,
     WishlistListReadResult,
     WishlistSummary,
+)
+from app.run_lifecycle.candidate_disposition import (
+    build_candidate_dispositions,
+    find_target_disposition,
+    formal_qualification_results,
+    is_missing_recommendation_question,
+    missing_recommendation_projection,
+    new_report_fallback_projection,
+    normalize_major_group,
+    pending_target_matches,
+    qualification_guidance_projection,
+    qualification_status_label,
+    resolve_disposition_question,
+    target_from_missing_question,
+)
+from app.run_lifecycle.eligibility_result import (
+    ELIGIBILITY_RESULT_SCHEMA_VERSION,
+    normalize_eligibility_result_view,
 )
 from app.run_lifecycle.profile import ProfileRuntime, build_profile_fields
 from app.run_lifecycle.profile_graph import build_profile_graph
@@ -187,6 +206,7 @@ from app.run_lifecycle.readonly_inquiry import (
     EFFECTIVE_MODE_REPORT_EXPLANATION,
     READONLY_INQUIRY_RESOLVER_VERSION,
     READONLY_INQUIRY_SCHEMA_VERSION,
+    READONLY_INQUIRY_ANSWER_SCHEMA_VERSION,
     ReadonlyInquiryError,
     ReadonlyInquiryResolution,
     ReadonlyInquiryResolver,
@@ -797,6 +817,19 @@ class RunLifecycle:
         account_exam_context = self._validated_account_exam_context(
             command.account_exam_context
         )
+        pending_eligibility_target = (
+            self._pending_eligibility_target_payload(
+                command.pending_eligibility_target
+            )
+        )
+        if (
+            pending_eligibility_target is not None
+            and command.task_kind != "GENERATE_PLAN"
+        ):
+            raise RunLifecycleError(
+                "PROFILE_UNSUPPORTED_INPUT",
+                "待核验专业组只能用于生成正式报告",
+            )
         if (
             command.task_kind in {
                 "GENERATE_PLAN",
@@ -968,6 +1001,10 @@ class RunLifecycle:
                 task_input_payload: dict[str, Any] = asdict(
                     command.input
                 )
+                if pending_eligibility_target is not None:
+                    task_input_payload[
+                        "pending_eligibility_target"
+                    ] = pending_eligibility_target
                 if (
                     isinstance(command.input, NaturalLanguageInput)
                     and command.account_exam_context is not None
@@ -1354,6 +1391,7 @@ class RunLifecycle:
             conversation_answer = None
             report_explanation = None
             policy_answer = None
+            eligibility_result = None
             if (
                 not personalized_content_blocked
                 and result is not None
@@ -1394,6 +1432,22 @@ class RunLifecycle:
                     payload=result_payload,
                 )
                 conversation_answer = policy_answer.answer
+            if (
+                not personalized_content_blocked
+                and result is not None
+                and result.result_kind == "ELIGIBILITY_RESULT"
+            ):
+                result_payload = row["result_payload"] or {}
+                eligibility_result = (
+                    normalize_eligibility_result_view(
+                        result_version=result.result_version,
+                        run_id=row["run_id"],
+                        payload=result_payload,
+                    )
+                )
+                conversation_answer = (
+                    eligibility_result.answer
+                )
             current_interrupt = None
             if row["interrupt_id"] is not None:
                 current_interrupt = InterruptView(
@@ -1439,6 +1493,7 @@ class RunLifecycle:
                 ),
                 report_explanation=report_explanation,
                 policy_answer=policy_answer,
+                eligibility_result=eligibility_result,
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
                 expires_at=row["expires_at"],
@@ -1557,7 +1612,11 @@ class RunLifecycle:
                            policy_answer_result.result_version
                                AS policy_answer_result_version,
                            policy_answer_result.payload
-                               AS policy_answer_payload
+                               AS policy_answer_payload,
+                           eligibility_result.result_version
+                               AS eligibility_result_version,
+                           eligibility_result.payload
+                               AS eligibility_result_payload
                     FROM chat_message message
                     LEFT JOIN run message_run
                       ON message_run.run_id = message.run_id
@@ -1571,6 +1630,12 @@ class RunLifecycle:
                      AND policy_answer_result.result_kind = 'POLICY_ANSWER'
                      AND policy_answer_result.result_version::text =
                          message.metadata ->> 'result_version'
+                    LEFT JOIN run_result eligibility_result
+                      ON eligibility_result.run_id = message.run_id
+                     AND eligibility_result.result_kind = 'ELIGIBILITY_RESULT'
+                     AND eligibility_result.result_version::text =
+                         message.metadata
+                         ->> 'eligibility_result_version'
                     WHERE message.session_id = %s
                     ORDER BY message.message_seq
                     """,
@@ -1623,6 +1688,7 @@ class RunLifecycle:
                     continue
                 explanation = None
                 policy_answer = None
+                eligibility_result = None
                 content = row["content"]
                 if (
                     row["explanation_result_version"] is not None
@@ -1667,6 +1733,26 @@ class RunLifecycle:
                         ),
                     )
                     content = policy_answer.answer
+                if (
+                    row["eligibility_result_version"] is not None
+                    and row["eligibility_result_payload"] is not None
+                    and row["run_id"] is not None
+                ):
+                    eligibility_result = (
+                        normalize_eligibility_result_view(
+                            result_version=row[
+                                "eligibility_result_version"
+                            ],
+                            run_id=row["run_id"],
+                            payload=dict(
+                                row[
+                                    "eligibility_result_payload"
+                                ]
+                                or {}
+                            ),
+                        )
+                    )
+                    content = eligibility_result.answer
                 messages.append(
                     ChatMessage(
                         message_id=row["message_id"],
@@ -1679,6 +1765,7 @@ class RunLifecycle:
                         created_at=row["created_at"],
                         explanation=explanation,
                         policy_answer=policy_answer,
+                        eligibility_result=eligibility_result,
                     )
                 )
             return ChatSessionView(
@@ -4619,6 +4706,9 @@ class RunLifecycle:
             ],
             "result_state": "ACTIVE",
             "stale_reason": None,
+            "candidate_dispositions": list(
+                command.candidate_dispositions or ()
+            ),
         }
         package_scope = command.package.scope
         initial_followups = await build_initial_report_followups(
@@ -7240,6 +7330,208 @@ class RunLifecycle:
                     payload=trace.event_payload(),
                 )
 
+    async def _publish_eligibility_result(
+        self,
+        conn,
+        *,
+        row: dict[str, Any],
+        candidate_dispositions: Sequence[Mapping[str, Any]],
+        pending_target: Mapping[str, Any],
+    ) -> None:
+        result_version = uuid4()
+        qualification_results = formal_qualification_results(
+            candidate_dispositions
+        )
+        target_row = next(
+            (
+                item
+                for item in candidate_dispositions
+                if isinstance(item, Mapping)
+                and bool(item.get("pending_target"))
+            ),
+            None,
+        )
+        target_label = "你询问的专业组"
+        target_reason = ""
+        if target_row is not None:
+            target_label = (
+                f"{str(target_row.get('university_name') or '').strip()} "
+                f"{str(target_row.get('major_group') or '').strip()}"
+                "专业组"
+            ).strip()
+            target_status = str(
+                target_row.get("qualification_status") or ""
+            ).strip().upper()
+            target_reason = (
+                qualification_status_label(target_status)
+                if target_status
+                else "无法核验"
+            )
+            target_details = [
+                str(item).strip()
+                for item in target_row.get(
+                    "qualification_reason_details"
+                )
+                or ()
+                if str(item).strip()
+            ]
+            if target_details:
+                target_reason += "：" + "；".join(target_details)
+        summary = (
+            "本次未能生成正式报告：当前推荐候选均未通过资格核验。"
+            f"{target_label}的资格核验结果：{target_reason}。"
+            if target_reason
+            else (
+                "本次未能生成正式报告：当前推荐候选均未通过资格核验，"
+                f"{target_label}也未能完成核验。"
+            )
+        )
+        boundary = (
+            "仅核验你点名的该专业组，不代表正式报告的推荐候选结论；"
+            "最终以学校和招生考试机构审核为准。"
+        )
+        payload = {
+            "result_version": str(result_version),
+            "result_kind": "ELIGIBILITY_RESULT",
+            "run_id": str(row["run_id"]),
+            "status": "NO_FORMAL_REPORT",
+            "answer": f"{summary}\n{boundary}",
+            "qualification_results": qualification_results,
+            "suggested_actions": [],
+            "degraded": False,
+            "degradation_reason": "",
+            "schema_version": ELIGIBILITY_RESULT_SCHEMA_VERSION,
+        }
+        async with conn.transaction():
+            current = await (
+                await conn.execute(
+                    """
+                    SELECT state, state_version, lease_owner, lease_epoch,
+                           cancel_requested_at, expires_at,
+                           data_revision_set_id
+                    FROM run
+                    WHERE run_id = %s
+                    FOR UPDATE
+                    """,
+                    (row["run_id"],),
+                )
+            ).fetchone()
+            if (
+                current is None
+                or current["state"] != "RUNNING"
+                or current["lease_owner"] != self._worker_owner
+                or current["lease_epoch"] != row["lease_epoch"]
+                or current["cancel_requested_at"] is not None
+            ):
+                raise RunLifecycleError("RUN_STATE_CONFLICT")
+            next_version = current["state_version"] + 1
+            await conn.execute(
+                """
+                INSERT INTO run_result (
+                    result_version, run_id, release_id,
+                    confirmed_profile_version, result_kind, payload,
+                    verification_summary, unverified_conditions,
+                    data_revision_set_id
+                )
+                VALUES (
+                    %s, %s, %s, %s, 'ELIGIBILITY_RESULT',
+                    %s, %s, %s, %s
+                )
+                """,
+                (
+                    result_version,
+                    row["run_id"],
+                    row["release_id"],
+                    row["confirmed_profile_version"],
+                    Jsonb(payload),
+                    Jsonb([]),
+                    Jsonb([]),
+                    current["data_revision_set_id"],
+                ),
+            )
+            updated = await (
+                await conn.execute(
+                    """
+                    UPDATE run
+                    SET state = 'SUCCEEDED',
+                        stage = 'ELIGIBILITY_READY',
+                        terminal_reason = NULL,
+                        state_version = %s,
+                        result_version = %s,
+                        result_kind = 'ELIGIBILITY_RESULT',
+                        lease_owner = NULL,
+                        lease_expires_at = NULL,
+                        active_execution_started_at = NULL,
+                        updated_at = NOW()
+                    WHERE run_id = %s
+                      AND state = 'RUNNING'
+                      AND state_version = %s
+                      AND lease_owner = %s
+                      AND lease_epoch = %s
+                    RETURNING run_id
+                    """,
+                    (
+                        next_version,
+                        result_version,
+                        row["run_id"],
+                        current["state_version"],
+                        self._worker_owner,
+                        row["lease_epoch"],
+                    ),
+                )
+            ).fetchone()
+            if updated is None:
+                raise RunLifecycleError("RUN_STATE_CONFLICT")
+            await append_event(
+                conn,
+                run_id=row["run_id"],
+                event_type="STATE_CHANGED",
+                stage="ELIGIBILITY_READY",
+                state_version=next_version,
+                payload={
+                    "from_state": "RUNNING",
+                    "to_state": "SUCCEEDED",
+                },
+            )
+            await append_event(
+                conn,
+                run_id=row["run_id"],
+                event_type="RESULT",
+                stage="ELIGIBILITY_READY",
+                state_version=next_version,
+                payload={
+                    "result_version": str(result_version),
+                    "result_kind": "ELIGIBILITY_RESULT",
+                    "eligibility_result": payload,
+                },
+                payload_version=1,
+            )
+            await self._store_messages(
+                conn,
+                session_id=row["session_id"],
+                run_id=row["run_id"],
+                messages=(
+                    ChatMessageInput(
+                        client_message_id=(
+                            f"server:{row['run_id']}:"
+                            "eligibility-result"
+                        ),
+                        role="ASSISTANT",
+                        kind="RESULT",
+                        content=str(payload["answer"]),
+                        metadata={
+                            "eligibility_result_version": (
+                                str(result_version)
+                            )
+                        },
+                    ),
+                ),
+            )
+            await conn.execute(
+                "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
+                (row["session_id"],),
+            )
+
     async def _publish_policy_answer(
         self,
         conn,
@@ -8031,6 +8323,8 @@ class RunLifecycle:
         preview = snapshot.values.get("preview")
         if preview is None:
             preview = await self._build_algorithm_preview(conn, row)
+        if preview.get("eligibility_result_published"):
+            return
         await self._attach_stable_school_identities(conn, preview)
         if preview.get("backfill_required"):
             await self._park_eligibility_backfill(conn, row, preview)
@@ -8162,6 +8456,14 @@ class RunLifecycle:
                 expected_lease_epoch=row["lease_epoch"],
                 package=package,
                 report=report_payload,
+                candidate_dispositions=(
+                    preview.get("candidate_dispositions")
+                    if isinstance(
+                        preview.get("candidate_dispositions"),
+                        list,
+                    )
+                    else None
+                ),
             )
         )
         if not publication.accepted:
@@ -8321,14 +8623,30 @@ class RunLifecycle:
                     "VALIDATION_FAILED",
                     "位次与 AuditBasis 不一致",
                 )
-            if not source_candidates:
-                raise RunLifecycleError("NO_RELIABLE_DATA", "算法未返回可用候选")
             _require_estimate_prob_identity(
                 estimate,
                 source_candidates,
                 release_runtime,
                 report_year=int(algo_input["year"]),
             )
+            pending_target = (
+                self._pending_eligibility_target_from_row(row)
+            )
+            target_candidate = (
+                self._target_candidate_from_estimate(
+                    estimate,
+                    source_candidates,
+                    pending_target,
+                )
+            )
+            if (
+                not source_candidates
+                and target_candidate is None
+            ):
+                raise RunLifecycleError(
+                    "NO_RELIABLE_DATA",
+                    "算法未返回可用候选",
+                )
             source_by_identity: dict[tuple[str, str], float] = {}
             for item in source_candidates:
                 identity = self._candidate_identity(item)
@@ -8338,6 +8656,24 @@ class RunLifecycle:
                         "EstimateProb 返回重复候选",
                     )
                 source_by_identity[identity] = item.prob.probability
+            evaluation_candidates = list(source_candidates)
+            if target_candidate is not None:
+                # 待核验目标来自候选处置快照，可能没有概率；
+                # 资格评估只依赖稳定身份与计划内专业。
+                target_identity = self._eligibility_group_key(
+                    algo_pb2.CandidateWithProb(
+                        candidate=target_candidate
+                    )
+                )
+                if target_identity not in {
+                    f"{code}|{group}"
+                    for code, group in source_by_identity
+                }:
+                    evaluation_candidates.append(
+                        algo_pb2.CandidateWithProb(
+                            candidate=target_candidate
+                        )
+                    )
             eligibility_fact_dicts = self._profile.ToEligibilityFacts(
                 lifecycle=revision["lifecycle"],
                 fields=revision["fields"],
@@ -8366,7 +8702,7 @@ class RunLifecycle:
                         eligibility_fact_dicts,
                     ),
                     candidate_groups=self._eligibility_candidate_groups(
-                        source_candidates
+                        evaluation_candidates
                     ),
                 )
             )
@@ -8385,14 +8721,21 @@ class RunLifecycle:
                 }
             eligibility_gate = self._validate_eligibility_result(
                 eligibility,
-                source_candidates=source_candidates,
-            )
-            await self._record_formal_gate_artifact(
-                conn,
-                row=row,
-                qualification=self._formal_qualification_summary(
-                    eligibility
+                source_candidates=evaluation_candidates,
+                allow_no_eligible=(
+                    pending_target is not None
                 ),
+            )
+            algorithm_dispositions = (
+                self._algorithm_disposition_payloads(
+                    estimate,
+                    source_candidates,
+                )
+            )
+            eligibility_group_payloads = (
+                self._eligibility_disposition_groups(
+                    eligibility
+                )
             )
             eligible_identities = set(
                 eligibility_gate["eligible_group_keys"]
@@ -8402,7 +8745,58 @@ class RunLifecycle:
                 for item in source_candidates
                 if self._eligibility_group_key(item) in eligible_identities
             ]
+            if eligible_candidates:
+                await self._record_formal_gate_artifact(
+                    conn,
+                    row=row,
+                    qualification=(
+                        self._formal_qualification_summary(
+                            eligibility
+                        )
+                    ),
+                )
             if not eligible_candidates:
+                if pending_target is not None:
+                    candidate_dispositions = (
+                        build_candidate_dispositions(
+                            algorithm_dispositions=(
+                                algorithm_dispositions
+                            ),
+                            eligibility_groups=(
+                                eligibility_group_payloads
+                            ),
+                            recommended_ranks={},
+                            pending_target=pending_target,
+                            scope={
+                                "province": algo_input[
+                                    "province"
+                                ],
+                                "application_year": (
+                                    algo_input["year"]
+                                ),
+                                "category": algo_input[
+                                    "category"
+                                ],
+                                "batch": algo_input["batch"],
+                            },
+                        )
+                    )
+                    await self._attach_disposition_school_ids(
+                        conn,
+                        candidate_dispositions,
+                        pending_target=pending_target,
+                    )
+                    await self._publish_eligibility_result(
+                        conn,
+                        row=row,
+                        candidate_dispositions=(
+                            candidate_dispositions
+                        ),
+                        pending_target=pending_target,
+                    )
+                    return {
+                        "eligibility_result_published": True
+                    }
                 raise RunLifecycleError(
                     "NO_RELIABLE_DATA",
                     "全部候选均未通过结构化资格规则",
@@ -8447,6 +8841,25 @@ class RunLifecycle:
         self._apply_major_eligibility_to_wishlist(
             optimized.wishlist,
             eligibility,
+        )
+        candidate_dispositions = build_candidate_dispositions(
+            algorithm_dispositions=algorithm_dispositions,
+            eligibility_groups=eligibility_group_payloads,
+            recommended_ranks=self._recommended_rank_map(
+                optimized
+            ),
+            pending_target=pending_target,
+            scope={
+                "province": algo_input["province"],
+                "application_year": algo_input["year"],
+                "category": algo_input["category"],
+                "batch": algo_input["batch"],
+            },
+        )
+        await self._attach_disposition_school_ids(
+            conn,
+            candidate_dispositions,
+            pending_target=pending_target,
         )
 
         input_data = dict(row["task_input"])
@@ -8497,6 +8910,7 @@ class RunLifecycle:
             optimized=optimized,
             allocation_warning=allocation_warning,
         )
+        preview["candidate_dispositions"] = candidate_dispositions
         await self._attach_stable_school_identities(conn, preview)
         return preview
 
@@ -8955,12 +9369,219 @@ class RunLifecycle:
             )
         return groups
 
+    @staticmethod
+    def _pending_eligibility_target_from_row(
+        row: Mapping[str, Any],
+    ) -> dict[str, str] | None:
+        task_input = row.get("task_input")
+        if not isinstance(task_input, Mapping):
+            return None
+        raw = task_input.get("pending_eligibility_target")
+        if not isinstance(raw, Mapping):
+            return None
+        university_code = str(
+            raw.get("university_code") or ""
+        ).strip()
+        university_name = str(
+            raw.get("university_name") or ""
+        ).strip()
+        major_group = str(raw.get("major_group") or "").strip()
+        school_id = str(raw.get("school_id") or "").strip()
+        if not major_group or not (
+            university_code
+            or university_name
+            or school_id
+        ):
+            raise RunLifecycleError(
+                "VALIDATION_FAILED",
+                "待核验专业组身份不完整",
+            )
+        return {
+            "university_code": university_code,
+            "university_name": university_name,
+            "major_group": major_group,
+            "school_id": school_id,
+        }
+
+    @staticmethod
+    def _candidate_snapshot(candidate) -> dict[str, Any]:
+        return {
+            "university_id": int(candidate.university_id or 0),
+            "university_code": str(
+                candidate.university_code or ""
+            ).strip(),
+            "university_name": str(
+                candidate.university_name or ""
+            ).strip(),
+            "major_group": str(
+                candidate.major_group or ""
+            ).strip(),
+            "majors": [
+                {
+                    "major_code": str(
+                        major.major_code or ""
+                    ).strip(),
+                    "major_name": str(
+                        major.major_name or ""
+                    ).strip(),
+                    "subject_req": str(
+                        major.subject_req or ""
+                    ).strip(),
+                    "in_current_plan": bool(
+                        major.in_current_plan
+                    ),
+                }
+                for major in candidate.majors
+            ],
+        }
+
+    @classmethod
+    def _algorithm_disposition_payloads(
+        cls,
+        estimate,
+        source_candidates,
+    ) -> list[dict[str, Any]]:
+        payloads = [
+            {
+                "candidate": cls._candidate_snapshot(
+                    item.candidate
+                ),
+                "stage": str(item.stage or "").strip(),
+                "reason_codes": list(item.reason_codes),
+                "reason_details": list(item.reason_details),
+            }
+            for item in estimate.candidate_dispositions
+        ]
+        if payloads:
+            return payloads
+        # 兼容旧版 svc-algo：至少保留实际进入概率候选池的组。
+        return [
+            {
+                "candidate": cls._candidate_snapshot(
+                    item.candidate
+                ),
+                "stage": "CANDIDATE_POOL",
+                "reason_codes": [],
+                "reason_details": [],
+            }
+            for item in source_candidates
+        ]
+
+    @classmethod
+    def _target_candidate_from_estimate(
+        cls,
+        estimate,
+        source_candidates,
+        target: Mapping[str, Any] | None,
+    ):
+        if not target:
+            return None
+        for item in estimate.candidate_dispositions:
+            candidate = cls._candidate_snapshot(item.candidate)
+            if pending_target_matches(candidate, target):
+                return item.candidate
+        for item in source_candidates:
+            candidate = cls._candidate_snapshot(item.candidate)
+            if pending_target_matches(candidate, target):
+                return item.candidate
+        return None
+
+    @staticmethod
+    def _eligibility_disposition_groups(
+        eligibility,
+    ) -> list[dict[str, Any]]:
+        def status_name(enum_type, prefix, value):
+            return enum_type.Name(value).removeprefix(prefix)
+
+        return [
+            {
+                "group_key": group.group_key,
+                "status": status_name(
+                    algo_pb2.GroupEligibilityStatus,
+                    "GROUP_ELIGIBILITY_STATUS_",
+                    group.status,
+                ),
+                "majors": [
+                    {
+                        "major_code": major.major_code,
+                        "status": status_name(
+                            algo_pb2.MajorEligibilityStatus,
+                            "MAJOR_ELIGIBILITY_STATUS_",
+                            major.status,
+                        ),
+                    }
+                    for major in group.majors
+                ],
+            }
+            for group in eligibility.groups
+        ]
+
+    @staticmethod
+    def _recommended_rank_map(optimized) -> dict[tuple[str, str], int]:
+        return {
+            (
+                str(item.cwp.candidate.university_code or "").strip(),
+                normalize_major_group(
+                    item.cwp.candidate.major_group
+                ),
+            ): int(item.final_rank or 0)
+            for item in optimized.wishlist.candidates
+        }
+
+    @staticmethod
+    async def _attach_disposition_school_ids(
+        conn,
+        dispositions: list[dict[str, Any]],
+        *,
+        pending_target: Mapping[str, Any] | None = None,
+    ) -> None:
+        university_ids = sorted({
+            int(item.get("university_id") or 0)
+            for item in dispositions
+            if int(item.get("university_id") or 0) > 0
+        })
+        if university_ids:
+            rows = await (
+                await conn.execute(
+                    """
+                    SELECT id, school_id
+                    FROM university
+                    WHERE id = ANY(%s)
+                    ORDER BY id
+                    """,
+                    (university_ids,),
+                )
+            ).fetchall()
+            school_by_id = {
+                int(row["id"]): str(
+                    row["school_id"] or ""
+                ).strip()
+                for row in rows
+            }
+            for item in dispositions:
+                item["school_id"] = school_by_id.get(
+                    int(item.get("university_id") or 0),
+                    str(item.get("school_id") or ""),
+                )
+        if pending_target:
+            target_school_id = str(
+                pending_target.get("school_id") or ""
+            ).strip()
+            if target_school_id:
+                for item in dispositions:
+                    if (
+                        bool(item.get("pending_target"))
+                        and not item.get("school_id")
+                    ):
+                        item["school_id"] = target_school_id
+
     @classmethod
     def _validate_eligibility_result(
         cls,
         eligibility,
         *,
         source_candidates,
+        allow_no_eligible: bool = False,
     ) -> dict[str, Any]:
         status = eligibility.status
         blocked = (
@@ -9156,7 +9777,7 @@ class RunLifecycle:
             == algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL
             for declaration in eligibility.coverage
         )
-        if not eligible_keys:
+        if not eligible_keys and not allow_no_eligible:
             coverage_blocked = any(
                 "RULE_COVERAGE_MISSING" in major.unknown_reasons
                 for key in unknown_keys
@@ -9865,7 +10486,14 @@ class RunLifecycle:
                     input_data["_intake"] = outcome.view
                 else:
                     input_data["subjects"] = tuple(input_data.get("subjects") or ())
-                    profile_input = StructuredProfileInput(**input_data)
+                    profile_input = StructuredProfileInput(
+                        **{
+                            key: value
+                            for key, value in input_data.items()
+                            if key
+                            != "pending_eligibility_target"
+                        }
+                    )
                     fields = build_profile_fields(profile_input)
                 async with conn.transaction():
                     revision = await self._profile.CreateDraft(
@@ -10288,6 +10916,7 @@ class RunLifecycle:
             question_row["content"] if question_row is not None else ""
         ).strip()
         runtime_raw = dict(row.get("runtime_resolution") or {})
+        explain_resolution: ReadonlyInquiryResolution | None = None
         if runtime_raw:
             explain_resolution = (
                 self._validated_explain_runtime_resolution(
@@ -10325,6 +10954,10 @@ class RunLifecycle:
         )
         result_version = uuid4()
         parent_payload = dict(parent["payload"] or {})
+        candidate_dispositions = parent_payload.pop(
+            "candidate_dispositions",
+            None,
+        )
         eligibility_artifact = None
         applicable_as_of = None
         if (
@@ -10363,99 +10996,197 @@ class RunLifecycle:
                 ReleaseRuntimeConfigError.reason,
                 str(exc),
             ) from exc
-        try:
-            scope = await self._report_explanation_scope(
-                conn,
-                parent["confirmed_profile_version"],
+        scope = await self._report_explanation_scope(
+            conn,
+            parent["confirmed_profile_version"],
+        )
+        dispositions = candidate_dispositions
+        if not isinstance(dispositions, list) and isinstance(
+            eligibility_artifact,
+            Mapping,
+        ):
+            dispositions = eligibility_artifact.get(
+                "candidate_dispositions"
             )
-            outcome = await ReportExplanationAgent(
-                self._report_explanation_model,
-                policy_retriever=self._policy_retriever,
-            ).explain(
-                result_version=result_version,
-                parent_result_version=parent_result_version,
-                principal_id=row["principal_id"],
-                session_id=row["session_id"],
-                run_id=row["run_id"],
-                release_id=row["release_id"],
-                question=question,
-                parent_payload=parent_payload,
-                scope=scope,
-                eligibility_artifact=eligibility_artifact,
-                applicable_as_of=applicable_as_of,
-                conversation_context=conversation_context,
-                report_explain_contract_version=(
-                    release_runtime.report_explain_contract_version
-                ),
-                effective_mode=explain_effective_mode,
+        if not isinstance(dispositions, list):
+            dispositions = None
+        direct_projection: dict[str, Any] | None = None
+        if is_missing_recommendation_question(question):
+            if dispositions is not None:
+                direct_projection = (
+                    missing_recommendation_projection(
+                        question,
+                        dispositions,
+                        scope=scope,
+                    )
+                )
+            if direct_projection is None:
+                direct_projection = (
+                    new_report_fallback_projection(
+                        target_from_missing_question(question)
+                    )
+                )
+        elif (
+            eligibility_guidance
+            and explain_effective_mode
+            == EFFECTIVE_MODE_REPORT_EXPLANATION
+            and not question_requires_report_facts(question)
+        ):
+            target_row = self._disposition_for_guidance(
+                dispositions,
                 resolved_candidate_ref=resolved_candidate_ref,
-            )
-            await self._record_report_explanation_tool_traces(
-                conn,
-                run_id=row["run_id"],
-                state_version=row["state_version"],
-                traces=outcome.tool_trace,
-            )
-            result_payload = outcome.payload
-        except Exception as exc:
-            logger.warning(
-                "report explanation agent failed: %s",
-                type(exc).__name__,
-            )
-            result_payload = build_deterministic_report_explanation(
-                result_version=result_version,
-                parent_result_version=parent_result_version,
                 question=question,
-                payload=parent_payload,
-                degraded=True,
-                degradation_reason="REPORT_EXPLAIN_INTERNAL_ERROR",
             )
-            result_payload = _project_readonly_explanation_payload(
-                result_payload,
-                effective_mode=explain_effective_mode,
-                parent_payload=parent_payload,
-                question=question,
-                result_version=result_version,
-                parent_result_version=parent_result_version,
-                eligibility_artifact=eligibility_artifact,
-                resolved_candidate_ref=resolved_candidate_ref,
-                report_explain_contract_version=(
-                    release_runtime.report_explain_contract_version
-                ),
+            if (
+                target_row is not None
+                and target_row.get("qualification_status")
+            ):
+                direct_projection = (
+                    qualification_guidance_projection(
+                        target_row,
+                        include_result=True,
+                    )
+                )
+            else:
+                direct_projection = (
+                    new_report_fallback_projection(
+                        self._disposition_target_from_resolution(
+                            explain_resolution
+                        )
+                    )
+                )
+        direct_explain = direct_projection is not None
+        if direct_projection is not None:
+            result_payload = (
+                self._direct_disposition_explanation(
+                    direct_projection,
+                    result_version=result_version,
+                    parent_result_version=(
+                        parent_result_version
+                    ),
+                    effective_mode=explain_effective_mode,
+                )
             )
-            result_payload = await apply_supported_followups(
-                result_payload,
-                parent_payload=parent_payload,
-                question=question,
-                conversation_context=conversation_context,
-                release_id=row["release_id"],
-                scope=scope,
-                policy_retriever=self._policy_retriever,
-            )
+        else:
+            try:
+                outcome = await ReportExplanationAgent(
+                    self._report_explanation_model,
+                    policy_retriever=self._policy_retriever,
+                ).explain(
+                    result_version=result_version,
+                    parent_result_version=(
+                        parent_result_version
+                    ),
+                    principal_id=row["principal_id"],
+                    session_id=row["session_id"],
+                    run_id=row["run_id"],
+                    release_id=row["release_id"],
+                    question=question,
+                    parent_payload=parent_payload,
+                    scope=scope,
+                    eligibility_artifact=(
+                        eligibility_artifact
+                    ),
+                    applicable_as_of=applicable_as_of,
+                    conversation_context=(
+                        conversation_context
+                    ),
+                    report_explain_contract_version=(
+                        release_runtime
+                        .report_explain_contract_version
+                    ),
+                    effective_mode=explain_effective_mode,
+                    resolved_candidate_ref=(
+                        resolved_candidate_ref
+                    ),
+                )
+                await self._record_report_explanation_tool_traces(
+                    conn,
+                    run_id=row["run_id"],
+                    state_version=row["state_version"],
+                    traces=outcome.tool_trace,
+                )
+                result_payload = outcome.payload
+            except Exception as exc:
+                logger.warning(
+                    "report explanation agent failed: %s",
+                    type(exc).__name__,
+                )
+                result_payload = (
+                    build_deterministic_report_explanation(
+                        result_version=result_version,
+                        parent_result_version=(
+                            parent_result_version
+                        ),
+                        question=question,
+                        payload=parent_payload,
+                        degraded=True,
+                        degradation_reason=(
+                            "REPORT_EXPLAIN_INTERNAL_ERROR"
+                        ),
+                    )
+                )
+                result_payload = (
+                    _project_readonly_explanation_payload(
+                        result_payload,
+                        effective_mode=explain_effective_mode,
+                        parent_payload=parent_payload,
+                        question=question,
+                        result_version=result_version,
+                        parent_result_version=(
+                            parent_result_version
+                        ),
+                        eligibility_artifact=(
+                            eligibility_artifact
+                        ),
+                        resolved_candidate_ref=(
+                            resolved_candidate_ref
+                        ),
+                        report_explain_contract_version=(
+                            release_runtime
+                            .report_explain_contract_version
+                        ),
+                    )
+                )
+                result_payload = await apply_supported_followups(
+                    result_payload,
+                    parent_payload=parent_payload,
+                    question=question,
+                    conversation_context=(
+                        conversation_context
+                    ),
+                    release_id=row["release_id"],
+                    scope=scope,
+                    policy_retriever=self._policy_retriever,
+                )
         result_payload = {
             **result_payload,
             "report_explain_contract_version": (
                 release_runtime.report_explain_contract_version
             ),
         }
-        answer = str(result_payload.get("answer") or "")
         result_payload = self._sanitize_suggested_actions(
             result_payload
         )
-        if eligibility_guidance:
-            if (
-                explain_effective_mode
-                == EFFECTIVE_MODE_REPORT_EXPLANATION
-                and not question_requires_report_facts(question)
-            ):
+        if eligibility_guidance and not direct_explain:
+            target_row = self._disposition_for_guidance(
+                dispositions,
+                resolved_candidate_ref=resolved_candidate_ref,
+                question=question,
+            )
+            if target_row is not None:
                 result_payload = (
-                    self._with_eligibility_guidance_answer(
-                        result_payload
+                    self._with_qualification_result_block(
+                        result_payload,
+                        target_row,
                     )
                 )
             result_payload = self._with_eligibility_guidance_action(
-                result_payload
+                result_payload,
+                resolution=explain_resolution,
+                target_row=target_row,
             )
+        answer = str(result_payload.get("answer") or "")
 
         async with conn.transaction():
             current = await (
@@ -12937,7 +13668,7 @@ class RunLifecycle:
         sanitized = RunLifecycle._sanitize_suggested_actions(payload)
         guidance = (
             "个人报考资格不能在报告解释中直接判断，"
-            "也不能代替资格结论；请在正式方案中按当前高考"
+            "也不能代替资格结论；请在正式报告中按当前高考"
             "年份对应的招生规则核验。"
         )
         return {
@@ -12959,31 +13690,201 @@ class RunLifecycle:
     @staticmethod
     def _with_eligibility_guidance_action(
         payload: Mapping[str, Any],
+        *,
+        resolution: ReadonlyInquiryResolution | None = None,
+        target_row: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         sanitized = RunLifecycle._sanitize_suggested_actions(payload)
         actions = [
             dict(item)
             for item in sanitized.get("suggested_actions", ())
+            if str(item.get("kind") or "")
+            != "HANDOFF_ELIGIBILITY_CHECK"
         ]
-        if any(
-            str(item.get("kind") or "")
-            == "HANDOFF_ELIGIBILITY_CHECK"
-            for item in actions
-        ):
+        if target_row is not None:
+            has_result = bool(
+                target_row.get("qualification_status")
+            )
+            actions.append({
+                "kind": "HANDOFF_ELIGIBILITY_CHECK",
+                "label": (
+                    "查看该专业组资格核验"
+                    if has_result
+                    else "生成正式报告并核验资格"
+                ),
+                "message_text": "",
+                "action_target": (
+                    "OPEN_QUALIFICATION"
+                    if has_result
+                    else "START_FORMAL_REPORT"
+                ),
+                "target_university_code": str(
+                    target_row.get("university_code") or ""
+                ).strip(),
+                "target_university_name": str(
+                    target_row.get("university_name") or ""
+                ).strip(),
+                "target_major_group": str(
+                    target_row.get("major_group") or ""
+                ).strip(),
+                "target_school_id": str(
+                    target_row.get("school_id") or ""
+                ).strip(),
+            })
+            return {
+                **sanitized,
+                "suggested_actions": actions,
+            }
+        if resolution is not None:
+            actions.append({
+                "kind": "HANDOFF_ELIGIBILITY_CHECK",
+                "label": "生成正式报告并核验资格",
+                "message_text": "",
+                "action_target": "START_FORMAL_REPORT",
+                "target_university_code": (
+                    resolution.resolved_university_code
+                ),
+                "target_university_name": (
+                    resolution.resolved_university_name
+                ),
+                "target_major_group": (
+                    resolution.resolved_major_group
+                ),
+                "target_school_id": (
+                    resolution.resolved_school_id
+                ),
+            })
             return {
                 **sanitized,
                 "suggested_actions": actions,
             }
         actions.append({
             "kind": "HANDOFF_ELIGIBILITY_CHECK",
-            "label": "在正式方案中核验个人资格",
-            "message_text": (
-                "个人报考资格需要在正式方案中按当年规则核验。"
-            ),
+            "label": "生成正式报告并核验资格",
+            "message_text": "",
+            "action_target": "START_FORMAL_REPORT",
         })
         return {
             **sanitized,
             "suggested_actions": actions,
+        }
+
+    @staticmethod
+    def _disposition_target_from_resolution(
+        resolution: ReadonlyInquiryResolution | None,
+    ) -> dict[str, str] | None:
+        if resolution is None:
+            return None
+        target = {
+            "university_code": (
+                resolution.resolved_university_code
+            ),
+            "university_name": (
+                resolution.resolved_university_name
+            ),
+            "major_group": resolution.resolved_major_group,
+            "school_id": resolution.resolved_school_id,
+        }
+        if target["major_group"] and (
+            target["university_code"]
+            or target["university_name"]
+            or target["school_id"]
+        ):
+            return target
+        return None
+
+    @staticmethod
+    def _disposition_for_guidance(
+        dispositions: Sequence[Mapping[str, Any]] | None,
+        *,
+        resolved_candidate_ref: str,
+        question: str,
+    ) -> Mapping[str, Any] | None:
+        if not isinstance(dispositions, Sequence):
+            return None
+        if resolved_candidate_ref:
+            for row in dispositions:
+                if (
+                    isinstance(row, Mapping)
+                    and str(row.get("candidate_ref") or "")
+                    == resolved_candidate_ref
+                ):
+                    return row
+        resolved = resolve_disposition_question(
+            question,
+            dispositions,
+        )
+        if (
+            resolved is not None
+            and resolved.get("status") == "RESOLVED"
+        ):
+            rows = resolved.get("rows") or ()
+            if rows:
+                return rows[0]
+        return None
+
+    @staticmethod
+    def _direct_disposition_explanation(
+        projection: Mapping[str, Any],
+        *,
+        result_version: UUID,
+        parent_result_version: UUID,
+        effective_mode: str,
+    ) -> dict[str, Any]:
+        return {
+            **dict(projection),
+            "result_version": str(result_version),
+            "result_kind": "EXPLAIN_RESULT",
+            "parent_result_version": str(
+                parent_result_version
+            ),
+            "effective_mode": effective_mode,
+            "schema_version": (
+                READONLY_INQUIRY_ANSWER_SCHEMA_VERSION
+            ),
+        }
+
+    @staticmethod
+    def _with_qualification_result_block(
+        payload: Mapping[str, Any],
+        target_row: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        if target_row is None:
+            return dict(payload)
+        status = qualification_status_label(
+            target_row.get("qualification_status")
+        )
+        label = (
+            f"{str(target_row.get('university_name') or '').strip()} "
+            f"{str(target_row.get('major_group') or '').strip()}专业组"
+        ).strip()
+        text = (
+            f"{label}的资格核验结果：{status}。"
+            "仅按当前填写信息核验，最终以学校和招生考试机构审核为准。"
+        )
+        blocks = [
+            dict(item)
+            for item in payload.get("blocks", ())
+            if isinstance(item, Mapping)
+        ]
+        if not any(
+            str(item.get("kind") or "") == "STRUCTURED_FACT"
+            and text in str(item.get("text") or "")
+            for item in blocks
+        ):
+            blocks.append({
+                "kind": "STRUCTURED_FACT",
+                "text": text,
+                "fact_refs": [],
+                "evidence_ids": [],
+            })
+        answer = str(payload.get("answer") or "").strip()
+        if text not in answer:
+            answer = f"{answer}\n{text}".strip()
+        return {
+            **dict(payload),
+            "blocks": blocks,
+            "answer": answer,
         }
 
     async def _ensure_run_admission_revision(
@@ -13648,11 +14549,48 @@ class RunLifecycle:
             payload["account_exam_context"] = asdict(
                 command.account_exam_context
             )
+        pending_target = (
+            RunLifecycle._pending_eligibility_target_payload(
+                command.pending_eligibility_target
+            )
+        )
+        if pending_target is not None:
+            payload["pending_eligibility_target"] = pending_target
         if command.readonly_proposed_capabilities is not None:
             payload["readonly_proposed_capabilities"] = dict(
                 command.readonly_proposed_capabilities
             )
         return payload
+
+    @staticmethod
+    def _pending_eligibility_target_payload(
+        target: EligibilityCheckTarget | None,
+    ) -> dict[str, str] | None:
+        if target is None:
+            return None
+        university_code = str(
+            target.university_code or ""
+        ).strip()
+        university_name = str(
+            target.university_name or ""
+        ).strip()
+        major_group = str(target.major_group or "").strip()
+        school_id = str(target.school_id or "").strip()
+        if not major_group or not (
+            university_code
+            or university_name
+            or school_id
+        ):
+            raise RunLifecycleError(
+                "VALIDATION_FAILED",
+                "待核验专业组身份不完整",
+            )
+        return {
+            "university_code": university_code,
+            "university_name": university_name,
+            "major_group": major_group,
+            "school_id": school_id,
+        }
 
     @staticmethod
     def _request_hash(payload: dict[str, Any]) -> str:

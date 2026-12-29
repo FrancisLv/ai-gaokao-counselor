@@ -278,6 +278,14 @@ func TestToPbEstimateProbReply(t *testing.T) {
 		SafeCandidates:   []biz.CandidateWithProb{{Candidate: biz.Candidate{UniversityCode: "C"}, ProbEstimate: biz.ProbEstimate{Probability: 0.9, Category: "保"}}},
 		RushTotal:        1, StableTotal: 1, SafeTotal: 1,
 		Basis: biz.AuditBasis{UserRank: 100, UserPercentile: 0.9, SampleYears: []int{2022, 2023, 2024}, Method: "weighted_hit", Province: "湖南", Category: "物理类"},
+		Dispositions: []biz.CandidateDisposition{{
+			Candidate:   biz.Candidate{UniversityCode: "A", MajorGroup: "(1)"},
+			Stage:       biz.CandidateDispositionStageProfileFilter,
+			ReasonCodes: []string{biz.CandidateDispositionReasonProfileExcludedCity},
+			ReasonDetails: []string{
+				"院校所在城市命中你设置的排除城市：武汉",
+			},
+		}},
 	}
 	pb := toPbEstimateProbReply(res)
 	if len(pb.GetRushCandidates()) != 1 || len(pb.GetStableCandidates()) != 1 || len(pb.GetSafeCandidates()) != 1 {
@@ -288,5 +296,14 @@ func TestToPbEstimateProbReply(t *testing.T) {
 	}
 	if pb.GetBasis().GetUserRank() != 100 {
 		t.Errorf("basis 映射错误：%+v", pb.GetBasis())
+	}
+	if len(pb.GetCandidateDispositions()) != 1 ||
+		pb.GetCandidateDispositions()[0].GetStage() !=
+			biz.CandidateDispositionStageProfileFilter ||
+		len(pb.GetCandidateDispositions()[0].GetReasonCodes()) != 1 {
+		t.Errorf(
+			"candidate_dispositions 映射错误：%+v",
+			pb.GetCandidateDispositions(),
+		)
 	}
 }

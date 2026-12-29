@@ -10,6 +10,8 @@ import {
 } from "../api/gateway";
 import { renderBlockedGlobalHealthReport } from "./health";
 import type {
+  FormalQualificationResult,
+  FormalReportSection,
   GlobalHealthPrerequisiteView,
   ReportEligibilityAdvisory,
   ReportMajor,
@@ -195,6 +197,9 @@ function paintReport(): void {
   const advisoriesSection = formal.report.sections.find(
     (section) => section.sectionKey === "advisories",
   );
+  const qualificationSection = formal.report.sections.find(
+    (section) => section.sectionKey === "qualification",
+  );
   const schoolAdvisories = advisoriesSection?.advisories ?? [];
   const rank = plan?.body.match(/位次\s*(\d+)\s*名/)?.[1] ?? "—";
   const percentileRatio = plan?.body.match(/百分位\s*([0-9.]+)/)?.[1];
@@ -255,6 +260,11 @@ function paintReport(): void {
     <div class="report-layout">
       <nav class="report-toc">
         <span class="muted">目录</span>
+        ${
+          qualificationSection
+            ? '<a href="#qualification">资格核验</a>'
+            : ""
+        }
         ${groups
           .map(
             ({ tier }) =>
@@ -287,6 +297,7 @@ function paintReport(): void {
             <strong>${escapeHtml(reportVerificationLabel(formal.verificationStatus))}</strong>
           </div>
         </div>
+        ${renderQualificationSection(qualificationSection)}
         <div class="draft-toolbar">
           <div class="draft-summary">
             <strong>拟填志愿表</strong>
@@ -444,6 +455,109 @@ function paintReport(): void {
       .getElementById(`tier-${requestedTier}`)
       ?.scrollIntoView({ block: "start" });
   }
+  const requestedQualification = new URLSearchParams(
+    location.search,
+  ).get("qualification");
+  if (requestedQualification) {
+    const target = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        "[data-qualification]",
+      ),
+    ).find(
+      (item) =>
+        item.dataset.qualification === requestedQualification,
+    );
+    (target ?? document.getElementById("qualification"))
+      ?.scrollIntoView({ block: "start" });
+  }
+}
+
+const qualificationStatusLabels: Record<string, string> = {
+  PASS: "未发现硬性限制",
+  PASS_PARTIAL: "部分专业不满足硬性要求",
+  FAIL: "不满足硬性要求",
+  UNKNOWN: "需要补充信息",
+  UNAVAILABLE: "无法核验",
+};
+
+function qualificationStatusLabel(
+  item: FormalQualificationResult,
+): string {
+  return (
+    qualificationStatusLabels[String(item.status || "").toUpperCase()] ??
+    "无法核验"
+  );
+}
+
+function renderQualificationSection(
+  section: FormalReportSection | undefined,
+): string {
+  if (!section) return "";
+  const results = section.qualificationResults ?? [];
+  return `
+    <section class="report-section qualification-section" id="qualification">
+      <h2>${escapeHtml(section.title || "资格核验")}</h2>
+      <p class="qualification-intro">${escapeHtml(section.body)}</p>
+      ${
+        results.length
+          ? `<div class="qualification-list">
+              ${results
+                .map((item) => {
+                  const school =
+                    item.universityName ||
+                    item.universityCode ||
+                    "该院校";
+                  const schoolLabel = `${school}${
+                    item.universityCode && item.universityName
+                      ? `（${item.universityCode}）`
+                      : ""
+                  }`;
+                  const separator = schoolLabel.endsWith("）")
+                    ? ""
+                    : " ";
+                  const name =
+                    `${schoolLabel}${separator}${item.majorGroup}专业组`;
+                  const qualificationKey =
+                    `${item.universityCode}|${item.majorGroup}`;
+                  const marker = item.pendingTarget
+                    ? "待核验专业组 · 非推荐候选"
+                    : "推荐候选";
+                  const reasons = (item.reasonDetails ?? [])
+                    .map((detail) => `<li>${escapeHtml(detail)}</li>`)
+                    .join("");
+                  return `
+                    <article
+                      class="qualification-item"
+                      data-qualification="${escapeHtml(qualificationKey)}"
+                    >
+                      <div class="qualification-item-main">
+                        <span class="qualification-kind ${
+                          item.pendingTarget ? "pending" : "recommended"
+                        }">${escapeHtml(marker)}</span>
+                        <strong>${escapeHtml(name)}</strong>
+                      </div>
+                      <div class="qualification-item-result">
+                        <span
+                          class="qualification-result-status"
+                          data-status="${escapeHtml(item.status)}"
+                        >
+                          ${escapeHtml(qualificationStatusLabel(item))}
+                        </span>
+                        ${
+                          reasons
+                            ? `<ul class="qualification-reasons">${reasons}</ul>`
+                            : ""
+                        }
+                      </div>
+                    </article>
+                  `;
+                })
+                .join("")}
+            </div>`
+          : '<p class="muted">当前未记录可用于展示的结构化资格核验结果。</p>'
+      }
+    </section>
+  `;
 }
 
 function orderTierSchools(

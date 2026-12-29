@@ -464,6 +464,7 @@ export interface FormalReportSection {
   citations: FormalEvidenceCitation[];
   history?: HistoricalAdmissionReference[];
   majors?: ReportMajor[];
+  qualificationResults?: FormalQualificationResult[];
   advisories?: ReportEligibilityAdvisory[];
   advisorySummary?: {
     affectedMajorCount: number;
@@ -611,6 +612,11 @@ export interface ReportExplanationAction {
   messageText?: string;
   handoffId?: string;
   expiresAt?: string;
+  actionTarget?: string;
+  targetUniversityCode?: string;
+  targetUniversityName?: string;
+  targetMajorGroup?: string;
+  targetSchoolId?: string;
 }
 
 export interface ReportExplanation {
@@ -656,6 +662,11 @@ export interface PolicyAnswerAction {
   messageText?: string;
   handoffId?: string;
   expiresAt?: string;
+  actionTarget?: string;
+  targetUniversityCode?: string;
+  targetUniversityName?: string;
+  targetMajorGroup?: string;
+  targetSchoolId?: string;
 }
 
 export interface PolicyAnswer {
@@ -672,6 +683,38 @@ export interface PolicyAnswer {
   degraded: boolean;
   degradationReason?: string;
   answer: string;
+}
+
+export interface EligibilityCheckTarget {
+  universityCode: string;
+  universityName: string;
+  majorGroup: string;
+  schoolId?: string;
+}
+
+export interface FormalQualificationResult {
+  candidateRef: string;
+  universityCode: string;
+  universityId: number | string;
+  universityName: string;
+  majorGroup: string;
+  schoolId: string;
+  status: string;
+  reasonDetails: string[];
+  recommended: boolean;
+  pendingTarget: boolean;
+}
+
+export interface EligibilityResult {
+  resultVersion: string;
+  runId: string;
+  status: string;
+  answer: string;
+  qualificationResults: FormalQualificationResult[];
+  suggestedActions?: ReportExplanationAction[];
+  degraded: boolean;
+  degradationReason?: string;
+  schemaVersion?: string;
 }
 
 export interface RunView {
@@ -702,6 +745,7 @@ export interface RunView {
   conversationAnswer?: string;
   reportExplanation?: ReportExplanation;
   policyAnswer?: PolicyAnswer;
+  eligibilityResult?: EligibilityResult;
   personalizedContentBlocked?: boolean;
   personalizedContentBlockReason?: string;
 }
@@ -747,6 +791,7 @@ export interface ChatMessageView {
   metadata?: Record<string, string>;
   reportExplanation?: ReportExplanation;
   policyAnswer?: PolicyAnswer;
+  eligibilityResult?: EligibilityResult;
 }
 
 export interface SessionSummary {

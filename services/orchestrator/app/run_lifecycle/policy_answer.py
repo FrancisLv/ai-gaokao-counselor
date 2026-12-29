@@ -214,8 +214,8 @@ class PolicyAnswerAgent:
                 "degraded": False,
                 "degradation_reason": "",
             }
-            return PolicyAnswerOutcome(
-                payload=_policy_answer_from_rendered(
+            payload = _apply_eligibility_action_target(
+                _policy_answer_from_rendered(
                     rendered=rendered,
                     result_version=result_version,
                     run_id=run_id,
@@ -226,6 +226,10 @@ class PolicyAnswerAgent:
                         resolution.personal_eligibility_requested
                     ),
                 ),
+                resolution,
+            )
+            return PolicyAnswerOutcome(
+                payload=payload,
                 tool_calls_used=1,
                 tool_trace=(trace,),
             )
@@ -241,6 +245,10 @@ class PolicyAnswerAgent:
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
+            )
+            payload = _apply_eligibility_action_target(
+                payload,
+                resolution,
             )
             return PolicyAnswerOutcome(
                 payload=payload,
@@ -260,6 +268,10 @@ class PolicyAnswerAgent:
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
+            )
+            payload = _apply_eligibility_action_target(
+                payload,
+                resolution,
             )
             return PolicyAnswerOutcome(
                 payload=payload,
@@ -351,6 +363,10 @@ class PolicyAnswerAgent:
                             resolution.personal_eligibility_requested
                         ),
                     )
+                payload = _apply_eligibility_action_target(
+                    payload,
+                    resolution,
+                )
                 return PolicyAnswerOutcome(
                     payload=payload,
                     tool_calls_used=1,
@@ -413,6 +429,10 @@ class PolicyAnswerAgent:
                     resolution.personal_eligibility_requested
                 ),
             )
+        payload = _apply_eligibility_action_target(
+            payload,
+            resolution,
+        )
         return PolicyAnswerOutcome(
             payload=payload,
             tool_calls_used=1,
@@ -521,7 +541,7 @@ def _insufficient_policy_answer(
     else:
         limitations.append(
             "这里只说明学校招生章程中的通用要求，"
-            "不判断个人是否符合报考条件；个人资格需在正式方案中核验。"
+            "不判断个人是否符合报考条件；个人资格需在正式报告中核验。"
         )
     answer = "\n".join((summary, *limitations))
     return {
@@ -557,11 +577,65 @@ def _insufficient_policy_answer(
     }
 
 
-def _eligibility_guidance_action() -> dict[str, str]:
+def _eligibility_guidance_action(
+    *,
+    action_target: str = "START_FORMAL_REPORT",
+    label: str = "生成正式报告并核验资格",
+    university_code: str = "",
+    university_name: str = "",
+    major_group: str = "",
+    school_id: str = "",
+) -> dict[str, str]:
     return {
         "kind": "HANDOFF_ELIGIBILITY_CHECK",
-        "label": "在正式方案中核验个人资格",
-        "message_text": "个人报考资格需要在正式方案中按当年规则核验。",
+        "label": label,
+        "message_text": "",
+        "action_target": action_target,
+        "target_university_code": university_code,
+        "target_university_name": university_name,
+        "target_major_group": major_group,
+        "target_school_id": school_id,
+    }
+
+
+def _apply_eligibility_action_target(
+    payload: Mapping[str, Any],
+    resolution: ReadonlyInquiryResolution,
+) -> dict[str, Any]:
+    if not resolution.personal_eligibility_requested:
+        return dict(payload)
+    has_existing_report_candidate = bool(
+        resolution.parent_result_version
+        and resolution.resolved_candidate_ref
+        and resolution.resolved_major_group
+    )
+    action = _eligibility_guidance_action(
+        action_target=(
+            "OPEN_QUALIFICATION"
+            if has_existing_report_candidate
+            else "START_FORMAL_REPORT"
+        ),
+        label=(
+            "查看该专业组资格核验"
+            if has_existing_report_candidate
+            else "生成正式报告并核验资格"
+        ),
+        university_code=resolution.resolved_university_code,
+        university_name=resolution.resolved_university_name,
+        major_group=resolution.resolved_major_group,
+        school_id=resolution.resolved_school_id,
+    )
+    actions = [
+        dict(item)
+        for item in payload.get("suggested_actions", ())
+        if isinstance(item, Mapping)
+        and str(item.get("kind") or "")
+        != "HANDOFF_ELIGIBILITY_CHECK"
+    ]
+    actions.append(action)
+    return {
+        **dict(payload),
+        "suggested_actions": actions,
     }
 
 
@@ -649,6 +723,21 @@ def normalize_policy_answer_view(
                     if kind == "HANDOFF_REVISE_PLAN"
                     else None
                 ),
+                action_target=str(
+                    item.get("action_target") or ""
+                ).strip(),
+                target_university_code=str(
+                    item.get("target_university_code") or ""
+                ).strip(),
+                target_university_name=str(
+                    item.get("target_university_name") or ""
+                ).strip(),
+                target_major_group=str(
+                    item.get("target_major_group") or ""
+                ).strip(),
+                target_school_id=str(
+                    item.get("target_school_id") or ""
+                ).strip(),
             )
         )
 

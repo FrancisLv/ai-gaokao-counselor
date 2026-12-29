@@ -522,6 +522,23 @@ func RecommendCandidates(candidates []Candidate, userPercentile float64,
 	historyMap map[GroupKey][]AdmissionRecord, planMap map[GroupKey]PlanChange,
 	config RecommendConfig) RecommendResult {
 
+	result, _ := recommendCandidatesDetailed(
+		candidates,
+		userPercentile,
+		historyMap,
+		planMap,
+		config,
+	)
+	return result
+}
+
+func recommendCandidatesDetailed(
+	candidates []Candidate,
+	userPercentile float64,
+	historyMap map[GroupKey][]AdmissionRecord,
+	planMap map[GroupKey]PlanChange,
+	config RecommendConfig,
+) (RecommendResult, []CandidateWithProb) {
 	withProb := batchEstimateProb(candidates, userPercentile, historyMap, planMap, config)
-	return categorize(withProb, config)
+	return categorize(withProb, config), withProb
 }

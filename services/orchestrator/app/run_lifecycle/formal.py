@@ -25,6 +25,7 @@ class PublishFormalResultCommand:
     expected_lease_epoch: int
     package: EvidencePackage
     report: dict[str, Any] | None = None
+    candidate_dispositions: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)

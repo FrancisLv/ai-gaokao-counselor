@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { computed } from "vue";
+
 import type {
+  FormalQualificationResult,
   ProbabilityBasis,
   RunView,
   StrategyTierBasis,
@@ -48,6 +51,42 @@ const props = defineProps<{
 const emit = defineEmits<{
   followUp: [text: string];
 }>();
+
+const qualificationStatusLabels: Record<string, string> = {
+  PASS: "未发现硬性限制",
+  PASS_PARTIAL: "部分专业不满足硬性要求",
+  FAIL: "不满足硬性要求",
+  UNKNOWN: "需要补充信息",
+  UNAVAILABLE: "无法核验",
+};
+
+const pendingQualifications = computed<FormalQualificationResult[]>(() => {
+  const section =
+    props.reportRun.formalResult?.report.sections.find(
+      (item) => item.sectionKey === "qualification",
+    );
+  return (section?.qualificationResults ?? []).filter(
+    (item) => item.pendingTarget,
+  );
+});
+
+function qualificationStatusLabel(
+  item: FormalQualificationResult,
+): string {
+  return qualificationStatusLabels[
+    String(item.status || "").toUpperCase()
+  ] ?? "无法核验";
+}
+
+function qualificationHref(
+  item: FormalQualificationResult,
+): string {
+  const runId = props.reportRun.runId;
+  const qualification = encodeURIComponent(
+    `${item.universityCode}|${item.majorGroup}`,
+  );
+  return `/reports/${encodeURIComponent(runId)}?qualification=${qualification}#qualification`;
+}
 
 function availableHistoryYears(candidate: CandidatePreview): number {
   if (Array.isArray(candidate.probabilityBasis?.validYears)) {
@@ -114,6 +153,42 @@ function candidateRestrictionText(candidate: CandidatePreview): string {
         {{ group.total }}
       </span>
     </div>
+
+    <section
+      v-if="pendingQualifications.length"
+      class="result-qualification"
+      aria-label="待核验专业组资格结果"
+    >
+      <div class="result-qualification-head">
+        <strong>资格核验</strong>
+        <a
+          :href="`/reports/${encodeURIComponent(reportRun.runId)}#qualification`"
+          target="_blank"
+        >
+          查看完整报告中的资格核验 ↗
+        </a>
+      </div>
+      <div
+        v-for="item in pendingQualifications"
+        :key="`${item.universityCode}|${item.majorGroup}`"
+        class="result-qualification-item"
+      >
+        <div>
+          <span class="pending-target-badge">待核验专业组 · 非推荐候选</span>
+          <a :href="qualificationHref(item)" target="_blank">
+            <strong>
+              {{ item.universityName }} {{ item.majorGroup }}专业组
+            </strong>
+          </a>
+        </div>
+        <span
+          class="qualification-status"
+          :data-status="item.status"
+        >
+          {{ qualificationStatusLabel(item) }}
+        </span>
+      </div>
+    </section>
 
     <div
       v-for="group in tierGroups"
@@ -247,6 +322,69 @@ function candidateRestrictionText(candidate: CandidatePreview): string {
 </template>
 
 <style scoped>
+.result-qualification {
+  margin: 14px 18px 0;
+  border: 1px solid #dbe5f0;
+  border-radius: 10px;
+  background: #f8fbff;
+  padding: 12px 14px;
+}
+
+.result-qualification-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 9px;
+  color: #315273;
+  font-size: 13px;
+}
+
+.result-qualification-head a {
+  color: #315273;
+  font-size: 12px;
+}
+
+.result-qualification-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid #e2ebf4;
+  padding: 9px 0;
+}
+
+.result-qualification-item:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.result-qualification-item > div {
+  display: grid;
+  gap: 4px;
+}
+
+.result-qualification-item a {
+  color: #1f3f5f;
+}
+
+.pending-target-badge {
+  width: fit-content;
+  border-radius: 999px;
+  background: #fff2d8;
+  padding: 2px 8px;
+  color: #7b5310;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.qualification-status {
+  flex: 0 0 auto;
+  color: #244e78;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .result-followups {
   margin: 14px 18px 18px;
   padding: 12px 14px;

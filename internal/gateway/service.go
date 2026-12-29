@@ -283,7 +283,15 @@ type createPlanPayload struct {
 		ExcludedMajorNames    []string `json:"excluded_major_names"`
 		ExcludedUniversities  []string `json:"excluded_universities"`
 	} `json:"profile_input"`
-	IdempotencyKey string `json:"idempotency_key"`
+	PendingEligibilityTarget *pendingEligibilityTargetPayload `json:"pending_eligibility_target"`
+	IdempotencyKey           string                           `json:"idempotency_key"`
+}
+
+type pendingEligibilityTargetPayload struct {
+	UniversityCode string `json:"university_code"`
+	UniversityName string `json:"university_name"`
+	MajorGroup     string `json:"major_group"`
+	SchoolID       string `json:"school_id"`
 }
 
 type chatMessagePayload struct {
@@ -370,6 +378,23 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 	if taskKind == orchestratorv1.TaskKind_TASK_KIND_UNSPECIFIED {
 		taskKind = orchestratorv1.TaskKind_GENERATE_PLAN
 	}
+	var pendingTarget *orchestratorv1.EligibilityCheckTarget
+	if payload.PendingEligibilityTarget != nil {
+		pendingTarget = &orchestratorv1.EligibilityCheckTarget{
+			UniversityCode: strings.TrimSpace(
+				payload.PendingEligibilityTarget.UniversityCode,
+			),
+			UniversityName: strings.TrimSpace(
+				payload.PendingEligibilityTarget.UniversityName,
+			),
+			MajorGroup: strings.TrimSpace(
+				payload.PendingEligibilityTarget.MajorGroup,
+			),
+			SchoolId: strings.TrimSpace(
+				payload.PendingEligibilityTarget.SchoolID,
+			),
+		}
+	}
 	reply, err := s.client.SubmitRun(
 		outgoingPrincipal(ctx, principal),
 		&orchestratorv1.SubmitRunRequest{
@@ -397,11 +422,12 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 				ExcludedMajorNames:    payload.ProfileInput.ExcludedMajorNames,
 				ExcludedUniversities:  payload.ProfileInput.ExcludedUniversities,
 			},
-			IdempotencyKey:      payload.IdempotencyKey,
-			ParentResultVersion: payload.ParentResultVersion,
-			UserMessage:         payload.UserMessage,
-			Messages:            chatMessages(payload.Messages),
-			AccountExamContext:  examContext,
+			IdempotencyKey:           payload.IdempotencyKey,
+			ParentResultVersion:      payload.ParentResultVersion,
+			UserMessage:              payload.UserMessage,
+			Messages:                 chatMessages(payload.Messages),
+			AccountExamContext:       examContext,
+			PendingEligibilityTarget: pendingTarget,
 		},
 	)
 	if err != nil {
