@@ -401,6 +401,53 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
         ):
             RUNNER.asyncio.run(retriever.retrieve("fault"))
 
+    def test_fault_retriever_forwards_optional_policy_scope_hints(self):
+        class Delegate:
+            def __init__(self):
+                self.queries = []
+
+            async def retrieve(self, query):
+                return query
+
+            async def academic_unit_names(self, **kwargs):
+                self.queries.append(("academic_unit_names", kwargs))
+                return ("北京工业大学北京-都柏林国际学院",)
+
+            async def major_catalog_classes(self, **kwargs):
+                self.queries.append(("major_catalog_classes", kwargs))
+                return ({"major_name": "计算机科学与技术"},)
+
+        delegate = Delegate()
+        retriever = RUNNER._CaseFaultRetriever(delegate)
+
+        units = RUNNER.asyncio.run(
+            retriever.academic_unit_names(
+                school_id="30",
+                scope="scope",
+                major_group="203",
+                major_names=(),
+            )
+        )
+        classes = RUNNER.asyncio.run(
+            retriever.major_catalog_classes(
+                application_year=2025,
+                major_names=("计算机科学与技术",),
+            )
+        )
+
+        self.assertEqual(
+            units,
+            ("北京工业大学北京-都柏林国际学院",),
+        )
+        self.assertEqual(
+            classes,
+            ({"major_name": "计算机科学与技术"},),
+        )
+        self.assertEqual(
+            [name for name, _ in delegate.queries],
+            ["academic_unit_names", "major_catalog_classes"],
+        )
+
     def test_handoff_refusal_reasons_have_user_visible_messages(self):
         self.assertEqual(
             RUNNER.handoff_refusal_message(

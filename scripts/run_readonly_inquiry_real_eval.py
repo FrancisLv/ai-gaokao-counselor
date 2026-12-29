@@ -173,6 +173,36 @@ class _CaseFaultRetriever:
             )
         return await self._retriever.retrieve(query)
 
+    async def academic_unit_names(self, **kwargs):
+        provider = getattr(
+            self._retriever,
+            "academic_unit_names",
+            None,
+        )
+        if not callable(provider):
+            return ()
+        return await provider(**kwargs)
+
+    async def major_catalog_classes(self, **kwargs):
+        provider = getattr(
+            self._retriever,
+            "major_catalog_classes",
+            None,
+        )
+        if not callable(provider):
+            return ()
+        return await provider(**kwargs)
+
+    async def has_bound_policy_document(self, **kwargs):
+        provider = getattr(
+            self._retriever,
+            "has_bound_policy_document",
+            None,
+        )
+        if not callable(provider):
+            return False
+        return await provider(**kwargs)
+
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
