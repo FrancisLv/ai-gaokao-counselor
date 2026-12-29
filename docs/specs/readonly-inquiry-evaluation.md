@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 数据集与评测门禁已实现；Phase 3 45 条已签核，r10 真实模型评测与人工审阅通过，激活证据完成干跑校验，待最终激活 |
+| 状态 | 已启用；Phase 3 45 条已签核，r10 真实模型评测、人工审阅与只读查询 release 激活完成，待人工验收 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -336,4 +336,7 @@ data/golden/
 - 发布证据已准备：同提交分布门禁 10/10、`release_gate=PASS`；人工签核文件
   `release-signoff-readonly.json`；`evidence_bundle_sha256` 为
   `ddcc0a6f7c2fb48dbca3ea5831504c69d1b76aee17a43b5d3a3a9eee0d588b9c`。
-  对验收库只读干跑已通过，但仍未写入 `PUBLISH`/`ACTIVATE`。
+- 2026-12-29 20:51:55，Francis 确认启用后执行
+  `versioned-release-activate-readonly`：operation 10 写入 `PUBLISH`、operation 11
+  写入 `ACTIVATE`；目标 release `rel_vp_235c2554254305a01f673ece` 已为
+  `PUBLISHED` 并成为 active release。

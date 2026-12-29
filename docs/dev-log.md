@@ -19574,3 +19574,38 @@ make versioned-release-activate-readonly \
 ```
 
 在 Francis 明确确认执行激活前，本轮停止。
+
+## 583. 发布并激活受控只读查询 release
+
+**日期与范围**：2026-12-29。Francis 确认启用后，对专用验收库执行
+`versioned-release-activate-readonly`。本轮不调用模型，不修改历史 release、
+报告或解释。
+
+### 激活结果
+
+- `PUBLISH` operation 10、`ACTIVATE` operation 11，操作人 `Francis`，记录时间
+  `2026-12-29T20:51:55+08:00`；
+- `previous_release_id`：
+  `rel_vp_844b0bc4a4f485e3f4f9d2b3`；
+- 目标 release `rel_vp_235c2554254305a01f673ece` 已转为 `PUBLISHED`，当前
+  `active_release_id` 即该 release；
+- 证据配置 `READONLY_INQUIRY`，证据包 SHA-256：
+  `ddcc0a6f7c2fb48dbca3ea5831504c69d1b76aee17a43b5d3a3a9eee0d588b9c`；
+- 运行时契约：`weighted-hit-v2` / `weighted-hit-v2-defaults` /
+  `report-explain-v3`，对话意图契约
+  `m5b_conversation_intent@v7` / `m5b_conversation_intent_v1@v6`；
+- 政策快照 SHA-256：
+  `b8daa4b567bb51951fff2548bd05eda7fa760a97de4d2647ce40d5de0e73b741`；
+- 最终发布证据 EvalRun：
+  `eval_e8cdd887a17cee14361443155e3a8ee1a824b34c77020b8e08cb4a0614629572`，
+  45/45 通过、31/31 人工通过、57 次 provider attempts、费用
+  `148,367 USD_MICRO`。
+
+### 状态确认
+
+- `versioned-release-status` 返回
+  `active_release_id=rel_vp_235c2554254305a01f673ece`、
+  `release_status=PUBLISHED`；
+- 旧 `rel_vp_844b0bc4a4f485e3f4f9d2b3` 保持 `PUBLISHED` 历史记录不变；
+- 前端验收入口 `http://127.0.0.1:5173/` 返回 HTTP 200；
+- 未执行回滚；后续可创建新报告并进行受控只读查询人工验收。
