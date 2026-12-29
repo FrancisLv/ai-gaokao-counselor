@@ -1335,6 +1335,100 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             {"POLICY_EXPLANATION", "BOUNDARY_NOTICE"},
         )
 
+    async def test_report_session_school_wide_rules_skip_candidate_clarification(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+        from rag.policy_retrieval import PolicyRetrievalResult
+
+        release_id = await self.seed_release()
+        retriever = ScriptedPolicyRetriever(
+            result=PolicyRetrievalResult(
+                status="FOUND",
+                release_id=release_id,
+                evidence=(
+                    policy_evidence(
+                        evidence_id="evidence-school-wide-14",
+                        release_id=release_id,
+                        section_path="第四章 录取 > 第十四条",
+                        excerpt=(
+                            "录取原则：按投档成绩择优录取，"
+                            "调档比例原则上不超过105%。"
+                        ),
+                    ),
+                    policy_evidence(
+                        evidence_id="evidence-school-wide-15",
+                        release_id=release_id,
+                        section_path="第四章 录取 > 第十五条",
+                        excerpt=(
+                            "专业录取的特殊要求和限制条件："
+                            "部分专业对外语单科成绩有要求。"
+                        ),
+                    ),
+                ),
+            )
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="school-wide-rules-worker",
+            policy_retriever=retriever,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-school-wide-rules",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-school-wide-rules",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-school-wide-rules",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="中南大学招生章程有哪些录取规则？",
+            idempotency_key="school-wide-rules",
+        )
+        await lifecycle.run_due_work_once()
+        view = await lifecycle.GetRun(
+            principal_id="principal-school-wide-rules",
+            run_id=submission.run_id,
+        )
+
+        self.assertEqual(submission.task_kind, "POLICY_QA")
+        self.assertEqual(submission.status, "accepted")
+        self.assertEqual(view.state, "SUCCEEDED")
+        self.assertEqual(view.task_kind, "POLICY_QA")
+        self.assertEqual(
+            view.runtime_resolution["policy_scope_kind"],
+            "SCHOOL_WIDE_ENUMERATION",
+        )
+        self.assertEqual(
+            view.runtime_resolution["policy_scope_decision_source"],
+            "DETERMINISTIC",
+        )
+        self.assertIn(
+            "录取",
+            retriever.queries[0].section_path_keywords,
+        )
+        self.assertIn("录取原则", view.policy_answer.answer)
+        self.assertIn("调档比例", view.policy_answer.answer)
+        self.assertIn(
+            "专业录取的特殊要求和限制条件",
+            view.policy_answer.answer,
+        )
+        self.assertNotIn(
+            "硬性资格要求：录取原则",
+            view.policy_answer.answer,
+        )
+
     async def test_mixed_question_returns_report_and_policy_blocks(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
         from rag.policy_retrieval import (

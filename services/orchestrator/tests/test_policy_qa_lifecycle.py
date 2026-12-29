@@ -677,7 +677,15 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
             run_id=receipt.run_id,
         )
         self.assertEqual(final.state, "SUCCEEDED")
-        self.assertEqual(len(retriever.queries), 1)
+        self.assertEqual(len(retriever.queries), 2)
+        self.assertEqual(
+            retriever.queries[0].section_path_keywords,
+            ("录取", "录取规则"),
+        )
+        self.assertEqual(
+            retriever.queries[1].section_path_keywords,
+            (),
+        )
         self.assertEqual(
             retriever.queries[0].scope.province,
             "湖南",

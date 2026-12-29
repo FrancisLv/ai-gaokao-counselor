@@ -10,6 +10,9 @@ from google.protobuf.json_format import MessageToDict
 
 from api.common.v1 import common_pb2
 from api.llmgw.v1 import llmgw_pb2, llmgw_pb2_grpc
+from app.run_lifecycle.policy_scope import (
+    POLICY_SCOPE_PROPOSAL_VALUES,
+)
 
 
 ConversationIntentDecision = Literal[
@@ -21,9 +24,9 @@ ConversationIntentDecision = Literal[
 ]
 
 CONVERSATION_INTENT_PROMPT_KEY = "m5b_conversation_intent"
-CONVERSATION_INTENT_PROMPT_VERSION = "v6"
+CONVERSATION_INTENT_PROMPT_VERSION = "v7"
 CONVERSATION_INTENT_SCHEMA_KEY = "m5b_conversation_intent_v1"
-CONVERSATION_INTENT_SCHEMA_VERSION = "v5"
+CONVERSATION_INTENT_SCHEMA_VERSION = "v6"
 
 _PATCH_FIELDS = frozenset({
     "score",
@@ -53,6 +56,7 @@ class ConversationIntent:
     patch: dict[str, Any] = field(default_factory=dict)
     requires_report_facts: bool = False
     requires_policy_evidence: bool = False
+    policy_scope_proposal: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +199,14 @@ def _response_schema() -> dict[str, Any]:
             "requires_policy_evidence": {
                 "type": "boolean",
             },
+            "policy_scope_proposal": {
+                "type": "string",
+                "enum": list(POLICY_SCOPE_PROPOSAL_VALUES),
+                "description": (
+                    "可选的政策问题范围提议；只供服务端校验，"
+                    "不能改变 release、学校、工具或证据范围。"
+                ),
+            },
         },
     }
 
@@ -214,6 +226,9 @@ def _parse_response(response: Any) -> ConversationIntent:
     requires_policy_evidence = payload.get(
         "requires_policy_evidence"
     )
+    policy_scope_proposal = payload.get(
+        "policy_scope_proposal"
+    )
     if decision not in {
         "EXPLAIN_RESULT",
         "REVISE_PLAN",
@@ -232,9 +247,24 @@ def _parse_response(response: Any) -> ConversationIntent:
         raise ConversationIntentUnavailable("PATCH_FIELD_REJECTED")
     if decision != "REVISE_PLAN" and patch:
         raise ConversationIntentUnavailable("PATCH_NOT_ALLOWED")
+    if policy_scope_proposal is None:
+        policy_scope_proposal = ""
+    if not isinstance(policy_scope_proposal, str):
+        raise ConversationIntentUnavailable(
+            "POLICY_SCOPE_PROPOSAL_INVALID"
+        )
+    policy_scope_proposal = policy_scope_proposal.strip().upper()
+    if (
+        policy_scope_proposal
+        and policy_scope_proposal not in POLICY_SCOPE_PROPOSAL_VALUES
+    ):
+        raise ConversationIntentUnavailable(
+            "POLICY_SCOPE_PROPOSAL_INVALID"
+        )
     return ConversationIntent(
         decision=decision,
         patch=patch,
         requires_report_facts=requires_report_facts,
         requires_policy_evidence=requires_policy_evidence,
+        policy_scope_proposal=policy_scope_proposal,
     )

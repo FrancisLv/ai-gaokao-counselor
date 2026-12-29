@@ -19173,3 +19173,66 @@ r5～r8 四个诊断/复验批次累计 245 次 provider attempts、费用
 
 r5～r9 五个批次累计 307 次 provider attempts、费用 `810,451 USD_MICRO`
 （约 0.810 美元）。r9 是当前待人工审阅批次，r8 及更早批次保留为历史诊断证据。
+
+## 573. 全校级招生章程规则的范围裁决与多事实合并
+
+**日期与范围**：2026-12-29。Francis 审阅 r9 时指出，“北京工业大学招生章程有
+哪些录取规则？”是全校问题，但当前回答只覆盖了一个专业组。本轮只修复政策范围
+裁决、章节检索和全校规则回答，不修改既有签核评测数据，不调用真实模型，不激活
+目标 STAGING。
+
+### 根因
+
+- “有哪些录取规则”虽能触发政策检索，但没有独立的范围类型，仍复用专业组/唯一
+  学院收窄逻辑，导致第十四条被裁掉，只留下第十五条专业组相关要求。
+- 全校问题在报告会话中先经过父报告候选解析；同校存在多个专业组时会先返回候选
+  歧义，无法进入全校检索。
+- 章节路径不受检索过滤，录取规则可能被联系方式、体检或专业介绍等近似语义分块
+  挤出 `top_k`。
+- 确定性回退原来只选择一条 policy fact，无法覆盖第十四条和第十五条；事实文本
+  还会附加“硬性资格要求”前缀，不适合通用录取规则枚举。
+
+### 实现
+
+- 新增确定性范围模块 `policy_scope.py`，固定
+  `SCHOOL_WIDE_ENUMERATION / MAJOR_GROUP / NAMED_MAJOR /
+  TARGETED_POLICY / UNKNOWN`，并写入
+  `run.runtime_resolution` 审计字段：
+  `deterministic_policy_scope`、`model_policy_scope_proposal`、
+  `policy_scope_kind`、`policy_scope_decision_source`。
+- 裁决顺序为明确具名专业、明确专业组、明确限制维度、明确全校枚举、继承候选；
+  专业类别和代词追问保持收窄，模型只能提出 `policy_scope_proposal`，最终范围、
+  release、学校、工具和证据范围由服务端裁决。
+- `conversation_intent` 的 Prompt/Schema 升级为
+  `m5b_conversation_intent@v7` / `m5b_conversation_intent_v1@v6`，Schema 只
+  追加可选范围提议字段。
+- 报告会话中的全校问题只继承父报告的唯一学校身份，不绑定专业组；此行为已加入
+  PostgreSQL 会话回归，避免被同校多专业组歧义拦住。
+- 政策检索增加 `section_path_keywords` 硬过滤，hybrid 的向量与关键词通道共用；
+  全校枚举先限定“录取 / 录取规则”章节并扩展录取原则、调档比例、专业录取、
+  调剂、征集志愿等词，章节无命中才回退普通检索。
+- 全校枚举关闭唯一学院自动收窄，合并全部已注册 policy facts，按章、条、子项
+  顺序输出并合并来源；不再附加硬性资格/风险提醒分类前缀。回答模型未覆盖全部
+  policy facts 时回退确定性合并结果。
+
+### 验证
+
+- 新增范围裁决、相邻问法边界、报告会话全校路由、章节 SQL 双通道过滤、多事实
+  合并、来源顺序及模型漏项回退回归。
+- `make py-check py-test` 通过（832 项，49 项需外部测试库按预期跳过）。
+- 隔离测试库完整 PostgreSQL 回归组合 242 项通过，包含
+  `test_run_lifecycle_conversation`、`test_policy_retrieval`、
+  `test_readonly_inquiry_handoff`、`test_policy_qa_lifecycle`、
+  `test_readonly_inquiry_real_executor_integration`、
+  `test_readonly_inquiry_eval_failure_regressions` 和
+  `test_readonly_inquiry_resolver`。
+- 以验收库目标 STAGING `rel_vp_235c2554254305a01f673ece` 做只读重放，回答同时
+  覆盖第十四条与第十五条，引用 3 个相关分块，正文包含录取原则、调档比例、专业
+  录取特殊要求和外语单科要求，不再出现“硬性资格要求”前缀。
+- `make build check test` 通过；前端 35 个测试文件、303 项测试通过，
+  `npm run build` 通过。
+
+本轮没有生成新真实模型批次，也没有修改已签核 v2 评测集。目标 STAGING 当前只
+注册到旧契约 `m5b_conversation_intent@v6` /
+`m5b_conversation_intent_v1@v5`；下一次真实评测前需要先向目标 STAGING 注册
+`v7` / `v6`、生成新版本绑定评测集，并重新取得费用、attempts 与 token 授权。

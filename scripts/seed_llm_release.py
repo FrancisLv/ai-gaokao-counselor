@@ -77,9 +77,9 @@ REPORT_SCHEMA_KEY = "m5b_report_narrative_v1"
 REPORT_SCHEMA_VERSION = "v3"
 
 INTENT_PROMPT_KEY = "m5b_conversation_intent"
-INTENT_PROMPT_VERSION = "v6"
+INTENT_PROMPT_VERSION = "v7"
 INTENT_SCHEMA_KEY = "m5b_conversation_intent_v1"
-INTENT_SCHEMA_VERSION = "v5"
+INTENT_SCHEMA_VERSION = "v6"
 
 REPORT_EXPLAIN_ROUTE_VERSION = "report-explain-deepseek-v1"
 
@@ -149,6 +149,10 @@ INTENT_SYSTEM = (
     "requires_report_facts 表示回答是否需要读取当前冻结报告的事实；"
     "requires_policy_evidence 表示回答是否需要检索当前 release 绑定的招生章程。"
     "两项只是能力提议，最终模式、范围、release 和工具由服务端裁决；"
+    "policy_scope_proposal 只可提议问题范围，取值 "
+    "SCHOOL_WIDE_ENUMERATION、MAJOR_GROUP、NAMED_MAJOR、"
+    "TARGETED_POLICY 或 UNKNOWN；明确的院校专业组或具名专业以服务端确定性"
+    "识别为准，模型提议不能覆盖，也不能指定学校、release、工具或证据范围。"
     "纯政策问题可以输出 EXPLAIN_RESULT 且 requires_report_facts=false、"
     "requires_policy_evidence=true；混合问题两项均为 true。"
     "与志愿填报无关的天气、编程、娱乐、医疗等输出 OFF_TOPIC；"
@@ -700,6 +704,19 @@ def intent_schema() -> dict:
             },
             "requires_policy_evidence": {
                 "type": "boolean",
+            },
+            "policy_scope_proposal": {
+                "type": "string",
+                "enum": [
+                    "SCHOOL_WIDE_ENUMERATION",
+                    "MAJOR_GROUP",
+                    "NAMED_MAJOR",
+                    "TARGETED_POLICY",
+                    "UNKNOWN",
+                ],
+                "description": (
+                    "可选的政策问题范围提议；最终范围由服务端裁决。"
+                ),
             },
         },
     }

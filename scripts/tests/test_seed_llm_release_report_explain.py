@@ -137,6 +137,34 @@ class ReportExplainSeedTests(unittest.TestCase):
             ("PUBLIC_DATA", "PRINCIPAL_DATA"),
         )
 
+    def test_intent_contract_allows_optional_policy_scope_proposal(self) -> None:
+        schema = MODULE.intent_schema()
+
+        self.assertEqual(MODULE.INTENT_PROMPT_VERSION, "v7")
+        self.assertEqual(MODULE.INTENT_SCHEMA_VERSION, "v6")
+        self.assertNotIn(
+            "policy_scope_proposal",
+            schema["required"],
+        )
+        self.assertEqual(
+            schema["properties"]["policy_scope_proposal"]["enum"],
+            [
+                "SCHOOL_WIDE_ENUMERATION",
+                "MAJOR_GROUP",
+                "NAMED_MAJOR",
+                "TARGETED_POLICY",
+                "UNKNOWN",
+            ],
+        )
+        self.assertIn(
+            "最终模式、范围、release 和工具由服务端裁决",
+            MODULE.INTENT_SYSTEM,
+        )
+        self.assertIn(
+            "不能指定学校、release、工具或证据范围",
+            MODULE.INTENT_SYSTEM,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,6 +48,51 @@ class ConversationRoutingTests(unittest.TestCase):
             schema["properties"]["requires_policy_evidence"]["type"],
             "boolean",
         )
+        self.assertNotIn(
+            "policy_scope_proposal",
+            schema["required"],
+        )
+        self.assertEqual(
+            schema["properties"]["policy_scope_proposal"]["enum"],
+            [
+                "SCHOOL_WIDE_ENUMERATION",
+                "MAJOR_GROUP",
+                "NAMED_MAJOR",
+                "TARGETED_POLICY",
+                "UNKNOWN",
+            ],
+        )
+
+    def test_conversation_intent_parses_validated_policy_scope_proposal(self):
+        from api.llmgw.v1 import llmgw_pb2
+        from app.run_lifecycle.conversation_intent import (
+            ConversationIntentUnavailable,
+            _parse_response,
+        )
+
+        response = llmgw_pb2.ChatResponse()
+        response.structured_output.update({
+            "decision": "EXPLAIN_RESULT",
+            "patch": {},
+            "requires_report_facts": False,
+            "requires_policy_evidence": True,
+            "policy_scope_proposal": "SCHOOL_WIDE_ENUMERATION",
+        })
+        intent = _parse_response(response)
+
+        self.assertEqual(
+            intent.policy_scope_proposal,
+            "SCHOOL_WIDE_ENUMERATION",
+        )
+
+        response.structured_output["policy_scope_proposal"] = (
+            "RELEASE_SELECTED"
+        )
+        with self.assertRaisesRegex(
+            ConversationIntentUnavailable,
+            "POLICY_SCOPE_PROPOSAL_INVALID",
+        ):
+            _parse_response(response)
 
     def test_policy_terms_without_question_words_explain_report(self):
         from app.run_lifecycle.service import RunLifecycle

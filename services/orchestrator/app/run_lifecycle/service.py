@@ -172,6 +172,10 @@ from app.run_lifecycle.policy_answer import (
     PolicyAnswerAgent,
     normalize_policy_answer_view,
 )
+from app.run_lifecycle.policy_scope import (
+    POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION,
+    resolve_policy_scope_decision,
+)
 from app.run_lifecycle.readonly_inquiry import (
     AUTHORIZED_TOOLS_BY_MODE,
     EFFECTIVE_MODE_MIXED_READONLY,
@@ -3099,6 +3103,10 @@ class RunLifecycle:
                         readonly_proposed_capabilities[
                             "policy_required"
                         ] = True
+                    if intent.policy_scope_proposal:
+                        readonly_proposed_capabilities[
+                            "policy_scope_proposal"
+                        ] = intent.policy_scope_proposal
                     if (
                         decision in {"CLARIFY", "EXPLAIN_RESULT"}
                         and readonly_proposed_capabilities
@@ -11849,6 +11857,14 @@ class RunLifecycle:
             session_id=session_id,
             release_id=release_id,
         )
+        proposed = (
+            dict(command.readonly_proposed_capabilities)
+            if isinstance(
+                command.readonly_proposed_capabilities,
+                Mapping,
+            )
+            else {}
+        )
         if command.parent_result_version is not None:
             candidate_resolution = (
                 await self._readonly_parent_candidate_resolution(
@@ -11860,20 +11876,16 @@ class RunLifecycle:
                     ),
                     query_text=policy_input.query_text,
                     policy_only=True,
+                    model_scope_proposal=proposed.get(
+                        "policy_scope_proposal",
+                        "",
+                    ),
                 )
             )
             context = replace(
                 context,
                 candidate_resolution=candidate_resolution,
             )
-        proposed = (
-            dict(command.readonly_proposed_capabilities)
-            if isinstance(
-                command.readonly_proposed_capabilities,
-                Mapping,
-            )
-            else {}
-        )
         context = replace(
             context,
             proposed_capabilities=proposed,
@@ -11956,6 +11968,10 @@ class RunLifecycle:
                     ),
                     query_text=command.user_message,
                     policy_only=False,
+                    model_scope_proposal=proposed.get(
+                        "policy_scope_proposal",
+                        "",
+                    ),
                 )
             )
         context = replace(
@@ -11980,6 +11996,7 @@ class RunLifecycle:
         parent_result_version: UUID,
         query_text: str,
         policy_only: bool,
+        model_scope_proposal: object = "",
     ) -> dict[str, Any]:
         explicit_candidate_context = (
             "专业组" in query_text
@@ -12032,6 +12049,18 @@ class RunLifecycle:
             dict(parent["payload"] or {}),
             previous_candidate_refs=previous_refs,
         )
+        scope_decision = resolve_policy_scope_decision(
+            query_text,
+            model_proposal=model_scope_proposal,
+        )
+        if (
+            scope_decision.final_kind
+            == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+        ):
+            return {
+                "status": "NOT_REQUIRED",
+                "school_id": resolution.school_id,
+            }
         if (
             policy_only
             and not explicit_candidate_context

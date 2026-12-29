@@ -16,6 +16,9 @@ from uuid import UUID
 from app.run_lifecycle.report_explain_agent import (
     question_requires_policy_evidence,
 )
+from app.run_lifecycle.policy_scope import (
+    resolve_policy_scope_decision,
+)
 
 
 READONLY_INQUIRY_SCHEMA_VERSION = 1
@@ -157,6 +160,10 @@ class ReadonlyInquiryResolution:
     eligibility_guidance: bool
     authorized_tools: tuple[str, ...]
     decision_source: str
+    deterministic_policy_scope: str = ""
+    model_policy_scope_proposal: str = ""
+    policy_scope_kind: str = ""
+    policy_scope_decision_source: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -181,6 +188,16 @@ class ReadonlyInquiryResolution:
             "eligibility_guidance": self.eligibility_guidance,
             "authorized_tools": list(self.authorized_tools),
             "decision_source": self.decision_source,
+            "deterministic_policy_scope": (
+                self.deterministic_policy_scope
+            ),
+            "model_policy_scope_proposal": (
+                self.model_policy_scope_proposal
+            ),
+            "policy_scope_kind": self.policy_scope_kind,
+            "policy_scope_decision_source": (
+                self.policy_scope_decision_source
+            ),
         }
 
     @classmethod
@@ -232,6 +249,21 @@ class ReadonlyInquiryResolution:
                 if isinstance(item, str) and item
             ),
             decision_source=str(payload.get("decision_source") or ""),
+            deterministic_policy_scope=str(
+                payload.get("deterministic_policy_scope")
+                or ""
+            ),
+            model_policy_scope_proposal=str(
+                payload.get("model_policy_scope_proposal")
+                or ""
+            ),
+            policy_scope_kind=str(
+                payload.get("policy_scope_kind") or ""
+            ),
+            policy_scope_decision_source=str(
+                payload.get("policy_scope_decision_source")
+                or ""
+            ),
         )
 
 
@@ -341,6 +373,10 @@ class ReadonlyInquiryResolver:
             resolved_school_id = str(
                 candidate_resolution.get("school_id") or ""
             )
+        elif candidate_status == "NOT_REQUIRED":
+            resolved_school_id = str(
+                candidate_resolution.get("school_id") or ""
+            )
         elif candidate_status in {
             "AMBIGUOUS",
             "NOT_FOUND",
@@ -365,6 +401,24 @@ class ReadonlyInquiryResolver:
                 context=context,
                 preferred_school_id=resolved_school_id,
             )
+
+        model_scope_proposal = ""
+        if isinstance(proposals, Mapping):
+            model_scope_proposal = (
+                proposals.get("policy_scope_proposal")
+                or proposals.get("policy_scope")
+                or ""
+            )
+        scope_decision = resolve_policy_scope_decision(
+            cleaned_query,
+            resolved_candidate_ref=resolved_candidate_ref,
+            model_proposal=model_scope_proposal,
+        )
+        if (
+            scope_decision.decision_source
+            == "MODEL_PROPOSAL_VALIDATED"
+        ):
+            model_used = True
 
         tools: tuple[str, ...] = ()
         if clarification is None:
@@ -407,6 +461,16 @@ class ReadonlyInquiryResolver:
             eligibility_guidance=personal_eligibility,
             authorized_tools=tools,
             decision_source=source,
+            deterministic_policy_scope=(
+                scope_decision.deterministic_kind
+            ),
+            model_policy_scope_proposal=(
+                scope_decision.model_proposal
+            ),
+            policy_scope_kind=scope_decision.final_kind,
+            policy_scope_decision_source=(
+                scope_decision.decision_source
+            ),
         )
 
     def _resolve_policy_scope(

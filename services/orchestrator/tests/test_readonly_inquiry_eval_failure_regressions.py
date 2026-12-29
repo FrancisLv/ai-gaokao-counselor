@@ -843,6 +843,191 @@ class ReportExplanationFailureTests(
 class PolicyAnswerFailureTests(
     unittest.IsolatedAsyncioTestCase
 ):
+    async def test_school_wide_rules_use_sections_and_merge_facts(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        article15 = _fixture_result(
+            dataset,
+            "ri-004-policy-general-rules-default-year",
+        ).evidence[0]
+        article14 = conversation_support.policy_evidence(
+            evidence_id="evidence-bju-article-14",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十四条",
+            excerpt=(
+                "录取原则\n"
+                "1.按照顺序志愿投档的批次，学校调档比例原则上"
+                "控制在120%以内；按照平行志愿投档的批次，调档比例"
+                "原则上控制在105%以内。\n"
+                "2.往届生与应届生一视同仁录取；各专业录取无"
+                "男女生比例限制。"
+            ),
+        )
+
+        class Retriever:
+            def __init__(self):
+                self.queries = []
+
+            async def retrieve(self, query):
+                self.queries.append(query)
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(article14, article15),
+                )
+
+        retriever = Retriever()
+        resolution = replace(
+            _policy_resolution(school_id="30"),
+            policy_scope_kind="SCHOOL_WIDE_ENUMERATION",
+            deterministic_policy_scope=(
+                "SCHOOL_WIDE_ENUMERATION"
+            ),
+            policy_scope_decision_source="DETERMINISTIC",
+        )
+        outcome = await PolicyAnswerAgent(
+            None,
+            policy_retriever=retriever,
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-eval",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text="北京工业大学招生章程有哪些录取规则？",
+            resolution=resolution,
+            school_name="北京工业大学",
+        )
+
+        self.assertIn(
+            "录取",
+            retriever.queries[0].section_path_keywords,
+        )
+        answer = outcome.payload["answer"]
+        self.assertNotIn("硬性资格要求：录取原则", answer)
+        self.assertNotIn("资格风险提醒：", answer)
+        self.assertIn("录取原则", answer)
+        self.assertIn("调档比例", answer)
+        self.assertIn("专业录取的特殊要求和限制条件", answer)
+        self.assertIn("外语单科", answer)
+        self.assertLess(
+            answer.index("录取原则"),
+            answer.index("专业录取的特殊要求和限制条件"),
+        )
+        cited_evidence = {
+            item["evidence_id"]
+            for item in outcome.payload["citations"]
+        }
+        self.assertEqual(
+            cited_evidence,
+            {
+                "evidence-bju-article-14",
+                article15.evidence_id,
+            },
+        )
+        self.assertEqual(
+            [
+                item["evidence_id"]
+                for item in outcome.payload["citations"]
+            ],
+            [
+                "evidence-bju-article-14",
+                article15.evidence_id,
+            ],
+        )
+
+    async def test_school_wide_model_answer_must_cover_every_policy_fact(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+        )
+
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        article15 = _fixture_result(
+            dataset,
+            "ri-004-policy-general-rules-default-year",
+        ).evidence[0]
+        article14 = conversation_support.policy_evidence(
+            evidence_id="evidence-bju-article-14-model",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十四条",
+            excerpt=(
+                "录取原则：按照平行志愿投档的批次，"
+                "调档比例原则上控制在105%以内。"
+            ),
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(article14, article15),
+                )
+
+        class IncompleteModel:
+            async def answer(self, request):
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "录取原则见 "
+                                "[[fact:policy.evidence."
+                                "evidence-bju-article-14-model.source]]。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        resolution = replace(
+            _policy_resolution(school_id="30"),
+            policy_scope_kind="SCHOOL_WIDE_ENUMERATION",
+            deterministic_policy_scope=(
+                "SCHOOL_WIDE_ENUMERATION"
+            ),
+            policy_scope_decision_source="DETERMINISTIC",
+        )
+        outcome = await PolicyAnswerAgent(
+            IncompleteModel(),
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-eval",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text="北京工业大学招生章程有哪些录取规则？",
+            resolution=resolution,
+            school_name="北京工业大学",
+        )
+
+        self.assertTrue(outcome.payload["degraded"])
+        self.assertEqual(
+            outcome.payload["degradation_reason"],
+            "MODEL_OUTPUT_POLICY_SCOPE_INCOMPLETE",
+        )
+        self.assertIn("调档比例", outcome.payload["answer"])
+        self.assertIn(
+            "专业录取的特殊要求和限制条件",
+            outcome.payload["answer"],
+        )
+
     async def test_policy_answer_filters_unrelated_subclauses(self):
         from app.run_lifecycle.policy_answer import PolicyAnswerAgent
 

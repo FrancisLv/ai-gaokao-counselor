@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 from collections.abc import Mapping
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import date, datetime, timezone
 import hashlib
 import os
@@ -689,6 +690,46 @@ class PolicyRetrievalTests(unittest.TestCase):
             result.diagnostics.relevance_policy_version,
             "relevance-v1",
         )
+
+    def test_section_path_keywords_reach_both_hybrid_channels(self):
+        row = self.evidence_row("chunk-admission")
+        row["section_path"] = "第四章 录取 > 第十四条"
+        row["vector_distance"] = 0.1
+        row["keyword_similarity"] = 0.8
+        connection = self.hybrid_connection(
+            vector_rows=[row],
+            keyword_rows=[row],
+        )
+        result = RetrievePolicy(
+            connection,
+            embedder=DeterministicEmbedder(),
+            today=lambda: date(2025, 11, 19),
+        ).retrieve(
+            self.query(
+                mode="hybrid",
+                section_path_keywords=("录取", "录取规则"),
+            )
+        )
+
+        self.assertEqual(result.status, "FOUND")
+        filtered_calls = [
+            (sql, params)
+            for sql, params in zip(
+                connection.cursor_obj.sql,
+                connection.cursor_obj.params,
+            )
+            if "c.section_path ILIKE" in sql
+        ]
+        self.assertEqual(len(filtered_calls), 2)
+        for sql, params in filtered_calls:
+            self.assertIn(
+                "unnest(%(section_path_keywords)s::text[])",
+                sql,
+            )
+            self.assertEqual(
+                params["section_path_keywords"],
+                ["录取", "录取规则"],
+            )
 
     def test_explicit_height_bmi_query_without_supporting_clause_is_no_evidence(
         self,
@@ -2134,6 +2175,7 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
         valid_to="2025-12-31",
         with_applicability=True,
         embedding_axis=0,
+        section_path="第二章 > 转专业",
     ):
         content_sha256 = hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
         chunk_set_version = f"{doc_id}-chunks"
@@ -2179,7 +2221,7 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
                 index_version
             )
             VALUES (
-                %s, %s, %s, '第二章 > 转专业', %s, %s,
+                %s, %s, %s, %s, %s, %s,
                 0, %s, %s::vector, 'deterministic-test', 1024, 'idx-v1'
             )
             """,
@@ -2187,6 +2229,7 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
                 chunk_id,
                 doc_id,
                 chunk_set_version,
+                section_path,
                 text,
                 hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 len(text),
@@ -2218,6 +2261,57 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
             (release_id, doc_id, chunk_set_version),
         )
         self._bind_policy_snapshot(release_id)
+
+    def test_section_path_keywords_filter_both_database_channels(self):
+        release_id = self._seed_release("rel-section-filter-test")
+        self._seed_policy_document(
+            release_id,
+            "doc-outside-admission",
+            text="录取规则：本段位于非录取章节。",
+            section_path="第二章 > 转专业",
+        )
+        self._seed_policy_document(
+            release_id,
+            "doc-admission-rules",
+            text="录取规则：按投档成绩择优录取。",
+            section_path="第四章 录取 > 第十四条",
+        )
+        service = RetrievePolicy(
+            self.conn,
+            embedder=DeterministicEmbedder(
+                vector=[1.0] + [0.0] * 1023
+            ),
+            today=lambda: date(2025, 11, 19),
+        )
+        query = PolicyRetrievalQuery(
+            principal_id="principal-test",
+            query_text="录取规则",
+            scope=ApplicabilityScope(
+                "湖南", 2025, "物理类", "本科批"
+            ),
+            release_id=release_id,
+            mode="hybrid",
+            school_ids=("1001",),
+            top_k=5,
+            pool_k=20,
+            section_path_keywords=("录取", "录取规则"),
+        )
+
+        filtered = service.retrieve(query)
+        unfiltered = service.retrieve(
+            replace(query, section_path_keywords=())
+        )
+
+        self.assertEqual(filtered.status, "FOUND")
+        self.assertEqual(
+            [item.document.doc_id for item in filtered.evidence],
+            ["doc-admission-rules"],
+        )
+        self.assertEqual(unfiltered.status, "FOUND")
+        self.assertEqual(
+            {item.document.doc_id for item in unfiltered.evidence},
+            {"doc-outside-admission", "doc-admission-rules"},
+        )
 
     def test_release_reads_only_its_mapped_chunk_set(self):
         release_id = self._seed_release_with_two_chunk_sets()

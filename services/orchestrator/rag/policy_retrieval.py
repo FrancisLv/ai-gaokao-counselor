@@ -225,6 +225,15 @@ _SCOPE_FROM_AND_FILTERS = """
           cardinality(%(document_types)s::text[]) = 0
           OR d.document_type = ANY(%(document_types)s::text[])
       )
+      AND (
+          cardinality(%(section_path_keywords)s::text[]) = 0
+          OR EXISTS (
+              SELECT 1
+              FROM unnest(%(section_path_keywords)s::text[])
+                   AS keyword
+              WHERE c.section_path ILIKE ('%%' || keyword || '%%')
+          )
+      )
 """
 
 
@@ -247,6 +256,7 @@ class PolicyRetrievalQuery:
     document_types: tuple[str, ...] = ()
     top_k: int = 5
     pool_k: int = 20
+    section_path_keywords: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1050,6 +1060,9 @@ class RetrievePolicy:
             "today": today or self._today(),
             "school_ids": list(query.school_ids),
             "document_types": list(query.document_types),
+            "section_path_keywords": list(
+                query.section_path_keywords
+            ),
         }
         sql = f"""
             WITH ann_candidates AS MATERIALIZED (
@@ -1097,6 +1110,9 @@ class RetrievePolicy:
             "document_types": list(query.document_types),
             "sim_query": " ".join(terms),
             "pool_k": max(query.pool_k, query.top_k),
+            "section_path_keywords": list(
+                query.section_path_keywords
+            ),
         }
         keyword_predicates = []
         for index, term in enumerate(terms):

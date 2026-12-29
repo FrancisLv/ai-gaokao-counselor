@@ -19,6 +19,12 @@ from langgraph.graph import END, StateGraph
 from api.common.v1 import common_pb2
 from api.llmgw.v1 import llmgw_pb2, llmgw_pb2_grpc
 from app.run_lifecycle.models import ReportExplanationCitationView
+from app.run_lifecycle.policy_scope import (
+    POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION,
+    POLICY_SCOPE_TARGETED_POLICY,
+    retrieval_query_text_for_scope,
+    retrieval_section_keywords_for_scope,
+)
 from app.run_lifecycle.percent_format import format_whole_percent
 from app.run_lifecycle.report_explain_contract import (
     ALLOWED_TOOL_FOCUSES,
@@ -287,6 +293,7 @@ _POLICY_HEALTH_CATCH_ALL_EXPLANATION = (
     "不能据此判断你的个人体检结果。"
 )
 _POLICY_EXCERPT_MAX_CHARS = 320
+_POLICY_SCHOOL_RULE_EXCERPT_MAX_CHARS = 1200
 _POLICY_SHORT_ADJACENT_PARAGRAPH_CHARS = 80
 _POLICY_QUESTION_YEAR_PATTERN = re.compile(
     r"(?:19|20)\d{2}\s*年"
@@ -881,6 +888,7 @@ class ReportEvidenceRegistry:
         major_catalog_classes: Sequence[
             Mapping[str, str]
         ] = (),
+        policy_scope_kind: str = POLICY_SCOPE_TARGETED_POLICY,
     ) -> _RegisteredEvidence:
         safe_id = _safe_fact_component(citation.evidence_id)
         fact = ReportOverviewFact(
@@ -891,6 +899,7 @@ class ReportEvidenceRegistry:
                 candidate_major_names=candidate_major_names,
                 academic_unit_names=academic_unit_names,
                 major_catalog_classes=major_catalog_classes,
+                policy_scope_kind=policy_scope_kind,
             ),
             evidence_ids=(citation.evidence_id,),
             candidate_refs=citation.applicable_candidate_refs,
@@ -975,6 +984,7 @@ class ReportPolicyTool:
         candidate_major_group: str = "",
         candidate_academic_unit_names: Sequence[str] = (),
         bound_query_text: str = "",
+        policy_scope_kind: str = POLICY_SCOPE_TARGETED_POLICY,
     ) -> None:
         self._retriever = retriever
         self._principal_id = principal_id
@@ -1007,6 +1017,9 @@ class ReportPolicyTool:
                 for name in candidate_academic_unit_names
                 if isinstance(name, str) and name.strip()
             )
+        )
+        self._policy_scope_kind = (
+            policy_scope_kind or POLICY_SCOPE_TARGETED_POLICY
         )
         self._search_cache: dict[str, _PolicySearchOutcome] = {}
 
@@ -1139,11 +1152,22 @@ class ReportPolicyTool:
                 failure_reason="POLICY_RETRIEVAL_UNAVAILABLE",
                 limitation=_POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION,
             )
-        try:
-            result = await self._retriever.retrieve(
+        retrieval_query_text = retrieval_query_text_for_scope(
+            effective_query_text,
+            self._policy_scope_kind,
+        )
+        section_keywords = retrieval_section_keywords_for_scope(
+            self._policy_scope_kind
+        )
+
+        async def _retrieve(
+            query_text: str,
+            section_path_keywords: tuple[str, ...],
+        ) -> PolicyRetrievalResult:
+            return await self._retriever.retrieve(
                 PolicyRetrievalQuery(
                     principal_id=self._principal_id,
-                    query_text=effective_query_text,
+                    query_text=query_text,
                     scope=scope,
                     release_id=self._release_id,
                     mode="hybrid",
@@ -1151,8 +1175,26 @@ class ReportPolicyTool:
                     document_types=("charter",),
                     top_k=MAX_POLICY_EVIDENCE,
                     pool_k=20,
+                    section_path_keywords=section_path_keywords,
                 )
             )
+
+        try:
+            result = await _retrieve(
+                retrieval_query_text,
+                section_keywords,
+            )
+            if (
+                section_keywords
+                and (
+                    result.status == "NO_EVIDENCE"
+                    or not result.evidence
+                )
+            ):
+                result = await _retrieve(
+                    effective_query_text,
+                    (),
+                )
         except PolicyRetrievalError:
             return _empty_policy_outcome(
                 status="UNAVAILABLE",
@@ -1290,7 +1332,10 @@ class ReportPolicyTool:
                 ),
                 academic_unit_names=academic_unit_names,
                 major_catalog_classes=major_catalog_classes,
+                policy_scope_kind=self._policy_scope_kind,
             )
+            if not registered.fact.text.strip():
+                continue
             citations.append(registered.citation)
             facts.append(registered.fact)
         limitations: list[str] = []
@@ -3227,6 +3272,11 @@ def _resolve_candidate_question(
             university_code=item["university_code"],
             school_id=item["school_id"],
         )
+    school_ids = {
+        entry["school_id"]
+        for entry in matches
+        if entry["school_id"]
+    }
     return CandidateResolution(
         status="AMBIGUOUS",
         candidate_refs=tuple(
@@ -3234,6 +3284,11 @@ def _resolve_candidate_question(
         ),
         candidate_labels=tuple(
             entry["label"] for entry in matches
+        ),
+        school_id=(
+            next(iter(school_ids))
+            if len(school_ids) == 1
+            else ""
         ),
     )
 
@@ -6957,11 +7012,35 @@ def _policy_excerpt_for_question(
         Mapping[str, str]
     ] = (),
     max_chars: int = _POLICY_EXCERPT_MAX_CHARS,
+    policy_scope_kind: str = POLICY_SCOPE_TARGETED_POLICY,
 ) -> tuple[str, bool]:
     cleaned = str(excerpt or "").strip()
     if not cleaned:
         return cleaned, False
     paragraphs, unit_groups = _policy_text_unit_contexts(cleaned)
+    if (
+        policy_scope_kind
+        == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+    ):
+        rule_indices = tuple(
+            index
+            for index, paragraph in enumerate(paragraphs)
+            if (
+                not (
+                    paragraph.startswith("【")
+                    and paragraph.endswith("】")
+                )
+            )
+        )
+        if rule_indices:
+            return _select_policy_paragraphs(
+                paragraphs,
+                rule_indices,
+                max_chars=max_chars,
+                allow_short_bridges=False,
+                unit_groups=unit_groups,
+            )
+        return "", True
     if len(paragraphs) <= 1:
         return cleaned, False
     flattened = " ".join(paragraphs)
@@ -7096,6 +7175,7 @@ def _policy_fact_text(
     major_catalog_classes: Sequence[
         Mapping[str, str]
     ] = (),
+    policy_scope_kind: str = POLICY_SCOPE_TARGETED_POLICY,
 ) -> str:
     excerpt = str(citation.excerpt or citation.label or "").strip()
     excerpt, excerpt_omitted = _policy_excerpt_for_question(
@@ -7104,16 +7184,31 @@ def _policy_fact_text(
         candidate_major_names=candidate_major_names,
         academic_unit_names=academic_unit_names,
         major_catalog_classes=major_catalog_classes,
+        max_chars=(
+            _POLICY_SCHOOL_RULE_EXCERPT_MAX_CHARS
+            if policy_scope_kind
+            == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+            else _POLICY_EXCERPT_MAX_CHARS
+        ),
+        policy_scope_kind=policy_scope_kind,
     )
-    hard, advisory = _policy_clause_classification(excerpt)
-    if hard and advisory:
-        prefix = "同时包含硬性资格要求和资格风险提醒："
-    elif hard:
-        prefix = "硬性资格要求："
-    elif advisory:
-        prefix = "资格风险提醒："
-    else:
+    if not excerpt:
+        return ""
+    if (
+        policy_scope_kind
+        == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+    ):
         prefix = ""
+    else:
+        hard, advisory = _policy_clause_classification(excerpt)
+        if hard and advisory:
+            prefix = "同时包含硬性资格要求和资格风险提醒："
+        elif hard:
+            prefix = "硬性资格要求："
+        elif advisory:
+            prefix = "资格风险提醒："
+        else:
+            prefix = ""
     title = str(citation.label or "").strip()
     section_path = str(citation.section_path or "").strip()
     source = "，".join(
@@ -7809,9 +7904,25 @@ def _deterministic_policy_answer_payload(
     extra_limitations: Sequence[str] = (),
     selected_fact_id: str = "",
     degraded: bool | None = None,
+    policy_scope_kind: str = POLICY_SCOPE_TARGETED_POLICY,
 ) -> dict[str, Any] | None:
     if fact_bundle is None:
         return None
+    if (
+        policy_scope_kind
+        == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+        and not selected_fact_id
+    ):
+        return _deterministic_school_wide_policy_answer_payload(
+            result_version=result_version,
+            parent_result_version=parent_result_version,
+            fact_bundle=fact_bundle,
+            resolution=resolution,
+            failure_reason=failure_reason,
+            query_text=query_text,
+            extra_limitations=extra_limitations,
+            degraded=degraded,
+        )
     citation_map = fact_bundle.citation_map
     fact_map = fact_bundle.fact_map
     selected_fact: ReportOverviewFact | None = None
@@ -7944,6 +8055,253 @@ def _deterministic_policy_answer_payload(
             else ""
         ),
     }
+
+
+def _deterministic_school_wide_policy_answer_payload(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+    fact_bundle: ReportFactBundle,
+    resolution: CandidateResolution,
+    failure_reason: str,
+    query_text: str,
+    extra_limitations: Sequence[str],
+    degraded: bool | None,
+) -> dict[str, Any] | None:
+    citation_map = fact_bundle.citation_map
+    policy_facts = [
+        (index, fact)
+        for index, fact in enumerate(fact_bundle.facts)
+        if fact.fact_id.startswith("policy.evidence.")
+    ]
+    if not policy_facts:
+        return None
+
+    selected: list[
+        tuple[
+            int,
+            ReportOverviewFact,
+            ReportExplanationCitationView | None,
+        ]
+    ] = []
+    for index, fact in policy_facts:
+        citation = next(
+            (
+                citation_map[evidence_id]
+                for evidence_id in fact.evidence_ids
+                if evidence_id in citation_map
+            ),
+            None,
+        )
+        if not _policy_excerpt_is_safe(fact.text):
+            continue
+        selected.append((index, fact, citation))
+        if len(selected) >= MAX_POLICY_EVIDENCE:
+            break
+    if not selected:
+        return None
+
+    selected.sort(
+        key=lambda item: _policy_source_order_key(
+            item[2].section_path if item[2] is not None else "",
+            fallback=item[0],
+            body=item[1].text,
+        )
+    )
+
+    candidate_label = (
+        resolution.candidate_labels[0]
+        if resolution.status == "RESOLVED"
+        and resolution.candidate_labels
+        else "该院校"
+    )
+    blocks: list[dict[str, Any]] = []
+    fact_refs: list[str] = []
+    citations: list[dict[str, Any]] = []
+    seen_evidence: set[str] = set()
+    for index, (_, fact, citation) in enumerate(selected):
+        body = _policy_fact_body_without_source(fact.text)
+        text = (
+            f"{candidate_label}招生章程中的录取规则如下：\n{body}"
+            if index == 0
+            else body
+        )
+        blocks.append({
+            "kind": "SUMMARY" if index == 0 else "FACT",
+            "text": text,
+            "fact_refs": [fact.fact_id],
+            "evidence_ids": list(fact.evidence_ids),
+        })
+        if fact.fact_id not in fact_refs:
+            fact_refs.append(fact.fact_id)
+        if citation is not None and citation.evidence_id not in seen_evidence:
+            seen_evidence.add(citation.evidence_id)
+            citations.append(_citation_dict(citation))
+
+    source_summary = _policy_consolidated_source(
+        citation
+        for _, _, citation in selected
+        if citation is not None
+    )
+    if source_summary:
+        blocks[-1]["text"] += f"（来源：{source_summary}）"
+
+    limitations: list[str] = [
+        str(item).strip()
+        for item in extra_limitations
+        if isinstance(item, str) and item.strip()
+    ]
+    boundary = _POLICY_CHARTER_SCOPE_LIMITATION
+    if boundary not in limitations:
+        limitations.append(boundary)
+
+    answer = "\n".join(
+        [block["text"] for block in blocks]
+        + list(_unique(limitations))
+    )
+    if _POLICY_CROSS_YEAR_QUESTION_PATTERN.search(query_text):
+        answer = (
+            "往年招生章程不能直接作为今年结论，"
+            "也不能直接套用往年规则；"
+            "应以当前高考年份对应的正式招生章程为准。\n"
+            f"{answer}"
+        )
+    is_degraded = (
+        bool(failure_reason)
+        if degraded is None
+        else bool(degraded)
+    )
+    candidate_refs = list(
+        _unique(
+            candidate_ref
+            for _, fact, _ in selected
+            for candidate_ref in fact.candidate_refs
+        )
+    )
+    if (
+        not candidate_refs
+        and resolution.status == "RESOLVED"
+        and resolution.candidate_ref
+    ):
+        candidate_refs.append(resolution.candidate_ref)
+    return {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": answer,
+        "status": "ANSWERED",
+        "blocks": blocks,
+        "candidate_refs": candidate_refs,
+        "fact_refs": fact_refs,
+        "citations": citations,
+        "limitations": list(_unique(limitations)),
+        "suggested_followups": [],
+        "suggested_actions": [],
+        "degraded": is_degraded,
+        "degradation_reason": (
+            failure_reason or "POLICY_DETERMINISTIC_FALLBACK"
+            if is_degraded
+            else ""
+        ),
+    }
+
+
+def _policy_fact_body_without_source(text: str) -> str:
+    cleaned = str(text or "").strip()
+    marker = "（来源："
+    if marker not in cleaned or not cleaned.endswith("）"):
+        return cleaned
+    return cleaned.rsplit(marker, 1)[0].rstrip()
+
+
+def _policy_consolidated_source(
+    citations: Iterable[ReportExplanationCitationView],
+) -> str:
+    by_label: dict[str, list[str]] = {}
+    for citation in citations:
+        label = str(citation.label or "").strip()
+        section = str(citation.section_path or "").strip()
+        if not label and not section:
+            continue
+        values = by_label.setdefault(label, [])
+        if section and section not in values:
+            values.append(section)
+    parts: list[str] = []
+    for label, sections in by_label.items():
+        if label and sections:
+            parts.append(f"{label}，{'、'.join(sections)}")
+        elif label:
+            parts.append(label)
+        elif sections:
+            parts.extend(sections)
+    return "；".join(parts)
+
+
+def _policy_source_order_key(
+    section_path: str,
+    *,
+    fallback: int,
+    body: str,
+) -> tuple[int, int, int, str, int]:
+    text = str(section_path or "")
+    chapter = _policy_section_numeral(
+        re.search(
+            r"第([0-9零〇一二三四五六七八九十百]+)章",
+            text,
+        )
+    )
+    article = _policy_section_numeral(
+        re.search(
+            r"第([0-9零〇一二三四五六七八九十百]+)条",
+            text,
+        )
+    )
+    first_rule = re.search(
+        r"(?:^|[\s：:])(\d+)[.．、]",
+        str(body or ""),
+    )
+    return (
+        chapter if chapter is not None else 9999,
+        article if article is not None else 9999,
+        int(first_rule.group(1)) if first_rule is not None else 9999,
+        text,
+        fallback,
+    )
+
+
+def _policy_section_numeral(
+    match: re.Match[str] | None,
+) -> int | None:
+    if match is None:
+        return None
+    value = match.group(1)
+    if value.isdigit():
+        return int(value)
+    digits = {
+        "零": 0,
+        "〇": 0,
+        "一": 1,
+        "二": 2,
+        "三": 3,
+        "四": 4,
+        "五": 5,
+        "六": 6,
+        "七": 7,
+        "八": 8,
+        "九": 9,
+    }
+    total = 0
+    current = 0
+    for char in value:
+        if char in digits:
+            current = digits[char]
+        elif char == "十":
+            total += (current or 1) * 10
+            current = 0
+        elif char == "百":
+            total += (current or 1) * 100
+            current = 0
+    return total + current
 
 
 def _policy_fallback_fact_score(

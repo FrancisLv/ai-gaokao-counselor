@@ -19,12 +19,18 @@ from app.run_lifecycle.readonly_inquiry import (
     READONLY_INQUIRY_ANSWER_SCHEMA_VERSION,
     ReadonlyInquiryResolution,
 )
+from app.run_lifecycle.policy_scope import (
+    POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION,
+    POLICY_SCOPE_VALUES,
+    resolve_policy_scope_decision,
+)
 from app.run_lifecycle.report_explain_agent import (
     POLICY_SEARCH_TOOL_NAME,
     CandidateResolution,
     ReportAnswerRequest,
     ReportEvidenceRegistry,
     ReportExplanationModel,
+    ReportExplainRejected,
     ReportExplainUnavailable,
     ReportFactBundle,
     ReportPolicyRetriever,
@@ -125,6 +131,20 @@ class PolicyAnswerAgent:
         if scope is None:
             raise ValueError("POLICY_ANSWER_SCOPE_INVALID")
 
+        policy_scope_kind = (
+            str(resolution.policy_scope_kind or "")
+            .strip()
+            .upper()
+        )
+        if policy_scope_kind not in POLICY_SCOPE_VALUES:
+            policy_scope_kind = (
+                resolve_policy_scope_decision(
+                    query_text,
+                    resolved_candidate_ref=(
+                        resolution.resolved_candidate_ref
+                    ),
+                ).final_kind
+            )
         candidate_resolution = CandidateResolution(
             status="RESOLVED",
             candidate_ref="",
@@ -151,6 +171,7 @@ class PolicyAnswerAgent:
                 query_text
             ),
             bound_query_text=query_text,
+            policy_scope_kind=policy_scope_kind,
         )
         call = ReportToolCall(
             name=POLICY_SEARCH_TOOL_NAME,
@@ -242,6 +263,29 @@ class PolicyAnswerAgent:
                         else ()
                     ),
                 )
+                if (
+                    policy_scope_kind
+                    == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+                ):
+                    required_fact_ids = {
+                        fact.fact_id
+                        for fact in bundle.facts
+                        if fact.fact_id.startswith(
+                            "policy.evidence."
+                        )
+                    }
+                    rendered_fact_ids = {
+                        str(fact_id)
+                        for block in rendered.get("blocks", ())
+                        if isinstance(block, Mapping)
+                        for fact_id in block.get("fact_refs", ())
+                    }
+                    if not required_fact_ids.issubset(
+                        rendered_fact_ids
+                    ):
+                        raise ReportExplainRejected(
+                            "MODEL_OUTPUT_POLICY_SCOPE_INCOMPLETE"
+                        )
                 if outcome.degraded_reason:
                     payload = _policy_answer_from_rendered(
                         rendered=rendered,
@@ -294,6 +338,7 @@ class PolicyAnswerAgent:
                 else ()
             ),
             degraded=bool(failure_reason or outcome.degraded_reason),
+            policy_scope_kind=policy_scope_kind,
         )
         if deterministic is None:
             payload = _insufficient_policy_answer(

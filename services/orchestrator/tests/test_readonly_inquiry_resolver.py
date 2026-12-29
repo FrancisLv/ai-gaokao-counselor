@@ -82,6 +82,189 @@ class ReadonlyInquiryResolverTests(unittest.TestCase):
         )
         self.assertIsNone(resolution.clarification)
 
+    def test_school_wide_admission_rules_scope_is_deterministic(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学招生章程有哪些录取规则？",
+                    province="",
+                    application_year=2025,
+                    category="",
+                    batch="",
+                    school_ids=("30",),
+                ),
+                idempotency_key="school-wide-admission-rules",
+            ),
+            self._context(),
+        )
+
+        self.assertEqual(
+            resolution.policy_scope_kind,
+            "SCHOOL_WIDE_ENUMERATION",
+        )
+        self.assertEqual(
+            resolution.policy_scope_decision_source,
+            "DETERMINISTIC",
+        )
+
+    def test_school_wide_model_proposal_cannot_override_explicit_group(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学 203 专业组有哪些录取规则？",
+                    province="",
+                    application_year=2025,
+                    category="",
+                    batch="",
+                    school_ids=("30",),
+                ),
+                idempotency_key="group-scope-hard-boundary",
+            ),
+            self._context(
+                proposed_capabilities={
+                    "policy_scope_proposal": (
+                        "SCHOOL_WIDE_ENUMERATION"
+                    ),
+                },
+            ),
+        )
+
+        self.assertEqual(resolution.policy_scope_kind, "MAJOR_GROUP")
+        self.assertEqual(
+            resolution.policy_scope_decision_source,
+            "DETERMINISTIC_OVERRIDE",
+        )
+
+    def test_school_wide_question_overrides_inherited_candidate_scope(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学招生章程有哪些录取规则？",
+                    province="",
+                    application_year=2025,
+                    category="",
+                    batch="",
+                    school_ids=("30",),
+                ),
+                idempotency_key="school-wide-overrides-context",
+            ),
+            self._context(
+                candidate_resolution={
+                    "status": "RESOLVED",
+                    "candidate_ref": "candidate:1111|203",
+                    "school_id": "30",
+                },
+                proposed_capabilities={
+                    "policy_scope_proposal": "MAJOR_GROUP",
+                },
+            ),
+        )
+
+        self.assertEqual(
+            resolution.policy_scope_kind,
+            "SCHOOL_WIDE_ENUMERATION",
+        )
+        self.assertEqual(
+            resolution.policy_scope_decision_source,
+            "DETERMINISTIC_OVERRIDE",
+        )
+
+    def test_policy_scope_boundaries_keep_targeted_and_pronoun_queries_narrow(self):
+        from app.run_lifecycle.policy_scope import infer_policy_scope
+
+        self.assertEqual(
+            infer_policy_scope(
+                "北京工业大学招生章程对专业录取有哪些规则？"
+            ),
+            ("SCHOOL_WIDE_ENUMERATION", True),
+        )
+        self.assertEqual(
+            infer_policy_scope(
+                "北京工业大学招生章程对录取体检标准有什么规定？"
+            ),
+            ("TARGETED_POLICY", True),
+        )
+        self.assertEqual(
+            infer_policy_scope(
+                "北京工业大学招生章程对艺术类专业有哪些录取规则？"
+            ),
+            ("TARGETED_POLICY", True),
+        )
+        self.assertEqual(
+            infer_policy_scope(
+                "它有哪些录取规则？",
+                resolved_candidate_ref="candidate:1111|203",
+            ),
+            ("MAJOR_GROUP", True),
+        )
+
+    def test_model_scope_proposal_is_validated_for_ambiguous_query(self):
+        from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
+        from app.run_lifecycle.readonly_inquiry import (
+            ReadonlyInquiryResolver,
+        )
+
+        resolution = ReadonlyInquiryResolver().resolve(
+            SubmitRunCommand(
+                principal_id="principal-readonly",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学招生章程有哪些要求？",
+                    province="",
+                    application_year=2025,
+                    category="",
+                    batch="",
+                    school_ids=("30",),
+                ),
+                idempotency_key="ambiguous-scope-model-proposal",
+            ),
+            self._context(
+                proposed_capabilities={
+                    "policy_scope_proposal": (
+                        "SCHOOL_WIDE_ENUMERATION"
+                    ),
+                },
+            ),
+        )
+
+        self.assertEqual(
+            resolution.deterministic_policy_scope,
+            "UNKNOWN",
+        )
+        self.assertEqual(
+            resolution.policy_scope_kind,
+            "SCHOOL_WIDE_ENUMERATION",
+        )
+        self.assertEqual(
+            resolution.policy_scope_decision_source,
+            "MODEL_PROPOSAL_VALIDATED",
+        )
+
     def test_school_name_and_year_are_resolved_from_question_text(self):
         from app.run_lifecycle import PolicyQaInput, SubmitRunCommand
         from app.run_lifecycle.readonly_inquiry import (

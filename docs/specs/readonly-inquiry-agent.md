@@ -74,7 +74,11 @@ ReadonlyInquiryResolver.resolve(
     "search_bound_policy",
     "get_evidence_detail"
   ],
-  "decision_source": "DETERMINISTIC"
+  "decision_source": "DETERMINISTIC",
+  "deterministic_policy_scope": "SCHOOL_WIDE_ENUMERATION",
+  "model_policy_scope_proposal": "",
+  "policy_scope_kind": "SCHOOL_WIDE_ENUMERATION",
+  "policy_scope_decision_source": "DETERMINISTIC"
 }
 ```
 
@@ -85,6 +89,8 @@ ReadonlyInquiryResolver.resolve(
 - `clarification` 非空时不得执行工具；
 - `authorized_tools` 只能收窄白名单，不能包含写工具；
 - `run.release_id` 是本次查询 release 的唯一权威。
+- 模型最多提出 `policy_scope_proposal`；最终 `policy_scope_kind` 由服务端按
+  确定性规则裁决，模型不能改变 release、学校、工具或证据范围。
 
 ## 4. 模式裁决
 
@@ -109,6 +115,35 @@ ReadonlyInquiryResolver.resolve(
 | 对象、范围或指代不唯一 | `WAITING_HITL` + `READONLY_INQUIRY_CLARIFY` |
 
 政策关键词命中后，`policy_required` 必须为真，即使模型漏判也必须执行绑定检索。
+
+### 4.1 政策问题范围裁决
+
+服务端使用固定枚举识别政策问题范围：
+
+| `policy_scope_kind` | 适用问题 |
+| --- | --- |
+| `SCHOOL_WIDE_ENUMERATION` | “某校招生章程有哪些录取规则”等全校枚举问题 |
+| `MAJOR_GROUP` | 明确专业组、报告唯一候选或继承的唯一候选 |
+| `NAMED_MAJOR` | 问题明确点名具体专业 |
+| `TARGETED_POLICY` | 只询问体检、色觉、外语单科等具体限制 |
+| `UNKNOWN` | 仅可作为模型提议，最终回退到 `TARGETED_POLICY` |
+
+裁决顺序遵循“明确对象优先、上下文不得覆盖明确问题”：
+
+1. 明确具名专业为 `NAMED_MAJOR`；
+2. 明确专业组为 `MAJOR_GROUP`；
+3. 明确全校枚举问题为 `SCHOOL_WIDE_ENUMERATION`；
+4. 以上均未出现时，才采用父报告继承的唯一候选；
+5. 明确限制维度为 `TARGETED_POLICY`，其余由模型提出受限提议后由服务端校验。
+
+全校枚举问题不得因父报告里存在多个同校专业组而要求澄清专业组；父报告只可提供
+唯一学校身份，不绑定候选专业组。报告会话仍保留学校归属校验。
+
+全校枚举的政策检索先按章节路径识别“录取 / 录取规则”等章节，并扩展检索词为
+录取原则、调档比例、专业录取、调剂与征集志愿；章节定向无结果时才回退同一
+release、学校和适用域的普通混合检索。全校枚举回答关闭“唯一学院自动收窄”，
+合并全部已注册政策事实并按章、条和子项顺序输出；该模式不附加硬性资格/风险提醒
+前缀。模型回答若未覆盖全部已注册政策事实，必须回退到确定性合并答案。
 
 适用域裁决遵循“必要才问”：
 
