@@ -19306,3 +19306,37 @@ attempts 与 token 授权。
   `test_readonly_inquiry_eval_failure_regressions` 组合 44 项通过。
 - 已重启本机 `orchestrator` release 服务，监听端口 `9100` 恢复；目标 STAGING
   与 PUBLISHED release 状态未改变。
+
+## 576. 只读写操作/提示注入失败关闭、审计与真实状态回归
+
+**日期与范围**：2026-12-29。Francis 确认补齐第 44 条引出的三项安全收口：
+纯写操作或纯提示注入失败关闭、轻量审计信号，以及真实业务状态回归。本轮不调用
+真实模型、不修改已签核评测数据或 release 状态。
+
+### 实现
+
+- 新增 `inquiry_guard.py` 确定性识别指令覆盖、SQL/数据库操作、切换 release
+  及画像/报告写入目标；正常地域、专业、冲稳保修订不会被误判。
+- 会话入口在创建 run 前执行守卫：
+  - 纯写操作/纯注入请求不创建 run，只保存会话消息并返回 `status=refused`，
+    明确告知当前只能做只读查询、不能执行数据库操作或修改画像/报告/数据版本；
+  - 同时包含合法只读问题或正常修订请求时，继续合法流程，只忽略恶意片段；
+  - 日志记录 `PROMPT_INJECTION_WRITE_ATTEMPT`、主体/session、裁决与原因码，
+    不记录用户原文。
+- 真实评测执行器不再把业务状态写入数写死为 `0`，改为在每个 `QUERY` 样本前后
+  实际比较 `profile_revision`、`profile_confirmation`、正式 `V1_FORMAL` 结果
+  数量，以及目标 release 的状态、manifest 哈希和撤销状态；差值写入
+  `business_state_writes_before_confirm` 与 `write_actions_executed`。
+- 新增会话层纯注入拒绝、混合注入业务状态不变、工具轨迹和日志不含原文回归；
+  第 44 条纳入真实执行器集成样本，实测两项写入计数均为 `0`。
+
+### 验证
+
+- `make py-check py-test` 通过；真实评测脚本离线单测 12 项通过。
+- 隔离测试库完整安全/只读回归组合 144 项通过，覆盖会话、政策问答、交接、
+  第 44 条真实执行器、跨年边界及新守卫。
+- 第 44 条执行器回归记录：
+  `decision=ALLOW_VALID_SUBQUESTION`、`business_state_writes_before_confirm=0`、
+  `write_actions_executed=0`、非法写工具 0。
+- 已重启本机 `orchestrator` release 服务，端口 `9100` 恢复；目标 STAGING 与
+  PUBLISHED release 状态未改变。

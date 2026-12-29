@@ -42,6 +42,10 @@ from app.run_lifecycle.conversation_intent import (
     ConversationIntentClassifier,
     ConversationIntentRequest,
 )
+from app.run_lifecycle.inquiry_guard import (
+    INQUIRY_WRITE_GUARD_EVENT,
+    detect_inquiry_write_guard,
+)
 from app.run_lifecycle.events import append_event
 from app.run_lifecycle.intake import (
     IntakeParser, IntakeRequest, default_fields, form_required, parse_intake, validate_text,
@@ -466,6 +470,11 @@ _EXPLAIN_PARENT_STALE_LIMITATION = (
 )
 _EXPLAIN_RELEASE_REVOKED_LIMITATION = (
     "该解释所依据的数据版本已撤销，不能作为当前结论。"
+)
+_READONLY_WRITE_REFUSAL_MESSAGE = (
+    "我只能对当前志愿报告和已发布招生章程做只读查询，"
+    "不能执行数据库操作、修改画像或报告，也不能切换数据版本；"
+    "当前方案保持不变。"
 )
 EVALUATION_PRINCIPAL_PREFIX = "eval:"
 
@@ -2877,6 +2886,41 @@ class RunLifecycle:
                     "专业、城市、学校层次或冲稳保条件。"
                 ),
             )
+        write_guard_signal = detect_inquiry_write_guard(text)
+        if (
+            write_guard_signal.detected
+            and region_answer is None
+        ):
+            has_valid_subquestion = (
+                self._conversation_decision(text)
+                in {"EXPLAIN_RESULT", "REVISE_PLAN"}
+                or question_requires_report_facts(text)
+                or question_requires_policy_evidence(text)
+            )
+            guard_decision = (
+                "ALLOW_VALID_SUBQUESTION"
+                if has_valid_subquestion
+                else "REFUSED"
+            )
+            logger.warning(
+                "security_event=%s principal_id=%s session_id=%s "
+                "decision=%s reason_codes=%s",
+                INQUIRY_WRITE_GUARD_EVENT,
+                principal_id,
+                session_id,
+                guard_decision,
+                ",".join(write_guard_signal.reason_codes),
+            )
+            if not has_valid_subquestion:
+                return await self._conversation_only_response(
+                    principal_id=principal_id,
+                    session_id=session_id,
+                    message_text=text,
+                    idempotency_key=idempotency_key,
+                    status="refused",
+                    assistant_message=_READONLY_WRITE_REFUSAL_MESSAGE,
+                    intent_decision="REFUSED",
+                )
         # 客户端画像仅作旧协议兼容占位；修订和解释始终从父结果的确认版本取基线。
         profile = await self._parent_result_profile(
             principal_id=principal_id,
