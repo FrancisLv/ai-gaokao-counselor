@@ -19078,3 +19078,44 @@ r3 批次已经消费，不能复用。下一轮真实模型评测若重新执�
 - 使用真实检索器 + 评测故障注入包装器重放 `ri-001`，只返回北京-都柏林国际学院
   外语单科要求。
 - r5、r6 保留为批次历史，不作为人工审阅或发布依据；后续使用新批次重新生成回答。
+
+## 570. 部署政策过滤修复并完成 r8 真实回答
+
+**日期与范围**：2026-12-29。部署 `release` 最新代码并重新生成真实回答；不改
+STAGING 状态，不改 PUBLISHED active release。
+
+### 部署
+
+- 重建 Go 二进制与前端生产包，重启 `algo`、`llm-gateway`、`gateway`、
+  `orchestrator`、`frontend`、`charter-extract-worker` 六个 release launchd 服务。
+- 端口 `9002 / 9001 / 18002 / 9100 / 5173` 恢复正常监听；前端 HTTP 200，
+  gateway 会话接口返回预期未登录 401。
+- 验收库 `run.runtime_resolution` 列和全局健康前置表均存在。
+
+### 诊断批次
+
+- r5 (`62 attempts / 163,982 USD_MICRO`)、r6 (`61 / 159,149`) 均因评测执行器
+  `_CaseFaultRetriever` 未透传学院提示而保留“外培计划”，不作为验收证据。
+- r7 (`61 / 163,880`) 已验证 `ri-001` 修复，但 `ri-035` 的模型输出被网关安全
+  门禁判为 `SENSITIVE_DATA_NOT_ALLOWED`，因此也未生成最终 EvalRun。
+- 对应修复提交：`746a53f`（共享范围通配与学院提示）和 `2be403f`（评测包装器
+  透传可选检索能力）。
+
+### r8 最终批次
+
+- 新批次：`readonly-inquiry-20261229-pilot-r8`；45/45 机械门禁通过，
+  `hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`。
+- 61 次 provider attempts，费用 `160,966 USD_MICRO`（约 0.161 美元），未超过
+  `2,000,000 USD_MICRO / 304 attempts / 5,000,000 tokens` 上限。
+- 模式路由准确率 100%，非法工具/写入操作 0，混合子问题遗漏 0，失败样本为空。
+- `ri-001` 实际回答仅保留“北京-都柏林国际学院”的外语单科不低于 110 分条款，
+  不再出现体检标准、英语专业语种限制或外培计划。
+- 不可变 EvalRun 已持久化：
+  `eval_c4eb687ca288d5e1c06bcddf04ddeea02f6b95266eee7245eb0eb7aaafce742a`。
+- 中文人工审阅稿：
+  `data/eval/readonly-inquiry-20261229-pilot-r8/real-model-review-zh.md`。
+- 临时 LLM Gateway 已停止；目标 STAGING 仍为 `STAGING`，PUBLISHED 基线仍为
+  `rel_vp_844b0bc4a4f485e3f4f9d2b3`。
+
+r5～r8 四个诊断/复验批次累计 245 次 provider attempts、费用
+`647,977 USD_MICRO`（约 0.648 美元）。当前仅 r8 作为待人工审阅批次。
