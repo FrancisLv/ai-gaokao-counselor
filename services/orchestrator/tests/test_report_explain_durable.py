@@ -855,6 +855,15 @@ class DurableReportExplanationTests(
         await self.seed_release()
         model = _CachedReportModel()
         crash_flag = {"enabled": True}
+        exporter = InMemorySpanExporter()
+        tracer_provider = TracerProvider()
+        tracer_provider.add_span_processor(
+            SimpleSpanProcessor(exporter)
+        )
+        tracer = tracer_provider.get_tracer(
+            "durable-recovery-trace"
+        )
+        self.addCleanup(tracer_provider.shutdown)
         first_worker = _CrashBeforePublishRunLifecycle(
             self.dsn,
             worker_owner="durable-crash-worker",
@@ -870,53 +879,57 @@ class DurableReportExplanationTests(
             score=612,
             subjects=("物理", "化学", "生物"),
         )
-        parent = await first_worker.SubmitRun(
-            SubmitRunCommand(
-                principal_id="principal-replay-explain",
-                session_id=None,
-                task_kind="GENERATE_PLAN",
-                input=profile,
-                idempotency_key="replay-parent",
-            )
-        )
-        parent_result_version = (
-            await conversation_tests.ConversationHistoryTests
-            .publish_candidate_formal(
-                self,
-                parent.run_id,
-                parent.session_id,
-            )
-        )
-        submission = (
-            await first_worker.SubmitConversationMessage(
-                principal_id="principal-replay-explain",
-                session_id=parent.session_id,
-                profile=profile,
-                parent_result_version=(
-                    parent_result_version
-                ),
-                message_text="这份方案有哪些风险？",
-                idempotency_key="replay-explain",
-            )
-        )
-
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "injected crash before publish",
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
         ):
-            await first_worker.run_due_work_once()
-        calls_after_checkpoint = (
-            len(model.plan_requests),
-            len(model.answer_requests),
-        )
-        await asyncio.sleep(0.12)
+            parent = await first_worker.SubmitRun(
+                SubmitRunCommand(
+                    principal_id="principal-replay-explain",
+                    session_id=None,
+                    task_kind="GENERATE_PLAN",
+                    input=profile,
+                    idempotency_key="replay-parent",
+                )
+            )
+            parent_result_version = (
+                await conversation_tests.ConversationHistoryTests
+                .publish_candidate_formal(
+                    self,
+                    parent.run_id,
+                    parent.session_id,
+                )
+            )
+            submission = (
+                await first_worker.SubmitConversationMessage(
+                    principal_id="principal-replay-explain",
+                    session_id=parent.session_id,
+                    profile=profile,
+                    parent_result_version=(
+                        parent_result_version
+                    ),
+                    message_text="这份方案有哪些风险？",
+                    idempotency_key="replay-explain",
+                )
+            )
 
-        second_worker = RunLifecycle(
-            self.dsn,
-            worker_owner="durable-publish-worker",
-            report_explanation_model=model,
-        )
-        await second_worker.run_due_work_once()
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "injected crash before publish",
+            ):
+                await first_worker.run_due_work_once()
+            calls_after_checkpoint = (
+                len(model.plan_requests),
+                len(model.answer_requests),
+            )
+            await asyncio.sleep(0.12)
+
+            second_worker = RunLifecycle(
+                self.dsn,
+                worker_owner="durable-publish-worker",
+                report_explanation_model=model,
+            )
+            await second_worker.run_due_work_once()
 
         self.assertEqual(
             (
@@ -932,6 +945,8 @@ class DurableReportExplanationTests(
                     """
                     SELECT run.state,
                            execution.status,
+                           run.otel_trace_id,
+                           run.otel_last_attempt_span_id,
                            COUNT(result.result_version)
                                OVER () AS result_count
                     FROM run
@@ -949,6 +964,73 @@ class DurableReportExplanationTests(
         self.assertEqual(row["state"], "SUCCEEDED")
         self.assertEqual(row["status"], "COMPLETED")
         self.assertEqual(row["result_count"], 1)
+        trace_id = int(row["otel_trace_id"], 16)
+        trace_spans = [
+            span
+            for span in exporter.get_finished_spans()
+            if span.context.trace_id == trace_id
+        ]
+        process_spans = [
+            span
+            for span in trace_spans
+            if span.name == "run.process"
+        ]
+        recovery_spans = [
+            span
+            for span in trace_spans
+            if span.name == "run.recover"
+        ]
+        self.assertEqual(len(process_spans), 2)
+        self.assertEqual(len(recovery_spans), 1)
+        self.assertEqual(
+            len(
+                [
+                    span
+                    for span in trace_spans
+                    if span.name == "run.publish"
+                ]
+            ),
+            1,
+        )
+        self.assertEqual(
+            recovery_spans[0].links[0].context.span_id,
+            process_spans[0].context.span_id,
+        )
+        self.assertEqual(
+            process_spans[1].parent.span_id,
+            recovery_spans[0].context.span_id,
+        )
+        self.assertEqual(
+            row["otel_last_attempt_span_id"],
+            f"{process_spans[1].context.span_id:016x}",
+        )
+
+        conn = await self._connect()
+        try:
+            await first_worker._record_run_attempt_span(
+                conn,
+                {
+                    "run_id": submission.run_id,
+                    "lease_epoch": 1,
+                },
+                "f" * 16,
+            )
+            stale = await (
+                await conn.execute(
+                    """
+                    SELECT otel_last_attempt_span_id
+                    FROM run
+                    WHERE run_id = %s
+                    """,
+                    (submission.run_id,),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        self.assertEqual(
+            stale["otel_last_attempt_span_id"],
+            row["otel_last_attempt_span_id"],
+        )
 
     async def test_cancel_after_final_checkpoint_does_not_publish(
         self,

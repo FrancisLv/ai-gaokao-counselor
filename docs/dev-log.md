@@ -20825,3 +20825,55 @@ Collector + Jaeger + Prometheus + Grafana 栈；不把 Langfuse 加入默认依�
     Dashboard。
 - 仓库测试覆盖 Compose 固定镜像、默认关闭 Langfuse、Collector pipeline、
   Prometheus scrape 目标、Grafana provisioning 和 Dashboard 指标查询。
+
+## 616. 收口运行时可观测性的隐私、故障隔离与验收 Runbook
+
+**日期与范围**：2026-12-30。实施 `#167`，补齐可观测性隐私扫描、exporter 故障
+回归、端到端确定性 Trace、Collector 故障演练和排障 Runbook；不修改 active
+release，不调用真实付费模型。
+
+### 实现
+
+- 新增 Python Trace 隐私扫描，覆盖 Span 名称、属性、事件、状态、Span Link 与
+  gRPC 入站 metadata：用户问题、Prompt、模型回答、健康原文、完整政策正文、
+  API key、DSN、checkpoint/lease 身份均不得进入 Trace。
+- 收紧运行时指标标签：
+  - `model_id` 只允许当前受控模型集合；
+  - 未知值统一归为 `other`，不再把任意 ASCII identifier 当作合法标签；
+  - Python 与 Go 指标回归均注入密钥形态的对抗输入，确认标签值不泄漏。
+- 新增 `test_observability_resilience.py`，验证：
+  - 失败的发布 Span exporter 不回滚业务事务；
+  - 慢 exporter 不阻塞业务调用，provider shutdown 有界；
+  - 失败的 Metric exporter 不阻塞指标记录；
+  - exporter 失败不改变 run 回执和取消终态。
+- 扩展 DURABLE 报告解释的 PostgreSQL 恢复测试，在官方 checkpoint 重放与发布
+  链路中确认同一 `trace_id`、两次 `run.process`、一次 `run.recover`、上一
+  attempt 的 Span Link、恢复 Span 父子关系和旧 lease epoch fencing。
+- 新增确定性端到端回归 `test_observability_e2e.py`：通过真实 gRPC、真实
+  Orchestrator Servicer、DURABLE Agent 与 PostgreSQL checkpoint 执行一次
+  `EXPLAIN_RESULT`，用本地 LLMGateway 替身返回固定 plan/answer 响应并验证同一
+  Trace 中贯通 HTTP 入口、Orchestrator RPC、submit/claim/process、五类 Agent
+  节点、工具、模型调用、LLM Gateway logical/provider attempt 与 publish。
+- 新增 `scripts/runtime_observability_smoke.py` 与 Make 入口
+  `obs-smoke/obs-stop-collector/obs-start-collector`。探针直接检查 exporter
+  返回值，避免 OTel `force_flush()` 在内部导出失败时仍返回 `true` 的假阳性。
+- 新增 [Runtime Observability Runbook](./runtime-observability-runbook.md)，
+  覆盖启动/关闭、入口地址、采样、至少三类故障定位、Collector 停止/重启演练、
+  隐私边界、SQL 查询、Langfuse 可选配置和验收命令。
+- 更新运行时契约、指标清单和规格索引状态；明确恢复 attempt 中
+  `run.recover` 与 `run.process` 的父子关系。
+
+### 验证
+
+- 新增并运行隐私扫描、exporter 故障回归、指标封闭标签与确定性端到端 Trace；
+- 在真实本地观测栈上执行 Collector 停止/恢复演练：
+  - Collector 停止时探针有界退出，`trace_exported=false`、
+    `metrics_exported=false`，使用 `--allow-export-failure` 返回 0；
+  - Collector 恢复后探针返回 `delivery_confirmed=true`；
+- `make obs-check` 与 `make compose-check` 通过；
+- `make build && make check test` 通过，Go 全量构建、sqlc 一致性、vet 与单测
+  全部通过；
+- `make py-check py-test PY=...` 通过，838 项执行、51 项按设计因未设置数据库
+  DSN 跳过；
+- 真实 PostgreSQL 可观测性组合回归 20 项全部通过，覆盖确定性端到端链路、
+  exporter 故障隔离、run trace fencing、恢复 Span Link 和 DURABLE Agent 恢复。

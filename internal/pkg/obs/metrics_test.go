@@ -2,6 +2,7 @@ package obs
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -19,6 +20,7 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 	defer provider.Shutdown(context.Background())
 	metrics := NewRuntimeMetrics(provider.Meter("metrics-test"))
 	ctx := context.Background()
+	secret := "sk-live-SECRET_METRIC"
 
 	metrics.RunSubmitted(ctx, "GENERATE_PLAN")
 	metrics.RunTerminal(
@@ -98,6 +100,24 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		"GENERATE_PLAN",
 		"PARTIAL",
 	)
+	metrics.RunSubmitted(ctx, secret)
+	metrics.RunTerminal(ctx, secret, secret, secret)
+	metrics.RunQueueWait(ctx, secret, 1)
+	metrics.RunActiveExecution(ctx, secret, secret, 1)
+	metrics.AgentNodeDuration(ctx, secret, secret, secret, 1)
+	metrics.AgentToolCall(ctx, secret, secret, secret)
+	metrics.AgentModelCall(ctx, secret, secret, secret)
+	metrics.AgentRecovery(ctx, secret, secret)
+	metrics.AgentDegraded(ctx, secret, secret)
+	metrics.LLMProviderAttempt(ctx, secret, secret, secret, secret)
+	metrics.LLMProviderCost(ctx, secret, secret, secret, 1)
+	metrics.LLMProviderTokenUsage(ctx, secret, secret, secret, 1, 1)
+	metrics.LLMBudgetRejection(ctx, secret)
+	metrics.ReplaceLLMReconciliationPending(
+		ctx,
+		map[string]int64{secret: 1},
+	)
+	metrics.EligibilityGateResult(ctx, secret, secret)
 
 	var resourceMetrics metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &resourceMetrics); err != nil {
@@ -105,9 +125,14 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 	}
 	seen := map[string]bool{}
 	forbiddenKeys := map[string]bool{
-		"run_id":       true,
-		"session_id":   true,
-		"principal_id": true,
+		"run_id":                true,
+		"session_id":            true,
+		"principal_id":          true,
+		"agent_execution_id":    true,
+		"result_version":        true,
+		"parent_result_version": true,
+		"checkpoint_thread_id":  true,
+		"lease_owner":           true,
 	}
 	for _, scope := range resourceMetrics.ScopeMetrics {
 		for _, recorded := range scope.Metrics {
@@ -121,6 +146,12 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 							"metric %s exposed high-cardinality key %q",
 							recorded.Name,
 							key,
+						)
+					}
+					if strings.Contains(value, secret) {
+						t.Fatalf(
+							"metric %s leaked sensitive value",
+							recorded.Name,
 						)
 					}
 					if key == "terminal_reason" && value == "release_id=secret/run-id" {

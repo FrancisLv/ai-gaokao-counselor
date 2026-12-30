@@ -15,6 +15,7 @@ class RuntimeMetricsTests(unittest.TestCase):
         reader = InMemoryMetricReader()
         provider = MeterProvider(metric_readers=(reader,))
         metrics.set_meter_provider(provider)
+        secret = "sk-live-SECRET_METRIC"
 
         runtime_metrics.record_run_submitted("GENERATE_PLAN")
         runtime_metrics.record_run_terminal(
@@ -85,6 +86,64 @@ class RuntimeMetricsTests(unittest.TestCase):
             "GENERATE_PLAN",
             "PARTIAL",
         )
+        runtime_metrics.record_run_submitted(secret)
+        runtime_metrics.record_run_terminal(
+            secret,
+            secret,
+            secret,
+        )
+        runtime_metrics.record_run_queue_wait(secret, 1)
+        runtime_metrics.record_run_active_execution(
+            secret,
+            secret,
+            1,
+        )
+        runtime_metrics.record_agent_node_duration(
+            secret,
+            secret,
+            secret,
+            1,
+        )
+        runtime_metrics.record_agent_tool_call(
+            secret,
+            secret,
+            secret,
+        )
+        runtime_metrics.record_agent_model_call(
+            secret,
+            secret,
+            secret,
+        )
+        runtime_metrics.record_agent_recovery(secret, secret)
+        runtime_metrics.record_agent_degraded(secret, secret)
+        runtime_metrics.record_llm_provider_attempt(
+            secret,
+            secret,
+            secret,
+            secret,
+        )
+        runtime_metrics.record_llm_provider_cost(
+            secret,
+            secret,
+            secret,
+            1,
+        )
+        runtime_metrics.record_llm_provider_tokens(
+            secret,
+            secret,
+            secret,
+            1,
+            1,
+        )
+        runtime_metrics.record_llm_budget_rejection(secret)
+        runtime_metrics.adjust_llm_reconciliation_pending(
+            secret,
+            1,
+        )
+        runtime_metrics.record_eligibility_gate_result(
+            secret,
+            secret,
+        )
 
         data = reader.get_metrics_data()
         self.assertIsNotNone(data)
@@ -93,6 +152,11 @@ class RuntimeMetricsTests(unittest.TestCase):
             "run_id",
             "session_id",
             "principal_id",
+            "agent_execution_id",
+            "result_version",
+            "parent_result_version",
+            "checkpoint_thread_id",
+            "lease_owner",
         }
         for resource in data.resource_metrics:
             for scope in resource.scope_metrics:
@@ -102,6 +166,10 @@ class RuntimeMetricsTests(unittest.TestCase):
                         attrs = dict(point.attributes)
                         self.assertFalse(
                             forbidden_keys & set(attrs)
+                        )
+                        self.assertNotIn(
+                            secret,
+                            repr(attrs),
                         )
                         self.assertNotEqual(
                             attrs.get("terminal_reason"),

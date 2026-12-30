@@ -109,6 +109,10 @@ _MODEL_CALL_STATUSES = frozenset({
     "CACHE_HIT",
     "REPLAYED",
 })
+_MODEL_IDS = frozenset({
+    "deepseek-v4-pro",
+    "deepseek-flash",
+})
 _PROVIDER_STATUSES = frozenset({
     "SUCCEEDED",
     "RETRYABLE_FAILURE",
@@ -378,7 +382,10 @@ def record_agent_model_call(
                 role,
                 _MODEL_ROLES,
             ),
-            "model_id": _normalize_identifier(model_id),
+            "model_id": _normalize_known(
+                model_id,
+                _MODEL_IDS,
+            ),
             "status": _normalize_known(
                 status,
                 _MODEL_CALL_STATUSES,
@@ -437,7 +444,10 @@ def record_llm_provider_attempt(
         1,
         {
             "model_role": _normalize_known(role, _MODEL_ROLES),
-            "model_id": _normalize_identifier(model_id),
+            "model_id": _normalize_known(
+                model_id,
+                _MODEL_IDS,
+            ),
             "provider": _normalize_known(
                 str(provider or "").strip().lower(),
                 _PROVIDERS,
@@ -463,7 +473,10 @@ def record_llm_provider_cost(
         int(cost_micro_usd),
         {
             "model_role": _normalize_known(role, _MODEL_ROLES),
-            "model_id": _normalize_identifier(model_id),
+            "model_id": _normalize_known(
+                model_id,
+                _MODEL_IDS,
+            ),
             "provider": _normalize_known(
                 str(provider or "").strip().lower(),
                 _PROVIDERS,
@@ -481,7 +494,10 @@ def record_llm_provider_tokens(
 ) -> None:
     base = {
         "model_role": _normalize_known(role, _MODEL_ROLES),
-        "model_id": _normalize_identifier(model_id),
+        "model_id": _normalize_known(
+            model_id,
+            _MODEL_IDS,
+        ),
         "provider": _normalize_known(
             str(provider or "").strip().lower(),
             _PROVIDERS,

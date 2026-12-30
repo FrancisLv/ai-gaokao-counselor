@@ -547,7 +547,7 @@ down: ## 停全栈
 logs: ## 跟踪日志
 	$(COMPOSE) logs -f
 
-.PHONY: obs-check obs-up obs-down obs-logs
+.PHONY: obs-check obs-up obs-down obs-logs obs-smoke obs-stop-collector obs-start-collector
 obs-check: ## 校验观测 overlay、Collector、Prometheus 与 Grafana 配置
 	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(OBS_COMPOSE) config --quiet
 	$(PY) -c 'import json, pathlib; json.loads(pathlib.Path("deploy/observability/grafana/dashboards/ai-reliability.json").read_text())'
@@ -560,3 +560,12 @@ obs-down: ## 停止观测 overlay 启动的全栈
 
 obs-logs: ## 跟踪观测组件日志
 	$(OBS_COMPOSE) logs -f otel-collector jaeger prometheus grafana
+
+obs-smoke: ## 发送一次无业务数据的 OTel Trace/Metric 探针
+	$(PY) scripts/runtime_observability_smoke.py $(SMOKE_ARGS)
+
+obs-stop-collector: ## 观测故障演练：仅停止 Collector
+	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(OBS_COMPOSE) stop otel-collector
+
+obs-start-collector: ## 观测故障演练：恢复 Collector
+	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(OBS_COMPOSE) start otel-collector

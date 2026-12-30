@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | 设计已确认；待实施 |
+| 状态 | 已实施；已完成本地故障演练 |
 | 上游 | [PRD v1.3](../prd.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md) |
 | 关联 | [Run Lifecycle Contract](./run-lifecycle.md)、[Durable Agent Execution Contract](./durable-agent-execution.md)、[Controlled Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Security and Retention Contract](./security-retention-contract.md) |
 
@@ -111,7 +111,7 @@ run.otel_trace_sampled            BOOLEAN NULL
 | Orchestrator | `run.submit` | 创建 run、receipt 和初始事件 |
 | Orchestrator | `run.claim` | 获取租约；记录 lease epoch、是否接管 |
 | Orchestrator | `run.process` | 一次 worker 处理区间 |
-| Orchestrator | `run.recover` | 真实 worker 接管；以 Span Link 关联上一 attempt |
+| Orchestrator | `run.recover` | 真实 worker 接管；以 Span Link 关联上一 attempt；本次 `run.process` 作为其子 Span |
 | Orchestrator | `run.publish` | `run_result`、消息、handoff 和 run 终态事务 |
 | 受控 Agent | `agent.node` | `prepare/plan/execute_tools/compose_answer/finalize` |
 | 受控 Agent | `agent.tool` | 工具名、状态、耗时；参数只记录脱敏摘要 |
@@ -158,15 +158,17 @@ run.otel_trace_sampled            BOOLEAN NULL
 | `agent_tool_calls_total` | Counter | `tool_name,effect_class,status` | 工具调用与终态 |
 | `agent_model_calls_total` | Counter | `model_role,model_id,status` | Agent 模型逻辑调用 |
 | `agent_recovery_total` | Counter | `graph_name,reason` | 真实 worker 接管 |
+| `agent_degraded_total` | Counter | `task_kind,reason` | Agent 降级结果 |
 | `llm_provider_attempts_total` | Counter | `model_role,model_id,provider,status` | 供应商 attempt |
 | `llm_provider_cost_micro_usd_total` | Counter | `model_role,model_id,provider` | 已结算费用 |
+| `llm_provider_tokens_total` | Counter | `model_role,model_id,provider,direction` | 已结算输入/输出 token |
 | `llm_budget_rejections_total` | Counter | `reason` | 预算拒绝和耗尽 |
 | `llm_reconciliation_pending` | Gauge | `reason` | 待对账数量 |
 | `eligibility_gate_results_total` | Counter | `task_kind,status` | 资格门禁结果 |
 
 ### 5.2 基数与更新规则
 
-- 指标标签只接受封闭枚举；未知值归一为 `unknown` 或 `other`；
+- 指标标签只接受封闭枚举；未知值统一归一为 `other`；
 - 禁止在指标 label 中使用：
   - `run_id`、`session_id`、`principal_id`、`agent_execution_id`；
   - `result_version`、`parent_result_version`；
@@ -303,3 +305,16 @@ Gateway HTTP
    - Jaeger、Prometheus、Grafana、provisioning、Dashboard JSON。
 4. **隐私、故障回归与 Runbook**
    - 脱敏测试、Collector 不可用、恢复 Span Link、演示步骤和 Langfuse 可选配置。
+
+### 11.1 实施落点
+
+- 基础初始化与传播：`internal/pkg/obs/`、`services/orchestrator/app/observability.py`；
+- Run/Agent/LLM 埋点与指标：`services/orchestrator/app/observability_metrics.py`、
+  `internal/pkg/obs/metrics.go`、`internal/llmgw/observability.go`、
+  `internal/algo/service/observability.go`；
+- 本地栈：`deploy/docker-compose.observability.yml` 与
+  `deploy/observability/`；
+- 隐私、故障隔离与确定性端到端回归：
+  `test_observability_privacy.py`、`test_observability_resilience.py`、
+  `test_observability_e2e.py`；
+- 启动、排障与故障演练：[Runtime Observability Runbook](../runtime-observability-runbook.md)。

@@ -240,6 +240,140 @@ func TestGRPCTracePropagation(t *testing.T) {
 	}
 }
 
+func TestGatewayHTTPMiddlewarePropagatesToDownstreamGRPC(
+	t *testing.T,
+) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithSyncer(exporter),
+	)
+	previousProvider := otel.GetTracerProvider()
+	previousPropagator := otel.GetTextMapPropagator()
+	otel.SetTracerProvider(provider)
+	otel.SetTextMapPropagator(Propagator())
+	defer otel.SetTracerProvider(previousProvider)
+	defer otel.SetTextMapPropagator(previousPropagator)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	server := grpc.NewServer(GRPCServerOption())
+	healthpb.RegisterHealthServer(server, health.NewServer())
+	go func() {
+		_ = server.Serve(listener)
+	}()
+	defer server.Stop()
+
+	conn, err := grpc.NewClient(
+		listener.Addr().String(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		GRPCClientOption(),
+	)
+	if err != nil {
+		t.Fatalf("grpc client: %v", err)
+	}
+	defer conn.Close()
+
+	parentContext, parent := provider.Tracer("test").Start(
+		context.Background(),
+		"upstream",
+	)
+	header := testHeaderCarrier{}
+	Propagator().Inject(
+		trace.ContextWithSpan(parentContext, parent),
+		header,
+	)
+	requestContext := transport.NewServerContext(
+		context.Background(),
+		&testHTTPTransport{header: header},
+	)
+	const sensitiveRequest = "SECRET_USER_PROMPT sk-live-gateway"
+	handler := HTTPTraceMiddleware("svc-gateway")(
+		func(ctx context.Context, _ interface{}) (interface{}, error) {
+			active := trace.SpanContextFromContext(ctx)
+			if !active.IsValid() ||
+				active.TraceID() != parent.SpanContext().TraceID() {
+				t.Fatalf(
+					"HTTP middleware lost incoming trace context",
+				)
+			}
+			callContext, cancel := context.WithTimeout(
+				ctx,
+				2*time.Second,
+			)
+			defer cancel()
+			_, callErr := healthpb.NewHealthClient(conn).Check(
+				callContext,
+				&healthpb.HealthCheckRequest{},
+			)
+			return nil, callErr
+		},
+	)
+	if _, err := handler(requestContext, sensitiveRequest); err != nil {
+		t.Fatalf("middleware handler: %v", err)
+	}
+	parent.End()
+
+	spans := exporter.GetSpans()
+	httpServerSpan := false
+	grpcClientSpan := false
+	grpcServerSpan := false
+	for _, span := range spans {
+		if span.SpanContext.TraceID() !=
+			parent.SpanContext().TraceID() {
+			t.Fatalf(
+				"span %s trace id = %s, want %s",
+				span.Name,
+				span.SpanContext.TraceID(),
+				parent.SpanContext().TraceID(),
+			)
+		}
+		if strings.Contains(span.Name, "Health") {
+			switch span.SpanKind {
+			case trace.SpanKindClient:
+				grpcClientSpan = true
+			case trace.SpanKindServer:
+				grpcServerSpan = true
+			}
+		} else if span.SpanKind == trace.SpanKindServer {
+			httpServerSpan = true
+		}
+		if strings.Contains(span.Name, sensitiveRequest) {
+			t.Fatalf("span name leaked request text")
+		}
+		for _, attr := range span.Attributes {
+			if strings.Contains(
+				attr.Value.Emit(),
+				sensitiveRequest,
+			) || strings.Contains(
+				attr.Value.Emit(),
+				"sk-live-gateway",
+			) {
+				t.Fatalf(
+					"span %s leaked sensitive request text",
+					span.Name,
+				)
+			}
+		}
+		if len(span.Events) != 0 {
+			t.Fatalf(
+				"span %s unexpectedly recorded request events",
+				span.Name,
+			)
+		}
+	}
+	if !httpServerSpan || !grpcClientSpan || !grpcServerSpan {
+		t.Fatalf(
+			"missing trace boundary span: http=%t client=%t server=%t",
+			httpServerSpan,
+			grpcClientSpan,
+			grpcServerSpan,
+		)
+	}
+}
+
 func TestDisabledInitInstallsPropagatorOnly(t *testing.T) {
 	t.Setenv("OTEL_SDK_DISABLED", "true")
 	shutdown, err := Init(

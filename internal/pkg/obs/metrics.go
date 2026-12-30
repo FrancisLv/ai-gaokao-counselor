@@ -687,7 +687,10 @@ func normalizeModelRole(value string) string {
 }
 
 func normalizeModelID(value string) string {
-	return normalizeIdentifier(value, 64)
+	return normalizeKnown(strings.TrimSpace(value), map[string]struct{}{
+		"deepseek-v4-pro": {},
+		"deepseek-flash":  {},
+	})
 }
 
 func normalizeProvider(value string) string {
