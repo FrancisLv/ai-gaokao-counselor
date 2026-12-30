@@ -51,6 +51,10 @@ class RuntimeMetricsTests(unittest.TestCase):
             "policy_answer_agent",
             "WORKER_TAKEOVER",
         )
+        runtime_metrics.record_agent_degraded(
+            "POLICY_QA",
+            "MODEL_TIMEOUT",
+        )
         runtime_metrics.record_llm_provider_attempt(
             "report_explain",
             "deepseek-v4-pro",
@@ -62,6 +66,13 @@ class RuntimeMetricsTests(unittest.TestCase):
             "deepseek-v4-pro",
             "deepseek",
             1234,
+        )
+        runtime_metrics.record_llm_provider_tokens(
+            "report_explain",
+            "deepseek-v4-pro",
+            "deepseek",
+            120,
+            30,
         )
         runtime_metrics.record_llm_budget_rejection(
             "BUDGET_EXCEEDED",
@@ -108,8 +119,10 @@ class RuntimeMetricsTests(unittest.TestCase):
                 runtime_metrics.AGENT_TOOL_CALLS_TOTAL,
                 runtime_metrics.AGENT_MODEL_CALLS_TOTAL,
                 runtime_metrics.AGENT_RECOVERY_TOTAL,
+                runtime_metrics.AGENT_DEGRADED_TOTAL,
                 runtime_metrics.LLM_PROVIDER_ATTEMPTS_TOTAL,
                 runtime_metrics.LLM_PROVIDER_COST_MICRO_USD_TOTAL,
+                runtime_metrics.LLM_PROVIDER_TOKENS_TOTAL,
                 runtime_metrics.LLM_BUDGET_REJECTIONS_TOTAL,
                 runtime_metrics.LLM_RECONCILIATION_PENDING,
                 runtime_metrics.ELIGIBILITY_GATE_RESULTS_TOTAL,

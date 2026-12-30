@@ -6,9 +6,9 @@ import (
 	"context"
 	"testing"
 
-	kerrors "github.com/go-kratos/kratos/v2/errors"
 	"github.com/choucisan/ai-gaokao-counselor/internal/llmgw"
 	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
+	kerrors "github.com/go-kratos/kratos/v2/errors"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -118,6 +118,16 @@ func TestProviderCostMetricCountsOnceAcrossCacheAndReplay(
 			costs,
 		)
 	}
+	if tokens := int64MetricValue(
+		t,
+		reader,
+		obs.MetricLLMProviderTokens,
+	); tokens != 1500 {
+		t.Fatalf(
+			"provider token metric = %d, want 1500",
+			tokens,
+		)
+	}
 }
 
 func TestBudgetRejectionMetricAndStableError(t *testing.T) {
@@ -125,10 +135,10 @@ func TestBudgetRejectionMetricAndStableError(t *testing.T) {
 	fixture.seedBudget(t, 1, 1)
 	provider := &fakeProvider{
 		response: llmgw.ProviderResponse{
-			Content:     "must not be called",
-			InputTokens: 100,
+			Content:      "must not be called",
+			InputTokens:  100,
 			OutputTokens: 50,
-			UsageStatus: llmgw.ProviderUsageTrusted,
+			UsageStatus:  llmgw.ProviderUsageTrusted,
 		},
 	}
 	reader := metric.NewManualReader()

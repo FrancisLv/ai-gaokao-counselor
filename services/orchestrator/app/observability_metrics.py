@@ -18,10 +18,12 @@ AGENT_NODE_DURATION_SECONDS = "agent_node_duration_seconds"
 AGENT_TOOL_CALLS_TOTAL = "agent_tool_calls_total"
 AGENT_MODEL_CALLS_TOTAL = "agent_model_calls_total"
 AGENT_RECOVERY_TOTAL = "agent_recovery_total"
+AGENT_DEGRADED_TOTAL = "agent_degraded_total"
 LLM_PROVIDER_ATTEMPTS_TOTAL = "llm_provider_attempts_total"
 LLM_PROVIDER_COST_MICRO_USD_TOTAL = (
     "llm_provider_cost_micro_usd_total"
 )
+LLM_PROVIDER_TOKENS_TOTAL = "llm_provider_tokens_total"
 LLM_BUDGET_REJECTIONS_TOTAL = "llm_budget_rejections_total"
 LLM_RECONCILIATION_PENDING = "llm_reconciliation_pending"
 ELIGIBILITY_GATE_RESULTS_TOTAL = "eligibility_gate_results_total"
@@ -178,6 +180,10 @@ _AGENT_RECOVERY = _METER.create_counter(
     AGENT_RECOVERY_TOTAL,
     description="real worker recoveries",
 )
+_AGENT_DEGRADED = _METER.create_counter(
+    AGENT_DEGRADED_TOTAL,
+    description="degraded agent outcomes",
+)
 _LLM_PROVIDER_ATTEMPTS = _METER.create_counter(
     LLM_PROVIDER_ATTEMPTS_TOTAL,
     description="LLM provider attempts",
@@ -185,6 +191,10 @@ _LLM_PROVIDER_ATTEMPTS = _METER.create_counter(
 _LLM_PROVIDER_COST = _METER.create_counter(
     LLM_PROVIDER_COST_MICRO_USD_TOTAL,
     description="settled provider cost in micro USD",
+)
+_LLM_PROVIDER_TOKENS = _METER.create_counter(
+    LLM_PROVIDER_TOKENS_TOTAL,
+    description="settled provider tokens",
 )
 _LLM_BUDGET_REJECTIONS = _METER.create_counter(
     LLM_BUDGET_REJECTIONS_TOTAL,
@@ -397,6 +407,26 @@ def record_agent_recovery(
     )
 
 
+def record_agent_degraded(
+    task_kind: str,
+    reason: str,
+) -> None:
+    _AGENT_DEGRADED.add(
+        1,
+        {
+            "task_kind": _normalize_known(
+                task_kind,
+                _TASK_KINDS,
+                upper=True,
+            ),
+            "reason": _normalize_identifier(
+                reason,
+                upper=True,
+            ),
+        },
+    )
+
+
 def record_llm_provider_attempt(
     role: str,
     model_id: str,
@@ -440,6 +470,33 @@ def record_llm_provider_cost(
             ),
         },
     )
+
+
+def record_llm_provider_tokens(
+    role: str,
+    model_id: str,
+    provider: str,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    base = {
+        "model_role": _normalize_known(role, _MODEL_ROLES),
+        "model_id": _normalize_identifier(model_id),
+        "provider": _normalize_known(
+            str(provider or "").strip().lower(),
+            _PROVIDERS,
+        ),
+    }
+    if input_tokens > 0:
+        _LLM_PROVIDER_TOKENS.add(
+            int(input_tokens),
+            {**base, "direction": "input"},
+        )
+    if output_tokens > 0:
+        _LLM_PROVIDER_TOKENS.add(
+            int(output_tokens),
+            {**base, "direction": "output"},
+        )
 
 
 def record_llm_budget_rejection(reason: str) -> None:

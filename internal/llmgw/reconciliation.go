@@ -354,6 +354,14 @@ func (r *Reconciler) Reconcile(
 				result.CostMicroUSD,
 			)
 		}
+		r.metrics.LLMProviderTokenUsage(
+			ctx,
+			row.logicalRole,
+			row.modelID,
+			row.provider,
+			result.InputTokens,
+			result.OutputTokens,
+		)
 		if request.Outcome == ReconciliationNoCharge ||
 			attemptState != "PENDING_RECONCILIATION" {
 			reason := strings.TrimSpace(

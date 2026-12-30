@@ -210,6 +210,27 @@ func (s *Service) recordProviderCost(
 	)
 }
 
+func (s *Service) recordProviderTokens(
+	ctx context.Context,
+	role string,
+	modelID string,
+	provider string,
+	inputTokens int64,
+	outputTokens int64,
+) {
+	if s.metrics == nil {
+		return
+	}
+	s.metrics.LLMProviderTokenUsage(
+		ctx,
+		role,
+		modelID,
+		provider,
+		inputTokens,
+		outputTokens,
+	)
+}
+
 func (s *Service) adjustReconciliationPending(
 	ctx context.Context,
 	reason string,

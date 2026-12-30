@@ -653,6 +653,14 @@ def observe_run_publish(task_kind: str | None = None):
                 mark_span_success(span)
                 span.set_attribute("state", "SUCCEEDED")
                 _record_run_success(row, resolved_task_kind)
+                degradation_reason = (
+                    _publish_degradation_reason(kwargs)
+                )
+                if degradation_reason:
+                    runtime_metrics.record_agent_degraded(
+                        resolved_task_kind,
+                        degradation_reason,
+                    )
                 return result
 
         return wrapped
@@ -676,10 +684,26 @@ def _record_run_success(
     )
 
 
+def _publish_degradation_reason(
+    kwargs: Mapping[str, Any],
+) -> str:
+    payload = kwargs.get("payload")
+    if not isinstance(payload, Mapping):
+        return ""
+    if not bool(payload.get("degraded")):
+        return ""
+    return str(
+        payload.get("degradation_reason")
+        or "DEGRADED"
+    )
+
+
 @asynccontextmanager
 async def observed_run_publish_transaction(
     conn,
     row: Mapping[str, Any],
+    *,
+    degradation_reason: str = "",
 ):
     """把发布事务与提交后的成功指标放进同一 run.publish 生命周期。"""
     task_kind = str(row.get("task_kind") or "")
@@ -696,6 +720,11 @@ async def observed_run_publish_transaction(
         span.set_attribute("state", "SUCCEEDED")
         mark_span_success(span)
         _record_run_success(row, task_kind)
+        if degradation_reason:
+            runtime_metrics.record_agent_degraded(
+                task_kind,
+                degradation_reason,
+            )
 
 
 def _metadata_carrier(

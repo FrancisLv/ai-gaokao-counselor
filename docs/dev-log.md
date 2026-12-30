@@ -20775,3 +20775,53 @@ RunLifecycle、DURABLE Agent、Algo 与 LLM Gateway 的真实执行路径；不�
   以及 22 项 DURABLE 报告解释/政策问答测试；
 - `make build && make check test`、`make py-check py-test` 与 sqlc 一致性检查
   通过。
+
+## 615. 增加本地可观测性栈与 AI 可靠性 Dashboard
+
+**日期与范围**：2026-12-30。实施 `#166`，提供可重复启动的本地
+Collector + Jaeger + Prometheus + Grafana 栈；不把 Langfuse 加入默认依赖，
+不修改业务结果或 active release。
+
+### 实现
+
+- 从默认 Compose 移除未配置的 `otel-collector:latest`；新增
+  `deploy/docker-compose.observability.yml` overlay，默认业务启动不依赖
+  Collector，使用 `make obs-up` 时向四个业务服务统一下发 OTLP endpoint、
+  service name、采样和禁用开关。
+- 新增 Collector 配置：
+  - OTLP gRPC/HTTP receiver；
+  - memory limiter 与 batch；
+  - Trace 导出 Jaeger，Metrics 暴露给 Prometheus；
+  - 健康检查扩展。
+- 所有观测镜像使用固定版本：OTel Collector contrib `0.140.0`、Jaeger
+  all-in-one `1.65.0`、Prometheus `3.5.0`、Grafana `11.3.0`；Prometheus 与
+  Grafana 使用独立持久卷。
+- 新增 Prometheus 抓取配置、Grafana Prometheus/Jaeger datasource
+  provisioning 和 Dashboard provisioning。
+- Dashboard 包含 20 个面板，覆盖 run 总数/成功率/失败原因、队列和主动执行
+  P50/P95/P99、provider 异常、token/费用、预算拒绝、待对账、工具、模型、
+  Agent 节点、worker 接管、资格门禁与 Agent 降级，并提供 Jaeger 搜索链接。
+- 为补足 Dashboard 所需事实口径，增加
+  `llm_provider_tokens_total` 和 `agent_degraded_total`；token 仍按实际结算
+  记账，缓存/重放/预算预占不重复累加。
+- 增加独立可选 Collector 配置 `otel-collector-langfuse.yaml`，默认仍挂载
+  基础配置；需要时只设置 `OTEL_COLLECTOR_CONFIG` 和 Langfuse credentials，
+  不修改任何业务服务代码。
+- 新增 `make obs-check`、`obs-up`、`obs-down`、`obs-logs`，并让
+  `compose-check` 同时校验默认栈与观测 overlay。
+
+### 验证
+
+- `make obs-check` 与默认/overlay `docker compose config --quiet` 通过；
+- Collector `validate` 和 Prometheus `promtool check config` 通过；
+- 实际启动固定版本 Collector、Jaeger、Prometheus、Grafana，四个容器均正常
+  运行；
+- 通过本地 OTLP gRPC 写入真实 Span 与 Metrics，验证：
+  - Jaeger service 列表和 trace 查询可见；
+  - Collector `/metrics` 可见 `run_submitted_total` 与 token counter；
+  - Prometheus 抓取目标正常，查询 `run_submitted_total` 返回 1；
+  - Grafana 自动加载 Prometheus/Jaeger datasource；
+  - Grafana API 自动加载 UID `ai-gaokao-runtime-reliability` 的 20 面板
+    Dashboard。
+- 仓库测试覆盖 Compose 固定镜像、默认关闭 Langfuse、Collector pipeline、
+  Prometheus scrape 目标、Grafana provisioning 和 Dashboard 指标查询。

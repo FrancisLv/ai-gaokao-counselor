@@ -104,6 +104,14 @@ func (s *Service) settleCall(
 		prepared.selected.provider,
 		actualCostMicroUSD,
 	)
+	s.recordProviderTokens(
+		ctx,
+		prepared.role,
+		prepared.selected.modelID,
+		prepared.selected.provider,
+		result.InputTokens,
+		result.OutputTokens,
+	)
 	s.storeResultCache(prepared, result)
 	attempts, err := s.loadAttemptSummaries(ctx, prepared.logicalCallPK)
 	if err != nil {
@@ -353,6 +361,14 @@ func (s *Service) markBudgetOverrun(
 		prepared.selected.modelID,
 		prepared.selected.provider,
 		actualCostMicroUSD,
+	)
+	s.recordProviderTokens(
+		ctx,
+		prepared.role,
+		prepared.selected.modelID,
+		prepared.selected.provider,
+		result.InputTokens,
+		result.OutputTokens,
 	)
 	return newStableError(
 		codes.ResourceExhausted, 429, ReasonBudgetOverrun,

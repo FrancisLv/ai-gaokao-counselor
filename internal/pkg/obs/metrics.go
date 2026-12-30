@@ -23,8 +23,10 @@ const (
 	MetricAgentToolCalls           = "agent_tool_calls_total"
 	MetricAgentModelCalls          = "agent_model_calls_total"
 	MetricAgentRecovery            = "agent_recovery_total"
+	MetricAgentDegraded            = "agent_degraded_total"
 	MetricLLMProviderAttempts      = "llm_provider_attempts_total"
 	MetricLLMProviderCostMicroUSD  = "llm_provider_cost_micro_usd_total"
+	MetricLLMProviderTokens        = "llm_provider_tokens_total"
 	MetricLLMBudgetRejections      = "llm_budget_rejections_total"
 	MetricLLMReconciliationPending = "llm_reconciliation_pending"
 	MetricEligibilityGateResults   = "eligibility_gate_results_total"
@@ -55,8 +57,10 @@ type RuntimeMetrics struct {
 	agentToolCalls           metric.Int64Counter
 	agentModelCalls          metric.Int64Counter
 	agentRecovery            metric.Int64Counter
+	agentDegraded            metric.Int64Counter
 	llmProviderAttempts      metric.Int64Counter
 	llmProviderCostMicroUSD  metric.Int64Counter
+	llmProviderTokens        metric.Int64Counter
 	llmBudgetRejections      metric.Int64Counter
 	llmReconciliationPending metric.Int64Gauge
 	eligibilityGateResults   metric.Int64Counter
@@ -114,6 +118,11 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 			MetricAgentRecovery,
 			metric.WithDescription("real worker recoveries"),
 		),
+		agentDegraded: int64Counter(
+			meter,
+			MetricAgentDegraded,
+			metric.WithDescription("degraded agent outcomes"),
+		),
 		llmProviderAttempts: int64Counter(
 			meter,
 			MetricLLMProviderAttempts,
@@ -126,6 +135,11 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 				"settled provider cost in micro USD",
 			),
 			metric.WithUnit("1"),
+		),
+		llmProviderTokens: int64Counter(
+			meter,
+			MetricLLMProviderTokens,
+			metric.WithDescription("settled provider tokens"),
 		),
 		llmBudgetRejections: int64Counter(
 			meter,
@@ -335,6 +349,30 @@ func (m *RuntimeMetrics) AgentRecovery(
 	)
 }
 
+func (m *RuntimeMetrics) AgentDegraded(
+	ctx context.Context,
+	taskKind string,
+	reason string,
+) {
+	if m == nil || m.agentDegraded == nil {
+		return
+	}
+	m.agentDegraded.Add(
+		ctx,
+		1,
+		metric.WithAttributes(
+			attribute.String(
+				"task_kind",
+				normalizeTaskKind(taskKind),
+			),
+			attribute.String(
+				"reason",
+				normalizeReason(reason),
+			),
+		),
+	)
+}
+
 func (m *RuntimeMetrics) LLMProviderAttempt(
 	ctx context.Context,
 	role string,
@@ -380,6 +418,46 @@ func (m *RuntimeMetrics) LLMProviderCost(
 			attribute.String("provider", normalizeProvider(provider)),
 		),
 	)
+}
+
+func (m *RuntimeMetrics) LLMProviderTokenUsage(
+	ctx context.Context,
+	role string,
+	modelID string,
+	provider string,
+	inputTokens int64,
+	outputTokens int64,
+) {
+	if m == nil || m.llmProviderTokens == nil {
+		return
+	}
+	base := []attribute.KeyValue{
+		attribute.String("model_role", normalizeModelRole(role)),
+		attribute.String("model_id", normalizeModelID(modelID)),
+		attribute.String("provider", normalizeProvider(provider)),
+	}
+	if inputTokens > 0 {
+		attributes := append(
+			append([]attribute.KeyValue(nil), base...),
+			attribute.String("direction", "input"),
+		)
+		m.llmProviderTokens.Add(
+			ctx,
+			inputTokens,
+			metric.WithAttributes(attributes...),
+		)
+	}
+	if outputTokens > 0 {
+		attributes := append(
+			append([]attribute.KeyValue(nil), base...),
+			attribute.String("direction", "output"),
+		)
+		m.llmProviderTokens.Add(
+			ctx,
+			outputTokens,
+			metric.WithAttributes(attributes...),
+		)
+	}
 }
 
 func (m *RuntimeMetrics) LLMBudgetRejection(

@@ -180,6 +180,14 @@ func (s *Service) settleRejectedProviderResult(
 		prepared.selected.provider,
 		actualCostMicroUSD,
 	)
+	s.recordProviderTokens(
+		ctx,
+		prepared.role,
+		prepared.selected.modelID,
+		prepared.selected.provider,
+		result.InputTokens,
+		result.OutputTokens,
+	)
 	s.insertFailedProjection(ctx, prepared, result, actualCostMicroUSD, errorReason)
 	return newStableError(
 		codes.FailedPrecondition, 412, errorReason, errorMessage,

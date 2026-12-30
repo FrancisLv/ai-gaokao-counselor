@@ -58,6 +58,11 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		"policy_answer_agent",
 		"WORKER_TAKEOVER",
 	)
+	metrics.AgentDegraded(
+		ctx,
+		"POLICY_QA",
+		"MODEL_TIMEOUT",
+	)
 	metrics.LLMProviderAttempt(
 		ctx,
 		"report_explain",
@@ -71,6 +76,14 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		"deepseek-v4-pro",
 		"deepseek",
 		1234,
+	)
+	metrics.LLMProviderTokenUsage(
+		ctx,
+		"report_explain",
+		"deepseek-v4-pro",
+		"deepseek",
+		120,
+		30,
 	)
 	metrics.LLMBudgetRejection(ctx, "BUDGET_EXCEEDED")
 	metrics.ReplaceLLMReconciliationPending(
@@ -129,8 +142,10 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		MetricAgentToolCalls,
 		MetricAgentModelCalls,
 		MetricAgentRecovery,
+		MetricAgentDegraded,
 		MetricLLMProviderAttempts,
 		MetricLLMProviderCostMicroUSD,
+		MetricLLMProviderTokens,
 		MetricLLMBudgetRejections,
 		MetricLLMReconciliationPending,
 		MetricEligibilityGateResults,

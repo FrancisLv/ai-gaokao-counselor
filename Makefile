@@ -15,6 +15,7 @@ export PATH := $(shell go env GOPATH)/bin:$(PATH)
 export PYTHONPATH := $(CURDIR)/services/orchestrator:$(CURDIR)/services/orchestrator/pb
 PY_SVC   := services/orchestrator
 COMPOSE  := docker compose -f deploy/docker-compose.yml
+OBS_COMPOSE := docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.observability.yml
 # 镜像前缀仅用于本次构建；例如 IMAGE_MIRROR=m.daocloud.io/，不修改全局配置。
 IMAGE_MIRROR ?=
 GO_IMAGE ?= $(IMAGE_MIRROR)docker.io/library/golang:1.25
@@ -531,7 +532,8 @@ run-orchestrator: ## 本地直跑 svc-orchestrator
 
 ## ---- compose ----
 compose-check: ## 仅校验 Compose 配置，不构建、不启动
-	$(COMPOSE) config --quiet
+	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(COMPOSE) config --quiet
+	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(OBS_COMPOSE) config --quiet
 
 docker-build: compose-check ## 仅构建业务镜像；可选 IMAGE_MIRROR=m.daocloud.io/，不启动服务
 	GO_IMAGE="$(GO_IMAGE)" GO_RUNTIME_IMAGE="$(GO_RUNTIME_IMAGE)" PYTHON_IMAGE="$(PYTHON_IMAGE)" \
@@ -544,3 +546,17 @@ down: ## 停全栈
 	$(COMPOSE) down
 logs: ## 跟踪日志
 	$(COMPOSE) logs -f
+
+.PHONY: obs-check obs-up obs-down obs-logs
+obs-check: ## 校验观测 overlay、Collector、Prometheus 与 Grafana 配置
+	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(OBS_COMPOSE) config --quiet
+	$(PY) -c 'import json, pathlib; json.loads(pathlib.Path("deploy/observability/grafana/dashboards/ai-reliability.json").read_text())'
+
+obs-up: ## 启动业务全栈与 Collector/Jaeger/Prometheus/Grafana
+	$(OBS_COMPOSE) up -d --build
+
+obs-down: ## 停止观测 overlay 启动的全栈
+	$(OBS_COMPOSE) down --remove-orphans
+
+obs-logs: ## 跟踪观测组件日志
+	$(OBS_COMPOSE) logs -f otel-collector jaeger prometheus grafana

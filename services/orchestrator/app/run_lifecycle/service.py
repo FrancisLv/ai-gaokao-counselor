@@ -12341,8 +12341,22 @@ class RunLifecycle:
                 target_row=target_row,
             )
         answer = str(result_payload.get("answer") or "")
+        degradation_reason = (
+            str(
+                result_payload.get(
+                    "degradation_reason"
+                )
+                or "DEGRADED"
+            )
+            if bool(result_payload.get("degraded"))
+            else ""
+        )
 
-        async with observed_run_publish_transaction(conn, row):
+        async with observed_run_publish_transaction(
+            conn,
+            row,
+            degradation_reason=degradation_reason,
+        ):
             current = await (
                 await conn.execute(
                     """
