@@ -19814,3 +19814,4 @@ make versioned-release-activate-readonly \
   真实 handoff 保留；
 - Python `make py-check py-test` 通过（834 项）；
 - 前端 `npm test` 与 `npm run build` 通过。
+- 已确认无 `QUEUED`/`RUNNING` 任务后重启 orchestrator；`9100` 端口恢复监听。
