@@ -2,10 +2,10 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.0 |
-| 状态 | 已确认；作为 M2 实现基线 |
+| 版本 | v1.1 |
+| 状态 | 已确认；作为 M2 实现基线；持久化 Agent 执行扩展待实施 |
 | 上游 | [PRD v1.3 §5.2、§6.2、§8.2、§13](../prd.md)、[GLOSSARY.md](../../GLOSSARY.md) |
-| 关联 | [ADR-0002](../adr/0002-langgraph-official-postgres-saver.md)、[Profile Contract](./profile-contract.md) |
+| 关联 | [ADR-0002](../adr/0002-langgraph-official-postgres-saver.md)、[ADR-0135](../adr/0135-durable-agent-execution-and-tool-idempotency.md)、[Profile Contract](./profile-contract.md)、[Durable Agent Execution Contract](./durable-agent-execution.md) |
 
 ## 1. Module
 
@@ -70,6 +70,7 @@ Run
   working_profile_version: string | null
   confirmed_profile_version: string | null
   release_id: string
+  agent_execution_mode: DURABLE | null
   lease_owner: string | null
   lease_epoch: int64
   lease_expires_at: RFC3339 UTC | null
@@ -94,6 +95,8 @@ Run
   没有任何操作记录时才兼容回退到原“最新 PUBLISHED”选择。所选目标必须仍为
   `PUBLISHED` 且未撤销，否则失败关闭。
 - `result_version` 属于 run，发布后不可变。
+- `agent_execution_mode=DURABLE` 只用于新创建的 `POLICY_QA` / `EXPLAIN_RESULT`
+  run；历史 run 保持 `null` 并继续旧临时执行路径。
 - LLM 预算作用域固定为 `principal_id + session_id`；创建新 run、修订或重试都不重置额度。
 
 ## 3. 状态机
@@ -133,6 +136,22 @@ QUEUED | RUNNING | WAITING_HITL | EXPIRED | SUCCEEDED | FAILED | CANCELLED
 - 单次模型调用不超过 30000ms，也不得超过剩余执行额度。
 - 单次人工中断等待 30 分钟；每个 run 同时最多一个 `OPEN` interrupt。
 - 达到主动执行上限转 `FAILED / EXECUTION_TIMEOUT`。
+
+## 4.1 持久化 Agent 执行
+
+`POLICY_QA` 与 `EXPLAIN_RESULT` 的持久化执行规则以
+[Durable Agent Execution Contract](./durable-agent-execution.md) 为准：
+
+- 每次 Agent 执行由 `run_agent_execution` 持有独立身份、稳定 `result_version`
+  和独立 checkpoint thread，不与画像图共享 `thread_id=run_id`；
+- 官方 `langgraph-checkpoint-postgres` 仍负责图 checkpoint，但所有 Agent
+  checkpoint 写入必须经过 run lease fencing；
+- 工具调用由 `run_tool_operation` 记录稳定幂等键与终态结果，恢复时复用已完成
+  结果；
+- worker 接管、取消或 release 撤销后，旧 lease epoch 不得推进 checkpoint、
+  工具状态、事件或最终结果；
+- Agent 执行完成后只在图外同一业务事务发布 `run_result`、消息和 handoff；
+- 不向客户端暴露 Agent execution ID、checkpoint ID 或 checkpoint thread。
 
 ## 5. 接口契约
 
@@ -461,11 +480,17 @@ expires_at
 | `data_retention_policy` | 版本化 7/30/180 天保留策略与 DELETE/DEIDENTIFY 动作 |
 | `data_retention_sweep` / `data_retention_ledger` | 保留清理的非敏感审计、逐资源结果与行数 |
 | `runtime_release_operation` | 概率算法/报告解释契约的不可变发布、切换与回滚记录，绑定操作人、版本和证据引用 |
+| `run_agent_execution` | 一次 run 内单个持久化 Agent 执行的稳定身份、图/状态版本、结果版本、执行状态和恢复计数 |
+| `run_tool_operation` | Agent 执行内一次逻辑工具操作的幂等键、请求摘要、效果类别、状态和可恢复结果 |
 
 事务要求：
 
 - 状态、事件和 outbox 在同一提交中写入，或通过可恢复事务 outbox 等价实现。
 - 创建 interrupt 前，LangGraph checkpoint 必须已经持久化；若跨存储不能共事务，必须有幂等物化和恢复对账。
+- 创建 Agent 执行前必须固化稳定 `result_version`；已有工具操作的执行不得在
+  checkpoint 缺失、图/状态版本不兼容或输入摘要变化时静默从零重启。
+- Agent 的 checkpoint、工具操作状态变化和最终业务发布必须校验当前
+  `lease_owner + lease_epoch`；旧 epoch 的迟到提交全部失败关闭。
 - Resume receipt、interrupt 消费和 QUEUED 状态必须原子提交。
 - 结果发布必须同时校验 lease epoch、state_version、confirmed profile 和 release 有效性。
 - 正式发布必须从 `run_formal_gate_artifact` 复核资格摘要、release manifest 配置、
@@ -567,6 +592,11 @@ expires_at
 | RL-15 | 同一 session 连续创建多个修订 run | 预算跨 run 累计；新 run 或重试不重置额度 |
 | RL-16 | 无可用 release 时 SubmitRun | `RELEASE_UNAVAILABLE`，不创建 run |
 | RL-17 | 运行期间发布新 release | 当前 run 继续使用原 release，不混读 |
+| RL-18 | 持久化 Agent 工具完成后、checkpoint 前 worker 崩溃 | 新 worker 复用工具终态结果，不重复执行 |
+| RL-19 | Agent 模型返回后、checkpoint 前 worker 崩溃 | 使用同一 `logical_call_id` 复用模型结果，不重复计费 |
+| RL-20 | 旧 worker 在新 lease 接管后迟到写状态 | checkpoint、工具结果和最终发布全部被 fencing 拒绝 |
+| RL-21 | Agent 最终 checkpoint 已提交但业务发布前崩溃 | 只重放发布事务，不重新执行 Agent |
+| RL-22 | Agent 执行期间用户取消或 release 撤销 | 取消/撤销优先，已完成 checkpoint 不发布为用户结果 |
 
 ## 13. 非目标
 

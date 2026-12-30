@@ -255,6 +255,10 @@
 | principal（principal_id） | 经可信认证产生的用户、员工或受控匿名主体；决定 session/run 的访问归属 | **避免用请求正文自称身份；员工 principal 不得被当作 user_account** |
 | session（session_id） | 会话容器，可包含多个 run；不是恢复或幂等单位 | **避免以 session 代替 run** |
 | run / interrupt | run = 一次任务执行（每次生成 / 修订新建）；interrupt = run 内一次人工中断。恢复与幂等以 run/interrupt 为单位 | **避免以 session 为恢复单位** |
+| Agent 执行实例（agent_execution） | 一次 **run** 中，对某个受控 **报告解释 Agent** 或 **政策问答 Agent** 图的单次逻辑执行；拥有独立的 checkpoint 身份 | 不是新的 **run**；不把底层 checkpoint thread 身份暴露给客户端 |
+| Agent checkpoint | 一次 **Agent 执行实例** 的不可变图进度快照，用于基础设施中断后的恢复 | 不替代 **run** 的业务状态，也不作为 **plan_checkpoint** 审计快照使用 |
+| 工具操作（tool_operation） | **Agent 执行实例** 内的一次逻辑工具调用，具有服务端生成的稳定幂等身份、请求摘要和可恢复结果 | 不等同于 **run_event**，也不等同于模型供应商的 **attempt_id** |
+| 工具幂等键 | 在重试或恢复时识别同一个 **工具操作** 的稳定服务端身份 | 不接受模型或客户端伪造，不得按整段 session 去重 |
 | 考生画像 | 特定规划上下文中经用户确认的报考事实与偏好；按 `profile_version` 保存为不可变版本 | 高考年份与选科来自账号级高考信息；**避免把分数、兴趣、城市偏好等规划数据存入账号资料** |
 | profile_version | 不可变画像 revision 的服务端标识；确认操作绑定具体 version | **避免原地修改已确认画像** |
 | 自然语言画像采集 | 用户在首次画像阶段描述报考事实与偏好，由服务端受限解析、补问并交由用户确认的过程 | 不是模型直接写确认态画像，也不是浏览器正则推断 |
@@ -432,3 +436,4 @@
 | [0112](docs/adr/0112-leaf-section-paragraph-context-v2.md) | 叶节点章节的无编号段落形成 `SECTION_GROUP` 上下文 v2，来源单元和覆盖账本保持不变 |
 | [0113](docs/adr/0113-parent-child-clause-context-v3.md) | 同一父级结构下的编号子项形成完整条款上下文 v3，模型与确定性解析共享上下文并完成显式继承闭合 |
 | [0116](docs/adr/0116-v1-scope-exclusion-audit.md) | V1 从混合规则移除的专业使用独立结构化记录持久化和展示，不改写规则自身排除语义 |
+| [0135](docs/adr/0135-durable-agent-execution-and-tool-idempotency.md) | Agent 执行使用官方 checkpoint、工具操作账本与 lease-fenced 恢复，不提供通用 exactly-once 承诺 |

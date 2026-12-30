@@ -2,11 +2,11 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.0 |
-| 状态 | v1 三阶段已实现、启用并完成人工验收；资格引导与候选处置解释增强已启用 |
+| 版本 | v1.1 |
+| 状态 | v1 三阶段已实现、启用并完成人工验收；资格引导与候选处置解释增强已启用；持久化 Agent 执行扩展待实施 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [基础/政策问答 #147](https://github.com/FrancisLv/ai-gaokao-counselor/issues/147) · [混合只读 #148](https://github.com/FrancisLv/ai-gaokao-counselor/issues/148) · [修订交接 #149](https://github.com/FrancisLv/ai-gaokao-counselor/issues/149) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0130](../adr/0130-controlled-readonly-inquiry-agent.md) |
-| 关联 | [Report Policy Q&A Contract](./report-policy-qa.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Retrieval Contract](./retrieval-contract.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
+| 关联 | [Report Policy Q&A Contract](./report-policy-qa.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Durable Agent Execution Contract](./durable-agent-execution.md)、[ADR-0135](../adr/0135-durable-agent-execution-and-tool-idempotency.md)、[Retrieval Contract](./retrieval-contract.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 
 ## 1. 目标与边界
 
@@ -310,9 +310,12 @@ current_interrupt.kind = READONLY_INQUIRY_CLARIFY
 
 ```text
 run.runtime_resolution JSONB NOT NULL DEFAULT '{}'
+run.agent_execution_mode TEXT NULL
 run_result.result_kind 增加 POLICY_ANSWER
 run_interrupt.kind 增加 READONLY_INQUIRY_CLARIFY
 新增 run_handoff
+新增 run_agent_execution
+新增 run_tool_operation
 ```
 
 ### 7.1 `run.runtime_resolution`
@@ -369,6 +372,22 @@ created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 同一 `source_run_id + handoff_kind` 最多一条 `OPEN`；有效期沿用 run/result 保留期。
 `intent_text` 保存用户原始修改意图，不保存模型生成的 patch。
 `HANDOFF_ELIGIBILITY_CHECK` 不写此表，仅作为引导性 `suggested_action`。
+
+### 7.5 持久化 Agent 执行
+
+新建的 `POLICY_QA` 和 `EXPLAIN_RESULT` run 使用
+[Durable Agent Execution Contract](./durable-agent-execution.md) 定义的
+`DURABLE` 模式：
+
+- `ReportExplanationAgent` 与 `PolicyAnswerAgent` 分别拥有独立的
+  `run_agent_execution` 和官方 LangGraph checkpoint thread；
+- 稳定 `result_version`、工具幂等键和 LLM `logical_call_id` 均由
+  `agent_execution_id` 派生；
+- 四个现有只读工具声明为 `READ_ONLY`，工具操作结果持久化到
+  `run_tool_operation` 并在恢复时复用；
+- checkpoint、工具状态变化和最终业务发布受 run lease fencing；
+- 升级前的历史 run 保持 `agent_execution_mode=NULL` 并走旧临时执行路径；
+- 持久化恢复不改变最终回答、候选身份、证据口径或用户可见状态。
 
 ## 8. 工具与回答边界
 
@@ -580,6 +599,8 @@ Phase 2 不可变评测和真实模型基线通过。
   验证白名单、轮次上限、事实与证据边界。
 - RunLifecycle PostgreSQL 适配器：验证 `runtime_resolution`、`POLICY_ANSWER`、
   澄清 interrupt、不可变结果和 `run_handoff` 并发锁。
+- 持久化 Agent 适配器：验证工具账本复用、模型逻辑调用重放、lease fencing、
+  worker 接管、取消/release 优先和旧执行模式兼容。
 - Gateway 协议适配器：验证 proto 增量兼容、旧 `POLICY_EVIDENCE` 回放、
   旧 `ReportExplanation` 状态映射和未知工具拒绝。
 

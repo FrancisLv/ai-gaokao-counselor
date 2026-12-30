@@ -20312,3 +20312,45 @@ diff 接入未来 FR-28 release 激活。本轮不调用模型，不修改当前
   兼容。
 
 本轮未对验收库执行任何 `PUBLISH/ACTIVATE/ROLLBACK`，当前 active release 不变。
+
+## 605. 确认持久化 Agent 执行、工具幂等与 lease-fenced 恢复设计
+
+**日期与范围**：2026-12-30。通过 `grill-with-docs` 逐轮确认受控 Agent 的持久化
+checkpoint、工具操作幂等、worker 中断恢复和旧 run 兼容设计。本轮只落设计文档与
+术语，不修改运行代码、数据库迁移或 active release。
+
+### 已确认边界
+
+- 新创建的 `POLICY_QA` / `EXPLAIN_RESULT` run 使用 `DURABLE` Agent 执行模式；
+  升级前已有 run 继续走旧临时执行路径直到终态。
+- 每次 Agent 执行拥有独立 `agent_execution_id`、稳定 `result_version` 和官方
+  `AsyncPostgresSaver` checkpoint thread，不与画像图共享 `thread_id=run_id`。
+- 官方 saver 外增加薄 fencing adapter；checkpoint、pending write、工具状态变化
+  和最终业务发布都在同一事务中校验当前 `lease_owner + lease_epoch + state +
+  cancel + release`。
+- 新增 `run_tool_operation` 记录服务端生成的操作键、请求摘要、效果类别和可恢复
+  结果。工具必须声明 `READ_ONLY / IDEMPOTENT_WRITE / NON_IDEMPOTENT_WRITE`；
+  当前四个工具均为只读，不承诺通用 exactly-once。
+- 工具操作键由 `agent_execution_id + node_name + decision_round + 节点内调用
+  序号` 固定；参数变化通过独立 `request_hash` 检测冲突。
+- `ReportExplanationAgent` 与 `PolicyAnswerAgent` 使用版本化 JSON state 和持久化
+  节点边界；最终业务发布仍在图外单一事务完成。
+- LLM `logical_call_id` 改由 `agent_execution_id` 派生；`CALL_IN_PROGRESS` 释放
+  lease 后短暂退避，不提前降级；`RECONCILIATION_REQUIRED / PARTIAL_UNKNOWN`
+  不重试供应商。
+- Agent 执行期间增加 lease heartbeat；用户取消和 release 撤销始终优先于已完成
+  结果；旧 worker 迟到写入全部被 fencing 拒绝。
+- 真实接管才记录恢复事件和 `agent-trajectory-v1` 的 `RECOVERY` 步骤，不新增
+  用户可见 interrupt，不暴露 checkpoint ID。
+- 执行记录、工具账本和派生 checkpoint 随 run 保留：成功 30 天，
+  `FAILED/EXPIRED/CANCELLED` 7 天，账户删除时立即关联清理。
+
+### 文档
+
+- 新增 ADR-0135；
+- 新增 `docs/specs/durable-agent-execution.md` 实施契约；
+- 更新 `GLOSSARY.md`、`docs/specs/README.md`、Run Lifecycle、受控只读 Agent、
+  安全保留和 `gap-analysis.md`。
+
+代码实现与迁移尚未开始；后续应按契约拆分数据库/基础设施、两类 Agent 迁移、
+轨迹与故障注入测试任务。

@@ -5,7 +5,7 @@
 | 版本 | v1.0 |
 | 状态 | 已确认；作为 M2/M5 安全实现基线 |
 | 上游 | [PRD v1.3 §4.2、§7.4、T16/T18](../prd.md)、[Profile Contract](./profile-contract.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
-| 关联 | [Run Lifecycle Contract](./run-lifecycle.md)、[Evidence Contract](./evidence-contract.md) |
+| 关联 | [Run Lifecycle Contract](./run-lifecycle.md)、[Durable Agent Execution Contract](./durable-agent-execution.md)、[ADR-0135](../adr/0135-durable-agent-execution-and-tool-idempotency.md)、[Evidence Contract](./evidence-contract.md) |
 
 ## 1. 目标与边界
 
@@ -109,6 +109,9 @@ ConsentRecord
   `SENSITIVE_DATA_NOT_ALLOWED`；
 - 共享缓存不得保存敏感 prompt 或敏感模型响应；
 - trace、错误消息和业务事件不得包含健康明细。
+- `run_agent_execution` 和 `run_tool_operation` 属于私有执行数据，只保存恢复所需的
+  身份、版本、状态、结果摘要和有大小上限的规范化工具结果；不得写入 Prompt、
+  思维链、健康原文或完整政策原文。
 
 ## 5. 存储与日志
 
@@ -131,7 +134,9 @@ ConsentRecord
 | Session / run / interrupt | 终态后 30 天 | 关联删除 |
 | `run_event` | 终态后 7 天 | 删除 |
 | 成功 run 检查点 | 30 天 | 删除 |
-| FAILED/EXPIRED 检查点 | 7 天 | 删除 |
+| FAILED/EXPIRED/CANCELLED 检查点 | 7 天 | 删除 |
+| 成功 `run_agent_execution` / `run_tool_operation` | 终态后 30 天 | 删除 |
+| FAILED/EXPIRED/CANCELLED `run_agent_execution` / `run_tool_operation` | 终态后 7 天 | 删除 |
 | 命令幂等回执 | 7 天 | 删除 |
 | 最终 result + evidence package | 30 天 | 删除 |
 | LLM provider attempt 账本 | 180 天 | 去标识化，不保存 prompt |
@@ -146,8 +151,9 @@ ConsentRecord
 结果、行数和错误码。每次清理必须找到完整的 `m5b-retention-v1` 策略，缺失任一
 资源策略时 fail closed。
 
-成功结果/证据包、Profile、run/session 元数据与成功检查点默认 30 天清理或去标识化；
-事件、失败/过期检查点与命令 receipt 默认 7 天删除；provider 账本与安全审计默认
+成功结果/证据包、Profile、run/session 元数据、Agent 执行/工具操作和成功检查点
+默认 30 天清理或去标识化；事件、失败/过期/取消检查点、失败执行记录与命令
+receipt 默认 7 天删除；provider 账本与安全审计默认
 180 天去标识化。run/session 为维持 provider 账本外键保留最小 stub，原 principal
 访问返回 `RUN_NOT_FOUND`，task input、Profile、result、interrupt 与敏感投影清空。
 公开文档、release、规则和统计不在用户保留清理范围。
@@ -179,7 +185,8 @@ DeletePrincipalDataCommand
 1. 鉴权并验证确认；
 2. 写删除请求和 tombstone；
 3. 立即撤销该 principal 的 session/run/result 访问；
-4. 删除或去标识化 Profile、run、interrupt、event、checkpoint、result、evidence、缓存；
+4. 删除或去标识化 Profile、run、interrupt、event、Agent 执行与工具操作、
+   官方 checkpoint（含 `run_id` 和所有派生 Agent thread）、result、evidence、缓存；
 5. 调用账本去除 principal/session 关联，仅保留计费所需的去标识化记录；
 6. 公共文档和公开统计保留；
 7. 返回 `DELETION_ACCEPTED` 或 `DELETION_COMPLETED`。
