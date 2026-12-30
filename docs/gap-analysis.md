@@ -187,7 +187,7 @@
 | --- | --- | --- | --- | --- | --- |
 | FR-26 管理后台身份、页面与访问控制（P0） | ✅ 主流程已接 | 迁移 74 新增 `employee_account`、`employee_role`、`employee_session`、`employee_recovery_code` 和 `employee_security_event`；`internal/gateway/employee_identity.go` 实现一次性设置、Argon2id、TOTP、恢复码、2h/12h 会话、90 天休眠停用与安全事件；`ADMIN_MFA_MODE` 正式默认 `totp`，本机演示可显式 `off`；`employee_http.go` 提供 `/v1/admin/auth/*` 独立 Cookie/CSRF 路由；`admin_store.go` 只接受员工角色；`cmd/rule-admin` 提供开通、授权、停用、重签和列表；前端新增 `/admin/login.html`、`/admin/account.html` 并在材料/规则页统一导航 | 多实例部署前需共享员工登录失败限流；正式环境需注入并轮换 `ADMIN_TOTP_ENCRYPTION_KEY` | ADR-0047、ADR-0048、ADR-0049、ADR-0050 | 2026-12-01 已接 |
 | FR-27 规则范围核验（P0） | ✅ 核心闭环已接 | 迁移 75 新增不可变范围核验、成员映射、人工签署和旧规则标记；`rule_scope_verification.go` 实现学校/年、适用域、专业作用对象、计划绑定四层预审，支持全专业默认、代词异常和高风险人工复核；`PASSED` 范围随具名规则批准在同一事务中签署，`NEEDS_REVIEW/BLOCKED/REJECTED` 仍须独立处理；候选批准和发布 readiness 均检查有效签署 | 还需补正式库全量迁移重放、跨省多绑定 UI 压测和自动预审策略运营报表 | ADR-0051、ADR-0052 | 2026-12-02 已接 |
-| FR-28 受控只读信息查询（P1；面试演示 P0） | ✅ 已启用，待人工验收 | `migrations/155_readonly_inquiry_agent.sql` 增加 `runtime_resolution`、`POLICY_ANSWER`、澄清 interrupt 与 `run_handoff`；`ReadonlyInquiryResolver`、`PolicyAnswerAgent`、`ConfirmRunHandoff` 完成三模式只读、修改交接、幂等/过期/stale 和资格边界；政策提问默认使用账号级高考年份与选科，不重复追问可选适用域；新增三阶段 10/35/45 条不可变数据集（Phase 3 审阅稿 `review_revision=5` 已签核）、`readonly-inquiry-eval-run-v1`、逐例差异、硬门禁、费用/延迟/人工质量指标及迁移 156 阻断状态；新增目标 STAGING 绑定器、显式授权真实执行器、批次 Gateway 放行、worker 分域隔离、报告工具轨迹保底、注入清洗与零不匹配绑定；v0.1.1 r10 正式发布证据 `eval_e8cdd887a17cee14361443155e3a8ee1a824b34c77020b8e08cb4a0614629572` 为 45/45 通过、`hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`，31/31 可人工判定回答通过，57 attempts、`148,367 USD_MICRO`；同提交分布门禁 10/10、人工签核完成，`evidence_bundle_sha256=ddcc0a6f...`；版本化 release 经 operation 11 激活，当前 active release 为 `rel_vp_235c2554254305a01f673ece` | 完成人工验收；无新的发布阻断 | ADR-0130、ADR-0131、ADR-0132 | 2026-12-29 已激活验收 |
+| FR-28 受控只读信息查询（P1；面试演示 P0） | ✅ 已启用并完成人工验收 | `migrations/155_readonly_inquiry_agent.sql` 增加 `runtime_resolution`、`POLICY_ANSWER`、澄清 interrupt 与 `run_handoff`；`ReadonlyInquiryResolver`、`PolicyAnswerAgent`、`ConfirmRunHandoff` 完成三模式只读、修改交接、幂等/过期/stale 和资格边界；政策提问默认使用账号级高考年份与选科，不重复追问可选适用域；新增三阶段 10/35/45 条不可变数据集（Phase 3 审阅稿 `review_revision=5` 已签核）、`readonly-inquiry-eval-run-v1`、逐例差异、硬门禁、费用/延迟/人工质量指标及迁移 156 阻断状态；新增目标 STAGING 绑定器、显式授权真实执行器、批次 Gateway 放行、worker 分域隔离、报告工具轨迹保底、注入清洗与零不匹配绑定；v0.1.1 r10 正式发布证据 `eval_e8cdd887a17cee14361443155e3a8ee1a824b34c77020b8e08cb4a0614629572` 为 45/45 通过、`hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`，31/31 可人工判定回答通过，57 attempts、`148,367 USD_MICRO`；同提交分布门禁 10/10、人工签核完成，`evidence_bundle_sha256=ddcc0a6f...`；版本化 release 经 operation 11 激活，当前 active release 为 `rel_vp_235c2554254305a01f673ece` | 无已知遗留；后续新增范围另立需求 | ADR-0130、ADR-0131、ADR-0132 | 2026-12-30 已完成人工验收与收口 |
 
 ### 1.4 生成、校验与治理（FR-18 ~ FR-24）
 
@@ -227,7 +227,7 @@
 | P1-14 | 原文算法流程与当前接口无法接合 | FR-12/FR-14/FR-17 | ✅ R1/R7 | 🟡 RunLifecycle 已接四 RPC 并产出 ALGORITHM_PREVIEW；正式全链路仍待 M4/M5 |
 | P1-15 | 历史专业组数据不能直接作当年资格 | FR-13/FR-15 | ✅(标设计目标) | ⛔ 数据边界 |
 | P2-01 | HITL 过期和恢复规则不自洽 | FR-06 | ✅ R3 | ⛔ |
-| P2-02 | 政策问答/解释/修改缺独立路由 | FR-09 | ✅ R14 | 🟡 报告内政策问答、解释与志愿修订路由已接；独立 POLICY_QA 最终答案仍待后续 |
+| P2-02 | 政策问答/解释/修改缺独立路由 | FR-09 | ✅ R14 | ✅ 报告内政策问答、独立 `POLICY_QA` 最终答案、混合只读与志愿修订交接均已接入并验收 |
 | P2-03 | 概念 schema/脚本/契约草案混作实施规格 | 全局 | ✅(本文档即回应) | 🟡 本 gap-analysis 收口中 |
 | P2-04 | 技术选择与性能成本表述过度确定 | 全局/FR-23 | ✅(降级表述) | ⛔ |
 

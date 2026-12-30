@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | v1 三阶段已实现并启用；资格引导与候选处置解释增强已实现，待验收 |
+| 状态 | v1 三阶段已实现、启用并完成人工验收；资格引导与候选处置解释增强已启用 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [基础/政策问答 #147](https://github.com/FrancisLv/ai-gaokao-counselor/issues/147) · [混合只读 #148](https://github.com/FrancisLv/ai-gaokao-counselor/issues/148) · [修订交接 #149](https://github.com/FrancisLv/ai-gaokao-counselor/issues/149) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0130](../adr/0130-controlled-readonly-inquiry-agent.md) |
 | 关联 | [Report Policy Q&A Contract](./report-policy-qa.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Retrieval Contract](./retrieval-contract.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |

@@ -19899,3 +19899,29 @@ make versioned-release-activate-readonly \
 - 多专业组学校澄清 PostgreSQL 回归通过；
 - `make py-check py-test` 通过（834 项，50 项测试库用例按环境跳过）。
 - 已确认无 `QUEUED`/`RUNNING` 任务后重启 orchestrator；`9100` 端口恢复监听。
+
+## 593. 受控只读查询完成人工验收并收口
+
+**日期与范围**：2026-12-30。Francis 完成“受控 Agent 纵向切片”人工验收后，
+确认进入需求收口。本次不修改运行代码、数据库、active release 或历史评测结果。
+
+### 验收结论
+
+- #147、#148、#149 三个阶段均已关闭；#150 的三阶段评测、真实模型执行、人工审阅、
+  费用确认、发布签核与 release 激活均已完成；
+- r10 最终发布 EvalRun
+  `eval_e8cdd887a17cee14361443155e3a8ee1a824b34c77020b8e08cb4a0614629572`
+  为 45/45 通过、`hard_gate=PASS`、`release_gate=PASS`、
+  `authoritative_quality=true`；31/31 可人工判定回答通过，模式路由和安全关键路由
+  均为 100%，57 次 provider attempts，费用 `148,367 USD_MICRO`；
+- active release 为 `rel_vp_235c2554254305a01f673ece`，人工验收入口
+  `http://127.0.0.1:5173/` 可用；
+- 第 38–42 条手工验证时出现的固定澄清话术已确认不是功能缺陷：这些是
+  `CONFIRM_HANDOFF` 操作级边界用例，不能作为聊天问题输入；审阅稿已补充入口说明。
+
+### 文档与任务收口
+
+- 将只读查询 Agent、评测契约、规格索引和 `gap-analysis.md` 的状态统一更新为
+  “已实现、启用并完成人工验收”；
+- 更新 P2-02，不再保留“独立 `POLICY_QA` 最终答案仍待后续”的过时结论；
+- 关闭 #150，并在确认 #147～#149 均已完成且 #150 关闭后关闭父需求 #146。
