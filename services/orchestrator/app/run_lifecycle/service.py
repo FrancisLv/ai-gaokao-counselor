@@ -7265,6 +7265,7 @@ class RunLifecycle:
             conn,
             run_id=row["run_id"],
             state_version=row["state_version"],
+            principal_id=row["principal_id"],
             traces=outcome.tool_trace,
         )
         await self._publish_policy_answer(
@@ -7430,19 +7431,24 @@ class RunLifecycle:
         *,
         run_id: UUID,
         state_version: int,
+        principal_id: str,
         traces: tuple[ReportToolTrace, ...] = (),
     ) -> None:
         if not traces:
             return
         async with conn.transaction():
-            for trace in traces:
+            for step_no, trace in enumerate(traces, start=1):
                 await append_event(
                     conn,
                     run_id=run_id,
                     event_type="PROGRESS",
                     stage="RETRIEVING",
                     state_version=state_version,
-                    payload=trace.event_payload(),
+                    payload=trace.event_payload(
+                        principal_id=principal_id,
+                        run_id=str(run_id),
+                        step_no=step_no,
+                    ),
                 )
 
     async def _publish_eligibility_result(
@@ -11375,6 +11381,7 @@ class RunLifecycle:
                     conn,
                     run_id=row["run_id"],
                     state_version=row["state_version"],
+                    principal_id=row["principal_id"],
                     traces=outcome.tool_trace,
                 )
                 result_payload = outcome.payload
@@ -11618,19 +11625,24 @@ class RunLifecycle:
         *,
         run_id: UUID,
         state_version: int,
+        principal_id: str,
         traces: tuple[ReportToolTrace, ...] = (),
     ) -> None:
         if not traces:
             return
         async with conn.transaction():
-            for trace in traces:
+            for step_no, trace in enumerate(traces, start=1):
                 await append_event(
                     conn,
                     run_id=run_id,
                     event_type="PROGRESS",
                     stage="EXPLAINING",
                     state_version=state_version,
-                    payload=trace.event_payload(),
+                    payload=trace.event_payload(
+                        principal_id=principal_id,
+                        run_id=str(run_id),
+                        step_no=step_no,
+                    ),
                 )
 
     async def _report_explanation_parent_freshness(

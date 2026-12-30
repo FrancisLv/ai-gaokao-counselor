@@ -53,6 +53,7 @@ from app.run_lifecycle.report_explain_agent import (
 from app.run_lifecycle.report_explain_contract import (
     CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
 )
+from rag.policy_retrieval import sanitize_policy_search_query
 
 
 POLICY_ANSWER_STATUS_ANSWERED = "ANSWERED"
@@ -189,6 +190,13 @@ class PolicyAnswerAgent:
             duration_ms=_elapsed_ms(started),
             evidence_ids=_trace_evidence_ids(outcome.bundle),
             error_code=trace_error,
+            arguments={
+                "query_text": sanitize_policy_search_query(
+                    query_text
+                ),
+            },
+            decision_round=1,
+            query_origin="USER_ORIGINAL",
         )
         if _policy_cross_year_reuse_boundary_question(query_text):
             rendered = {

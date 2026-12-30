@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 import json
 import re
@@ -48,6 +48,10 @@ from app.run_lifecycle.report_explain_contract import (
 from app.run_lifecycle.report_explanation import (
     build_deterministic_report_explanation,
     citation_view_from_payload,
+)
+from app.run_lifecycle.trajectory import (
+    action_for_tool_status,
+    tool_trace_event_payload,
 )
 from rag.policy_retrieval import (
     ApplicabilityScope,
@@ -1592,17 +1596,49 @@ class ReportToolTrace:
     duration_ms: int
     evidence_ids: tuple[str, ...]
     error_code: str = ""
+    arguments: Mapping[str, Any] = field(
+        default_factory=dict,
+        repr=False,
+        compare=False,
+    )
+    step_no: int = 0
+    decision_round: int = 0
+    action: str = ""
+    actor: str = "RUNTIME"
+    query_origin: str = ""
+    recovery_of: str = ""
 
-    def event_payload(self) -> dict[str, Any]:
-        return {
-            "kind": "report_explain_tool_trace",
-            "tool_name": self.tool_name,
-            "candidate_ref": self.candidate_ref,
-            "status": self.status,
-            "duration_ms": self.duration_ms,
-            "evidence_ids": list(self.evidence_ids),
-            "error_code": self.error_code,
-        }
+    def event_payload(
+        self,
+        *,
+        principal_id: str = "",
+        run_id: str = "",
+        step_no: int | None = None,
+    ) -> dict[str, Any]:
+        return tool_trace_event_payload(
+            tool_name=self.tool_name,
+            candidate_ref=self.candidate_ref,
+            status=self.status,
+            duration_ms=self.duration_ms,
+            evidence_ids=self.evidence_ids,
+            error_code=self.error_code,
+            arguments=self.arguments,
+            principal_id=principal_id,
+            run_id=run_id,
+            step_no=(
+                self.step_no
+                if step_no is None
+                else step_no
+            ),
+            decision_round=self.decision_round,
+            action=(
+                self.action
+                or action_for_tool_status(self.status)
+            ),
+            actor=self.actor,
+            query_origin=self.query_origin,
+            recovery_of=self.recovery_of,
+        )
 
 
 class _GraphState(TypedDict, total=False):
@@ -1953,6 +1989,7 @@ class ReportExplanationAgent:
                             evidence_ids=_trace_evidence_ids(
                                 overview_result
                             ),
+                            arguments={"focus": "GENERAL"},
                         ),
                         ReportToolTrace(
                             tool_name=_trace_tool_name(
@@ -1966,6 +2003,11 @@ class ReportExplanationAgent:
                             evidence_ids=_trace_evidence_ids(
                                 candidate_result
                             ),
+                            arguments={
+                                "candidate_ref": (
+                                    candidate_resolution.candidate_ref
+                                ),
+                            },
                         ),
                         ReportToolTrace(
                             tool_name=_trace_tool_name(
@@ -1980,10 +2022,19 @@ class ReportExplanationAgent:
                                 policy_outcome.bundle
                             ),
                             error_code=trace_error,
+                            arguments={
+                                "query_text": (
+                                    sanitize_policy_search_query(
+                                        question
+                                    )
+                                ),
+                            },
+                            query_origin="DETERMINISTIC_BOUND",
                         ),
                     ),
                 )
 
+        initial_tool_traces: tuple[ReportToolTrace, ...] = ()
         if (
             self._model is not None
             and policy_question_required
@@ -1999,11 +2050,11 @@ class ReportExplanationAgent:
             policy_outcome = await policy_tool.search(
                 policy_call
             )
+            (
+                trace_status,
+                trace_error,
+            ) = _policy_trace_status(policy_outcome)
             if policy_outcome.status != "FOUND":
-                (
-                    trace_status,
-                    trace_error,
-                ) = _policy_trace_status(policy_outcome)
                 trace = ReportToolTrace(
                     tool_name=POLICY_SEARCH_TOOL_NAME,
                     candidate_ref=(
@@ -2013,6 +2064,12 @@ class ReportExplanationAgent:
                     duration_ms=_elapsed_ms(started),
                     evidence_ids=(),
                     error_code=trace_error,
+                    arguments={
+                        "query_text": sanitize_policy_search_query(
+                            question
+                        ),
+                    },
+                    query_origin="DETERMINISTIC_BOUND",
                 )
                 report_traces = [
                     ReportToolTrace(
@@ -2032,6 +2089,7 @@ class ReportExplanationAgent:
                                 )
                             )
                         ),
+                        arguments={"focus": "GENERAL"},
                     ),
                 ]
                 if candidate_resolution.status == "RESOLVED":
@@ -2057,6 +2115,11 @@ class ReportExplanationAgent:
                                     )
                                 )
                             ),
+                            arguments={
+                                "candidate_ref": (
+                                    candidate_resolution.candidate_ref
+                                ),
+                            },
                         ),
                     )
                 failure_reason = (
@@ -2085,6 +2148,27 @@ class ReportExplanationAgent:
                     tool_calls_used=len(report_traces) + 1,
                     tool_trace=(*report_traces, trace),
                 )
+            initial_tool_traces = (
+                ReportToolTrace(
+                    tool_name=POLICY_SEARCH_TOOL_NAME,
+                    candidate_ref=(
+                        candidate_resolution.candidate_ref
+                    ),
+                    status=trace_status,
+                    duration_ms=_elapsed_ms(started),
+                    evidence_ids=_trace_evidence_ids(
+                        policy_outcome.bundle
+                    ),
+                    error_code=trace_error,
+                    arguments={
+                        "query_text": sanitize_policy_search_query(
+                            question
+                        ),
+                    },
+                    actor="RUNTIME",
+                    query_origin="DETERMINISTIC_BOUND",
+                ),
+            )
 
         if self._model is None:
             if tier_skeleton is not None:
@@ -2129,6 +2213,11 @@ class ReportExplanationAgent:
                         evidence_ids=_trace_evidence_ids(
                             candidate_bundle
                         ),
+                        arguments={
+                            "candidate_ref": (
+                                candidate_resolution.candidate_ref
+                            ),
+                        },
                     ),
                     ReportToolTrace(
                         tool_name=_trace_tool_name(policy_call.name),
@@ -2141,6 +2230,14 @@ class ReportExplanationAgent:
                             policy_outcome.bundle
                         ),
                         error_code=policy_trace_error,
+                        arguments={
+                            "query_text": (
+                                sanitize_policy_search_query(
+                                    question
+                                )
+                            ),
+                        },
+                        query_origin="DETERMINISTIC_BOUND",
                     ),
                 )
                 if policy_outcome.status == "FOUND":
@@ -2207,6 +2304,20 @@ class ReportExplanationAgent:
             "conversation_context_json": conversation_context_json,
             "report_explain_contract_version": contract.contract_version,
         }
+
+        def trace_call_arguments(
+            call: ReportToolCall,
+        ) -> tuple[dict[str, Any], str]:
+            if call.name == POLICY_SEARCH_TOOL_NAME:
+                return (
+                    {
+                        "query_text": sanitize_policy_search_query(
+                            question
+                        ),
+                    },
+                    "DETERMINISTIC_BOUND",
+                )
+            return dict(call.arguments), ""
 
         def recover_policy_after_planner_failure(
             state: _GraphState,
@@ -2301,6 +2412,7 @@ class ReportExplanationAgent:
                         plan,
                         candidate_resolution,
                         exc.reason,
+                        decision_round=round_no,
                     )
                 )
                 if (
@@ -2398,6 +2510,12 @@ class ReportExplanationAgent:
                 started = perf_counter()
                 trace_status = "OK"
                 trace_error = ""
+                trace_arguments, trace_query_origin = (
+                    trace_call_arguments(call)
+                )
+                decision_round = int(
+                    state.get("decision_rounds") or 0
+                )
                 try:
                     if call.name == OVERVIEW_TOOL_NAME:
                         result = overview_tool.execute(call)
@@ -2442,6 +2560,15 @@ class ReportExplanationAgent:
                             duration_ms=_elapsed_ms(started),
                             evidence_ids=(),
                             error_code=exc.reason,
+                            arguments=dict(call.arguments),
+                            decision_round=decision_round,
+                            actor="RUNTIME",
+                            query_origin=(
+                                "MODEL_REWRITE"
+                                if call.name
+                                == POLICY_SEARCH_TOOL_NAME
+                                else ""
+                            ),
                         )
                     )
                     return {
@@ -2458,6 +2585,9 @@ class ReportExplanationAgent:
                             duration_ms=_elapsed_ms(started),
                             evidence_ids=(),
                             error_code="TOOL_EXECUTION_FAILED",
+                            arguments=trace_arguments,
+                            decision_round=decision_round,
+                            query_origin=trace_query_origin,
                         )
                     )
                     return {
@@ -2473,6 +2603,9 @@ class ReportExplanationAgent:
                         duration_ms=_elapsed_ms(started),
                         evidence_ids=_trace_evidence_ids(result),
                         error_code=trace_error,
+                        arguments=trace_arguments,
+                        decision_round=decision_round,
+                        query_origin=trace_query_origin,
                     )
                 )
                 fact_bundle = (
@@ -2763,6 +2896,10 @@ class ReportExplanationAgent:
                             status="OK",
                             duration_ms=_elapsed_ms(started),
                             evidence_ids=_trace_evidence_ids(result),
+                            arguments=dict(call.arguments),
+                            decision_round=int(
+                                state.get("decision_rounds") or 0
+                            ),
                         )
                     )
                     fact_bundle = (
@@ -2799,6 +2936,10 @@ class ReportExplanationAgent:
                             status="OK",
                             duration_ms=_elapsed_ms(started),
                             evidence_ids=_trace_evidence_ids(result),
+                            arguments=dict(call.arguments),
+                            decision_round=int(
+                                state.get("decision_rounds") or 0
+                            ),
                         )
                     )
                     fact_bundle = (
@@ -2878,7 +3019,7 @@ class ReportExplanationAgent:
                 "policy_evidence_found": False,
                 "policy_failure_reason": "",
                 "policy_limitations": (),
-                "tool_traces": (),
+                "tool_traces": initial_tool_traces,
                 "planner_failure_reason": "",
                 "failure_reason": "",
             },
@@ -5812,6 +5953,8 @@ def _rejected_plan_traces(
     plan: ReportToolPlan | None,
     resolution: CandidateResolution,
     reason: str,
+    *,
+    decision_round: int = 0,
 ) -> tuple[ReportToolTrace, ...]:
     if plan is None:
         return ()
@@ -5832,6 +5975,15 @@ def _rejected_plan_traces(
                 duration_ms=0,
                 evidence_ids=(),
                 error_code=reason,
+                arguments=dict(call.arguments),
+                decision_round=decision_round,
+                action="PLAN_REJECTED",
+                actor="MODEL_PLANNER",
+                query_origin=(
+                    "MODEL_REWRITE"
+                    if call.name == POLICY_SEARCH_TOOL_NAME
+                    else ""
+                ),
             )
         )
     return tuple(traces)

@@ -6304,14 +6304,34 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             set(traces[0]),
             {
                 "kind",
+                "schema_version",
+                "step_no",
+                "action",
+                "actor",
+                "decision_round",
                 "tool_name",
                 "candidate_ref",
+                "argument_summary",
+                "argument_digest",
+                "argument_ref",
+                "replay_ref",
+                "input_refs",
+                "output_refs",
                 "status",
                 "duration_ms",
                 "evidence_ids",
                 "error_code",
+                "recovery_of",
             },
         )
+        self.assertEqual(traces[0]["step_no"], 1)
+        self.assertEqual(traces[0]["action"], "TOOL_RETURNED")
+        self.assertEqual(
+            traces[0]["argument_summary"],
+            {"candidate_ref": "candidate:1001|03"},
+        )
+        self.assertEqual(traces[1]["step_no"], 2)
+        self.assertEqual(traces[1]["action"], "PLAN_REJECTED")
         self.assertEqual(
             traces[0]["tool_name"],
             "get_candidate_explanation_bundle",

@@ -267,6 +267,20 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(outcome.payload["status"], "ANSWERED")
         self.assertFalse(outcome.payload["degraded"])
         self.assertIn("资格风险提醒", outcome.payload["answer"])
+        policy_traces = [
+            trace
+            for trace in outcome.tool_trace
+            if trace.tool_name == "search_bound_policy"
+        ]
+        self.assertGreaterEqual(len(policy_traces), 2)
+        self.assertEqual(
+            policy_traces[0].decision_round,
+            0,
+        )
+        self.assertEqual(
+            policy_traces[0].query_origin,
+            "DETERMINISTIC_BOUND",
+        )
 
         no_hard_model = _ScriptedModel(
             plans=(
