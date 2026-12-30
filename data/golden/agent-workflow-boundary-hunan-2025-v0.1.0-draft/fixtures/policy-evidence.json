@@ -1,0 +1,7 @@
+{
+  "cases": {},
+  "policy_as_of": "2025-11-19",
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "schema_version": "readonly-inquiry-policy-evidence-fixture-v1",
+  "source_dataset": "docs/charters/2025"
+}

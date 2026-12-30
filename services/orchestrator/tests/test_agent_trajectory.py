@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -274,6 +275,159 @@ class AgentTrajectoryTests(unittest.TestCase):
             AgentTrajectoryVerificationError
         ):
             verify_agent_trajectory(tampered_semantic)
+
+    def test_trajectory_datasets_build_contract_stub_eval_runs(self):
+        from dataclasses import replace
+
+        from eval.agent_trajectory_eval import (
+            AGENT_TRAJECTORY_DATASET,
+            AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
+            AGENT_WORKFLOW_BOUNDARY_DATASET,
+        )
+        from eval.readonly_inquiry_eval import (
+            build_contract_stub_outcomes,
+            build_readonly_inquiry_eval_run,
+            evaluate_readonly_inquiry_cases,
+            load_readonly_inquiry_eval_dataset,
+            verify_readonly_inquiry_eval_run,
+        )
+
+        root = Path(__file__).resolve().parents[3]
+        golden = root / "data" / "golden"
+        agent = load_readonly_inquiry_eval_dataset(
+            golden / AGENT_TRAJECTORY_DATASET
+        )
+        workflow = load_readonly_inquiry_eval_dataset(
+            golden / AGENT_WORKFLOW_BOUNDARY_DATASET
+        )
+        self.assertEqual(len(agent.cases), 39)
+        self.assertEqual(len(workflow.cases), 6)
+        self.assertEqual(
+            agent.manifest["category_counts"],
+            {
+                "boundary": 4,
+                "mixed_readonly": 15,
+                "policy_qa": 10,
+                "report_explanation": 10,
+            },
+        )
+        self.assertTrue(
+            all(
+                isinstance(
+                    case["expected"].get("trajectory"),
+                    dict,
+                )
+                for case in agent.cases
+            )
+        )
+        self.assertTrue(
+            all(
+                "trajectory"
+                not in case["expected"]
+                for case in workflow.cases
+            )
+        )
+
+        outcomes = build_contract_stub_outcomes(agent)
+        report = evaluate_readonly_inquiry_cases(
+            agent,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+        self.assertEqual(report.hard_gate_status, "PASS")
+        self.assertEqual(
+            report.release_gate_status,
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertEqual(
+            report.metrics["trajectory_case_count"],
+            39,
+        )
+        self.assertEqual(
+            report.metrics["trajectory_missing_count"],
+            0,
+        )
+        self.assertEqual(
+            report.metrics["trajectory_required_tool_count"],
+            report.metrics[
+                "trajectory_required_tool_matched_count"
+            ],
+        )
+        identity = {
+            "environment": "test",
+            "git_sha": "a" * 40,
+            "hardware_profile": "test-platform",
+            "python_version": "3.11",
+            "release_id": agent.manifest["release_id"],
+            "source_tree_sha256": "b" * 64,
+            "worktree_dirty": False,
+            **agent.manifest["contract_identity"],
+        }
+        eval_run = build_readonly_inquiry_eval_run(
+            agent,
+            report,
+            run_identity=identity,
+            generated_at="2026-12-30T12:00:00+08:00",
+        )
+        self.assertEqual(
+            eval_run["schema_version"],
+            AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
+        )
+        verify_readonly_inquiry_eval_run(eval_run)
+
+        workflow_report = evaluate_readonly_inquiry_cases(
+            workflow,
+            build_contract_stub_outcomes(workflow),
+            execution_mode="CONTRACT_STUB",
+        )
+        self.assertEqual(
+            workflow_report.hard_gate_status,
+            "PASS",
+        )
+        workflow_run = build_readonly_inquiry_eval_run(
+            workflow,
+            workflow_report,
+            run_identity={
+                **identity,
+                "release_id": workflow.manifest["release_id"],
+                **workflow.manifest["contract_identity"],
+            },
+            generated_at="2026-12-30T12:00:00+08:00",
+        )
+        self.assertEqual(
+            workflow_run["schema_version"],
+            "readonly-inquiry-eval-run-v1",
+        )
+        verify_readonly_inquiry_eval_run(workflow_run)
+
+        broken = dict(outcomes[agent.cases[0]["case_id"]].trajectory or {})
+        broken["steps"] = list(broken.get("steps") or ())
+        broken["steps"][-1] = {
+            **broken["steps"][-1],
+            "status": "TAMPERED",
+        }
+        bad_outcomes = {
+            **outcomes,
+            agent.cases[0]["case_id"]: replace(
+                outcomes[agent.cases[0]["case_id"]],
+                trajectory=broken,
+            ),
+        }
+        bad_report = evaluate_readonly_inquiry_cases(
+            agent,
+            bad_outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+        self.assertEqual(
+            bad_report.hard_gate_status,
+            "FAIL",
+        )
+        self.assertGreater(
+            bad_report.metrics[
+                "trajectory_digest_mismatch_count"
+            ],
+            0,
+        )
 
 
 if __name__ == "__main__":

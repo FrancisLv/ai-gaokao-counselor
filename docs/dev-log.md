@@ -19950,3 +19950,41 @@ make versioned-release-activate-readonly \
 - 新增轨迹脱敏、HMAC/SHA、敏感约束、拒绝计划、恢复关系和双摘要篡改回归 5 项；
 - 现有报告解释契约 46 项与政策问答生命周期 19 项 PostgreSQL 回归通过；
 - `make py-check py-test` 通过（834 项，50 项测试库用例按环境跳过）。
+
+## 595. 实现 Agent 轨迹数据集、断言与契约桩评测（#153）
+
+**日期与范围**：2026-12-30。实现 #151 的第 2 个实施 ticket：从已签核 FR-28
+v0.1.1 派生 39 条 Agent 查询轨迹数据集和 6 条非 Agent 工作流边界数据集，扩展
+现有只读评测核心与 CLI。本轮只运行 `CONTRACT_STUB`，不调用真实模型。
+
+### 数据集与契约
+
+- `agent-trajectory-hunan-2025-v0.1.0-draft`：39 条，保留原 `case_id`、类别和
+  结果级预期，仅增加 `expected.trajectory`；
+- `agent-workflow-boundary-hunan-2025-v0.1.0-draft`：6 条，覆盖 1 条直接
+  `REVISE_PLAN` 和 5 条 `CONFIRM_HANDOFF`，不进入 Agent 轨迹质量分母；
+- 两个数据集都绑定源数据集 `readonly-inquiry-hunan-2025-v0.1.1` 的签核哈希，
+  不修改 FR-28 已签核数据；
+- `expected.trajectory` 固定必选/禁止/可选工具、必要数据依赖、参数契约、
+  轮次/工具/模型调用上限、终态和输出引用；
+- 新增 `agent-trajectory-eval-run-v1` EvalRun，同时保持旧
+  `readonly-inquiry-eval-run-v1` 可验证。
+
+### 评测与指标
+
+- 扩展 `ReadonlyInquiryCaseOutcome` 和结果级评测，保存可选 `trajectory` 及
+  `first_trajectory_diff`；
+- 七类指标覆盖工具选择、参数、步骤、恢复、完成率、成本和延迟；轨迹新增
+  必选召回、禁用/额外工具、必要顺序、绑定/精确/语义参数、轮次/工具/模型上限、
+  recovery、摘要一致性和敏感约束等可重算指标；
+- `CONTRACT_STUB` 生成合法 `agent-trajectory-v1`，39/39 通过硬门禁并保持
+  `release_gate=BLOCKED_CONTRACT_ONLY`；
+- 现有 `scripts/run_readonly_inquiry_eval.py` 继续作为唯一 CLI，新增 Make 目标
+  `agent-trajectory-datasets`、`agent-trajectory-eval`。
+
+### 验证
+
+- 新增轨迹数据集、契约桩 EvalRun、摘要篡改和双数据集隔离回归；
+- Agent 轨迹契约桩产物硬门禁 `PASS`、39/39 通过；
+- `make readonly-inquiry-datasets` 与 `make agent-trajectory-datasets --check`
+  均通过；脚本只读评测测试 20 项通过。

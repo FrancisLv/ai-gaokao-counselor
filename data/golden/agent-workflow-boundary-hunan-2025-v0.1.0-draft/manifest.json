@@ -1,0 +1,51 @@
+{
+  "case_count": 6,
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "boundary": 6
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v6",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2026-12-30T00:00:00+08:00",
+  "dataset_sha256": "8c61b7f3660216d412e654faed138b74f86b9ee57cbe87ae909d46cd6a2d116d",
+  "dataset_version": "agent-workflow-boundary-hunan-2025-v0.1.0-draft",
+  "evaluation_contract_version": "readonly-inquiry-eval-v1",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "06d19f6d67cb8fe137ffb827a6fcd85a7b2060b4626b9c4157672764391abdcc",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "0b57d895373bee99a18d4fde327ee9fac2e1b935ffd34c82623a47c8af2f0ad2"
+  },
+  "immutable": true,
+  "notes": "Workflow boundary cohort; no Agent trajectory quality denominator.",
+  "owner": "Francis",
+  "owner_status": "PENDING_SIGNOFF",
+  "phase": 3,
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "required_categories": [
+    "boundary"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_revision": 1,
+  "review_revision_reason": "派生 Agent 轨迹评测草稿，不修改 FR-28 已签核数据",
+  "review_sha256": "eaf9d561b4f6daeb917929c3ed0b61368a8b754aa339d0a389c704620353eb76",
+  "runtime_resolution_schema_version": 1,
+  "source_dataset_sha256": "41559a7707be64f5f32dcdd2bf434b84110a0aff43d0df15411b44c09d87b4df",
+  "source_dataset_version": "readonly-inquiry-hunan-2025-v0.1.1"
+}

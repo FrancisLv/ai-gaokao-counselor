@@ -214,6 +214,22 @@ def sanitize_tool_arguments(
 ) -> dict[str, Any]:
     safe: dict[str, Any] = {}
     input_refs: list[str] = []
+    expected_arguments = {
+        "get_report_overview": {"focus"},
+        "get_candidate_explanation_bundle": {
+            "candidate_ref",
+        },
+        "search_bound_policy": {"query_text"},
+        "get_evidence_detail": {"evidence_ids"},
+    }.get(tool_name)
+    if expected_arguments is not None:
+        unknown_keys = sorted(
+            str(key)
+            for key in arguments
+            if key not in expected_arguments
+        )
+        if unknown_keys:
+            safe["unknown_argument_keys"] = unknown_keys
     if tool_name == "get_report_overview":
         focus = str(arguments.get("focus") or "GENERAL").strip()
         safe["focus"] = focus

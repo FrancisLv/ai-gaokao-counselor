@@ -42,13 +42,16 @@ SOURCE_FILES = (
     "data/golden/readonly-inquiry-hunan-2025-v0.1.0-draft/manifest.json",
     "data/golden/readonly-inquiry-hunan-2025-v0.1.0/manifest.json",
     "scripts/build_readonly_inquiry_eval_datasets.py",
+    "scripts/build_agent_trajectory_eval_datasets.py",
     "scripts/run_readonly_inquiry_eval.py",
+    "services/orchestrator/app/run_lifecycle/trajectory.py",
     "services/orchestrator/app/run_lifecycle/policy_answer.py",
     "services/orchestrator/app/run_lifecycle/readonly_inquiry.py",
     "services/orchestrator/app/run_lifecycle/report_explanation.py",
     "services/orchestrator/app/run_lifecycle/report_explain_agent.py",
     "services/orchestrator/app/run_lifecycle/service.py",
     "services/orchestrator/eval/eval_run.py",
+    "services/orchestrator/eval/agent_trajectory_eval.py",
     "services/orchestrator/eval/readonly_inquiry_eval.py",
 )
 

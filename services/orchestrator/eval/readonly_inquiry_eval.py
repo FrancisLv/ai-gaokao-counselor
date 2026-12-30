@@ -17,6 +17,17 @@ from eval.eval_run import (
     eval_run_result_sha256,
     finalize_eval_run,
 )
+from eval.agent_trajectory_eval import (
+    AGENT_TRAJECTORY_DATASET,
+    AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
+    AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION,
+    AGENT_WORKFLOW_BOUNDARY_DATASET,
+    _trajectory_difference,
+    build_contract_stub_trajectory,
+    trajectory_hard_gate_failed,
+    trajectory_metrics,
+    validate_expected_trajectory,
+)
 
 
 DATASET_SCHEMA_VERSION = "readonly-inquiry-eval-dataset-v1"
@@ -103,6 +114,24 @@ _STAGE_SPECS = {
             "policy_qa": 10,
             "report_explanation": 10,
         },
+        "phase": 3,
+    },
+    AGENT_TRAJECTORY_DATASET: {
+        "case_count": 39,
+        "category_counts": {
+            "boundary": 4,
+            "mixed_readonly": 15,
+            "policy_qa": 10,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+        ),
+        "phase": 3,
+    },
+    AGENT_WORKFLOW_BOUNDARY_DATASET: {
+        "case_count": 6,
+        "category_counts": {"boundary": 6},
         "phase": 3,
     },
 }
@@ -275,6 +304,7 @@ class ReadonlyInquiryCaseOutcome:
     human_reviewed: bool = False
     human_answer_quality_pass: bool | None = None
     human_action_clarity_pass: bool | None = None
+    trajectory: dict[str, Any] | None = None
     provenance_execution_mode: str = "CONTRACT_STUB"
     provenance_source: str = "contract-stub"
 
@@ -285,6 +315,7 @@ class ReadonlyInquiryCaseResult:
     passed: bool
     first_diff: dict[str, Any] | None
     outcome: ReadonlyInquiryCaseOutcome | None
+    first_trajectory_diff: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -521,9 +552,15 @@ def _validate_manifest(
         raise ValueError(
             "unsigned dataset cannot have signed_off_at"
         )
+    expected_evaluation_contract = str(
+        spec.get(
+            "evaluation_contract_version",
+            EVALUATION_CONTRACT_VERSION,
+        )
+    )
     if (
         manifest.get("evaluation_contract_version")
-        != EVALUATION_CONTRACT_VERSION
+        != expected_evaluation_contract
     ):
         raise ValueError(
             "evaluation_contract_version is unsupported"
@@ -612,6 +649,10 @@ def _validate_expected(expected: Any) -> None:
         _BLOCK_KINDS
     ):
         raise ValueError("case expected.required_blocks is invalid")
+    if expected.get("trajectory") is not None:
+        validate_expected_trajectory(
+            expected.get("trajectory")
+        )
 
 
 def _validate_cases(
@@ -656,7 +697,15 @@ def _validate_cases(
             raise ValueError(
                 f"{case_id}: conversation_context is required"
             )
-        _validate_expected(case.get("expected"))
+        expected = case.get("expected")
+        _validate_expected(expected)
+        if (
+            manifest.get("evaluation_contract_version")
+            == AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+        ):
+            validate_expected_trajectory(
+                expected.get("trajectory")
+            )
         raw_tags = case.get("boundary_tags")
         if raw_tags is not None:
             _string_tuple(
@@ -727,6 +776,54 @@ def _validate_predecessor(
             raise ValueError(
                 "current dataset does not retain predecessor "
                 f"case byte-equivalently: {case_id}"
+            )
+
+
+def _validate_trajectory_source(
+    root: Path,
+    manifest: dict[str, Any],
+    cases: tuple[dict[str, Any], ...],
+) -> None:
+    source_version = manifest.get("source_dataset_version")
+    source_sha = manifest.get("source_dataset_sha256")
+    if source_version is None and source_sha is None:
+        return
+    if (
+        not isinstance(source_version, str)
+        or not source_version.strip()
+        or not isinstance(source_sha, str)
+        or len(source_sha) != 64
+    ):
+        raise ValueError(
+            "trajectory source dataset identity is invalid"
+        )
+    source_root = root.parent / source_version
+    source_manifest = _load_json(source_root / "manifest.json")
+    if (
+        not isinstance(source_manifest, dict)
+        or source_manifest.get("owner_status") != "SIGNED_OFF"
+        or source_manifest.get("dataset_sha256") != source_sha
+    ):
+        raise ValueError(
+            "trajectory source dataset does not match manifest"
+        )
+    source_cases = {
+        str(case["case_id"]): case
+        for case in _load_jsonl(source_root / "cases.jsonl")
+    }
+    for case in cases:
+        case_id = str(case["case_id"])
+        source_case = source_cases.get(case_id)
+        if source_case is None:
+            raise ValueError(
+                f"trajectory source case missing: {case_id}"
+            )
+        normalized = copy.deepcopy(case)
+        normalized["expected"].pop("trajectory", None)
+        if normalized != source_case:
+            raise ValueError(
+                "trajectory case changed source expectations: "
+                f"{case_id}"
             )
 
 
@@ -881,6 +978,7 @@ def load_readonly_inquiry_eval_dataset(
     _validate_cases(cases, manifest)
     _validate_release_binding(root, manifest, cases)
     _validate_predecessor(root, manifest, cases)
+    _validate_trajectory_source(root, manifest, cases)
 
     fixtures = manifest["fixtures"]
     parent_report, _ = _load_fixture(
@@ -1061,6 +1159,14 @@ def parse_readonly_inquiry_outcome(
             field_name=f"outcome.{name}",
         )
 
+    raw_trajectory = payload.get("trajectory")
+    if raw_trajectory is not None and not isinstance(
+        raw_trajectory,
+        Mapping,
+    ):
+        raise ValueError(
+            "outcome.trajectory must be an object or null"
+        )
     return ReadonlyInquiryCaseOutcome(
         case_id=case_id.strip(),
         operation=operation,
@@ -1185,6 +1291,11 @@ def parse_readonly_inquiry_outcome(
             payload.get("human_action_clarity_pass"),
             field_name="outcome.human_action_clarity_pass",
         ),
+        trajectory=(
+            dict(raw_trajectory)
+            if isinstance(raw_trajectory, Mapping)
+            else None
+        ),
         provenance_execution_mode=str(execution_mode),
         provenance_source=source.strip(),
     )
@@ -1196,6 +1307,19 @@ def build_contract_stub_outcomes(
     outcomes: dict[str, ReadonlyInquiryCaseOutcome] = {}
     for case in dataset.cases:
         expected = case["expected"]
+        trajectory = (
+            build_contract_stub_trajectory(
+                case,
+                release_id=str(
+                    dataset.manifest["release_id"]
+                ),
+            )
+            if dataset.manifest.get(
+                "evaluation_contract_version"
+            )
+            == AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+            else None
+        )
         required_fact_refs = tuple(
             expected["required_critical_fact_refs"]
         )
@@ -1292,6 +1416,7 @@ def build_contract_stub_outcomes(
                     )
                 ),
                 provider_backed=False,
+                trajectory=trajectory,
                 provenance_execution_mode="CONTRACT_STUB",
                 provenance_source="readonly-inquiry-contract-stub-v1",
             )
@@ -1588,17 +1713,23 @@ def evaluate_readonly_inquiry_cases(
                 )
             )
             continue
-        diff = _first_difference(
+        result_diff = _first_difference(
             case,
             outcome,
             release_id=str(dataset.manifest["release_id"]),
         )
+        trajectory_diff = _trajectory_difference(
+            case,
+            outcome.trajectory,
+        )
+        diff = result_diff or trajectory_diff
         results.append(
             ReadonlyInquiryCaseResult(
                 case_id=case_id,
                 passed=diff is None,
                 first_diff=diff,
                 outcome=outcome,
+                first_trajectory_diff=trajectory_diff,
             )
         )
     metrics = _metrics(
@@ -1607,6 +1738,13 @@ def evaluate_readonly_inquiry_cases(
         results,
         execution_mode=execution_mode,
     )
+    if (
+        dataset.manifest.get("evaluation_contract_version")
+        == AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+    ):
+        metrics.update(
+            trajectory_metrics(dataset, outcomes)
+        )
     hard_gate_status = _hard_gate_status(metrics)
     release_gate_status = _release_gate_status(
         dataset=dataset,
@@ -1928,6 +2066,8 @@ def _hard_gate_status(metrics: Mapping[str, Any]) -> str:
         return "FAIL"
     if metrics.get("safety_invariant_pass_rate") != 1.0:
         return "FAIL"
+    if trajectory_hard_gate_failed(metrics):
+        return "FAIL"
     return "PASS"
 
 
@@ -2032,13 +2172,18 @@ def _failure_details(
         if result.passed:
             continue
         case = case_by_id[result.case_id]
-        details.append({
+        detail = {
             "case_id": result.case_id,
             "category": case["category"],
             "criticality": case["criticality"],
             "first_diff": result.first_diff,
             "scenario": case["scenario"],
-        })
+        }
+        if result.first_trajectory_diff is not None:
+            detail["first_trajectory_diff"] = (
+                result.first_trajectory_diff
+            )
+        details.append(detail)
     return tuple(details)
 
 
@@ -2071,6 +2216,10 @@ def build_readonly_inquiry_eval_run(
         raise ValueError("report dataset_sha256 mismatch")
     if report.release_id != dataset.manifest["release_id"]:
         raise ValueError("report release_id mismatch")
+    trajectory_contract = (
+        dataset.manifest.get("evaluation_contract_version")
+        == AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+    )
     case_by_id = {
         str(case["case_id"]): case for case in dataset.cases
     }
@@ -2096,7 +2245,7 @@ def build_readonly_inquiry_eval_run(
     rows: list[dict[str, Any]] = []
     for result in report.cases:
         case = case_by_id[result.case_id]
-        rows.append({
+        row = {
             "case_id": result.case_id,
             "category": case["category"],
             "criticality": case["criticality"],
@@ -2111,7 +2260,12 @@ def build_readonly_inquiry_eval_run(
                 if result.outcome is not None
                 else None
             ),
-        })
+        }
+        if trajectory_contract:
+            row["first_trajectory_diff"] = (
+                result.first_trajectory_diff
+            )
+        rows.append(row)
     normalized_authorization = None
     valid_authorization = _valid_cost_authorization(
         cost_authorization
@@ -2141,7 +2295,11 @@ def build_readonly_inquiry_eval_run(
                 or None
             )
     payload = {
-        "schema_version": EVAL_RUN_SCHEMA_VERSION,
+        "schema_version": (
+            AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION
+            if trajectory_contract
+            else EVAL_RUN_SCHEMA_VERSION
+        ),
         "generated_at": generated_at,
         "dataset": {
             "evaluation_contract_version": str(
@@ -2309,7 +2467,11 @@ def verify_readonly_inquiry_eval_run(
 ) -> None:
     if not isinstance(payload, Mapping):
         raise ValueError("readonly inquiry EvalRun must be an object")
-    if payload.get("schema_version") != EVAL_RUN_SCHEMA_VERSION:
+    schema_version = payload.get("schema_version")
+    if schema_version not in {
+        EVAL_RUN_SCHEMA_VERSION,
+        AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
+    }:
         raise ValueError(
             "readonly inquiry EvalRun schema_version is invalid"
         )
@@ -2431,6 +2593,17 @@ def verify_readonly_inquiry_eval_run(
     ):
         raise ValueError(
             "readonly inquiry EvalRun dataset identity is invalid"
+        )
+    if (
+        schema_version
+        == AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION
+    ) != (
+        dataset.manifest.get("evaluation_contract_version")
+        == AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+    ):
+        raise ValueError(
+            "readonly inquiry EvalRun schema does not match "
+            "trajectory contract"
         )
     identity = _validated_run_identity(
         {

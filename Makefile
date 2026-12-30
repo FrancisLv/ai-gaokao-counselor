@@ -29,7 +29,7 @@ SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
 .PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery charter-urls charter-manifest charter-import charter-extract charter-extract-worker major-category-discovery major-category-discovery-worker \
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import real-policy-snapshot-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
-.PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-v025-eval report-explain-eval-real readonly-inquiry-datasets readonly-inquiry-eval readonly-inquiry-phase1-eval readonly-inquiry-phase2-eval readonly-inquiry-phase3-eval readonly-inquiry-eval-real history-probability-eval \
+.PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-v025-eval report-explain-eval-real readonly-inquiry-datasets readonly-inquiry-eval readonly-inquiry-phase1-eval readonly-inquiry-phase2-eval readonly-inquiry-phase3-eval readonly-inquiry-eval-real agent-trajectory-datasets agent-trajectory-eval history-probability-eval \
         report-explain-v026-eval \
         versioned-release-prepare versioned-release-activate versioned-release-activate-readonly versioned-release-rollback versioned-release-status
 
@@ -254,6 +254,15 @@ readonly-inquiry-eval-real: api-py ## 评测只读查询真实 outcomes；需 OU
 		--cost-confirmed-by "$(COST_CONFIRMED_BY)" \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/readonly-inquiry-real-baseline.json)" \
 		$(if $(DSN),--dsn "$(DSN)",)
+
+agent-trajectory-datasets: ## 校验 Agent 轨迹与工作流边界不可变数据集
+	$(PY) scripts/build_agent_trajectory_eval_datasets.py --check
+
+agent-trajectory-eval: api-py ## Agent 轨迹 39 条离线契约评测；不代表真实模型质量
+	$(PY) scripts/run_readonly_inquiry_eval.py \
+		--dataset data/golden/agent-trajectory-hunan-2025-v0.1.0-draft \
+		--fixture \
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/agent-trajectory-contract-baseline.json)"
 
 history-probability-eval: ## 运行历史估计概率 golden set、单调性/边界门禁与 v1→v2 分布报告
 	go run ./cmd/history-probability-eval \

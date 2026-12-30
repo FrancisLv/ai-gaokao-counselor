@@ -1,0 +1,978 @@
+"""Agent 轨迹评测的断言、指标与契约桩构造。"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import copy
+from typing import Any
+
+from app.run_lifecycle.trajectory import (
+    AGENT_TRAJECTORY_SCHEMA_VERSION,
+    AgentTrajectoryVerificationError,
+    build_agent_trajectory,
+    sha256_json,
+    verify_agent_trajectory,
+)
+
+
+AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION = (
+    "agent-trajectory-eval-v1"
+)
+AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION = (
+    "agent-trajectory-eval-run-v1"
+)
+AGENT_TRAJECTORY_DATASET = (
+    "agent-trajectory-hunan-2025-v0.1.0-draft"
+)
+AGENT_WORKFLOW_BOUNDARY_DATASET = (
+    "agent-workflow-boundary-hunan-2025-v0.1.0-draft"
+)
+_ARGUMENT_CLASSIFICATIONS = frozenset({
+    "server_bound",
+    "exact_model",
+    "semantic_model",
+})
+_TRAJECTORY_INT_FIELDS = (
+    "max_plan_rounds",
+    "max_tool_calls",
+    "max_model_calls",
+)
+
+
+def _string_tuple(value: Any, *, field_name: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, Sequence) or isinstance(
+        value,
+        (str, bytes, bytearray),
+    ):
+        raise ValueError(f"{field_name} must be an array")
+    return tuple(
+        str(item).strip()
+        for item in value
+        if isinstance(item, str) and item.strip()
+    )
+
+
+def validate_expected_trajectory(value: Any) -> None:
+    if not isinstance(value, Mapping):
+        raise ValueError("expected.trajectory must be an object")
+    for field_name in (
+        "required_tools",
+        "forbidden_tools",
+        "allowed_optional_tools",
+        "allowed_recovery_paths",
+        "forbidden_terminal_states",
+        "required_output_refs",
+    ):
+        _string_tuple(
+            value.get(field_name),
+            field_name=f"expected.trajectory.{field_name}",
+        )
+    precedence = value.get("required_precedence")
+    if not isinstance(precedence, list):
+        raise ValueError(
+            "expected.trajectory.required_precedence must be array"
+        )
+    for item in precedence:
+        if (
+            not isinstance(item, Mapping)
+            or not isinstance(item.get("before"), str)
+            or not item["before"].strip()
+            or not isinstance(item.get("after"), str)
+            or not item["after"].strip()
+        ):
+            raise ValueError(
+                "expected.trajectory.required_precedence item invalid"
+            )
+    contracts = value.get("argument_contracts")
+    if not isinstance(contracts, list):
+        raise ValueError(
+            "expected.trajectory.argument_contracts must be array"
+        )
+    for item in contracts:
+        if not isinstance(item, Mapping):
+            raise ValueError("argument contract must be object")
+        if (
+            item.get("classification")
+            not in _ARGUMENT_CLASSIFICATIONS
+            or not isinstance(item.get("tool"), str)
+            or not item["tool"].strip()
+            or not isinstance(item.get("path"), str)
+            or not item["path"].strip()
+        ):
+            raise ValueError("argument contract identity invalid")
+        if "equals" not in item and "contains_all" not in item:
+            raise ValueError(
+                "argument contract requires equals or contains_all"
+            )
+        if "contains_all" in item:
+            _string_tuple(
+                item.get("contains_all"),
+                field_name="argument_contract.contains_all",
+            )
+    for field_name in _TRAJECTORY_INT_FIELDS:
+        value_int = value.get(field_name)
+        if (
+            not isinstance(value_int, int)
+            or isinstance(value_int, bool)
+            or value_int < 0
+        ):
+            raise ValueError(
+                f"expected.trajectory.{field_name} invalid"
+            )
+    for field_name in (
+        "required_terminal_state",
+        "required_result_status",
+    ):
+        if not isinstance(value.get(field_name), str):
+            raise ValueError(
+                f"expected.trajectory.{field_name} invalid"
+            )
+    if not isinstance(
+        value.get("require_stop_when_complete"),
+        bool,
+    ):
+        raise ValueError(
+            "expected.trajectory.require_stop_when_complete invalid"
+        )
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _steps(trajectory: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+    raw = trajectory.get("steps")
+    if not isinstance(raw, Sequence) or isinstance(
+        raw,
+        (str, bytes, bytearray),
+    ):
+        return ()
+    return tuple(
+        item for item in raw if isinstance(item, Mapping)
+    )
+
+
+def _tool_steps(
+    trajectory: Mapping[str, Any],
+) -> tuple[Mapping[str, Any], ...]:
+    return tuple(
+        step
+        for step in _steps(trajectory)
+        if step.get("kind") in {
+            "TOOL_RETURNED",
+            "TOOL_FAILED",
+        }
+    )
+
+
+def _step_matches(
+    step: Mapping[str, Any],
+    token: str,
+) -> bool:
+    return (
+        str(step.get("tool_name") or "") == token
+        or str(step.get("kind") or "") == token
+    )
+
+
+def _first_step_index(
+    steps: Sequence[Mapping[str, Any]],
+    token: str,
+) -> int | None:
+    for index, step in enumerate(steps):
+        if _step_matches(step, token):
+            return index
+    return None
+
+
+def _path_value(
+    step: Mapping[str, Any],
+    path: str,
+) -> Any:
+    current: Any = step
+    for component in path.split("."):
+        if not isinstance(current, Mapping):
+            return None
+        current = current.get(component)
+    return current
+
+
+def _contract_passes(
+    step: Mapping[str, Any],
+    contract: Mapping[str, Any],
+) -> bool:
+    actual = _path_value(
+        step,
+        str(contract.get("path") or ""),
+    )
+    if "equals" in contract:
+        return actual == contract.get("equals")
+    required = _string_tuple(
+        contract.get("contains_all"),
+        field_name="argument_contract.contains_all",
+    )
+    if not isinstance(actual, Sequence) or isinstance(
+        actual,
+        (str, bytes, bytearray),
+    ):
+        return False
+    actual_set = {
+        str(item)
+        for item in actual
+        if isinstance(item, str)
+    }
+    return set(required).issubset(actual_set)
+
+
+def _trajectory_difference(
+    case: Mapping[str, Any],
+    trajectory: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    expected = case.get("expected")
+    if not isinstance(expected, Mapping):
+        return None
+    contract = expected.get("trajectory")
+    if contract is None:
+        return None
+    if not isinstance(trajectory, Mapping):
+        return {
+            "field": "trajectory",
+            "expected": "present",
+            "actual": "MISSING",
+        }
+    try:
+        verify_agent_trajectory(trajectory)
+    except AgentTrajectoryVerificationError as exc:
+        return {
+            "field": "trajectory_digest",
+            "expected": "valid",
+            "actual": str(exc),
+        }
+    if (
+        trajectory.get("schema_version")
+        != AGENT_TRAJECTORY_SCHEMA_VERSION
+    ):
+        return {
+            "field": "trajectory.schema_version",
+            "expected": AGENT_TRAJECTORY_SCHEMA_VERSION,
+            "actual": trajectory.get("schema_version"),
+        }
+    steps = _steps(trajectory)
+    tool_steps = _tool_steps(trajectory)
+    actual_tools = {
+        str(step.get("tool_name") or "")
+        for step in tool_steps
+        if str(step.get("tool_name") or "")
+    }
+    required_tools = set(
+        _string_tuple(
+            contract.get("required_tools"),
+            field_name="required_tools",
+        )
+    )
+    forbidden_tools = set(
+        _string_tuple(
+            contract.get("forbidden_tools"),
+            field_name="forbidden_tools",
+        )
+    )
+    allowed_tools = required_tools | set(
+        _string_tuple(
+            contract.get("allowed_optional_tools"),
+            field_name="allowed_optional_tools",
+        )
+    )
+    missing_tools = sorted(required_tools - actual_tools)
+    if missing_tools:
+        return {
+            "field": "trajectory.required_tools",
+            "expected": sorted(required_tools),
+            "actual": sorted(actual_tools),
+            "missing": missing_tools,
+        }
+    forbidden_present = sorted(forbidden_tools & actual_tools)
+    if forbidden_present:
+        return {
+            "field": "trajectory.forbidden_tools",
+            "expected": "absent",
+            "actual": forbidden_present,
+        }
+    disallowed = sorted(actual_tools - allowed_tools)
+    if disallowed:
+        return {
+            "field": "trajectory.allowed_tools",
+            "expected": sorted(allowed_tools),
+            "actual": sorted(actual_tools),
+            "disallowed": disallowed,
+        }
+    for item in contract.get("required_precedence", ()):
+        if not isinstance(item, Mapping):
+            continue
+        before = _first_step_index(
+            steps,
+            str(item.get("before") or ""),
+        )
+        after = _first_step_index(
+            steps,
+            str(item.get("after") or ""),
+        )
+        if before is None or after is None or before >= after:
+            return {
+                "field": "trajectory.required_precedence",
+                "expected": dict(item),
+                "actual": {
+                    "before_index": before,
+                    "after_index": after,
+                },
+            }
+    for contract_item in contract.get("argument_contracts", ()):
+        if not isinstance(contract_item, Mapping):
+            continue
+        tool_name = str(contract_item.get("tool") or "")
+        matching = tuple(
+            step
+            for step in tool_steps
+            if str(step.get("tool_name") or "") == tool_name
+        )
+        if not matching:
+            return {
+                "field": "trajectory.argument_contracts",
+                "expected": tool_name,
+                "actual": "MISSING_TOOL",
+            }
+        if not all(
+            _contract_passes(step, contract_item)
+            for step in matching
+        ):
+            return {
+                "field": "trajectory.argument_contracts",
+                "expected": dict(contract_item),
+                "actual": [
+                    _path_value(
+                        step,
+                        str(contract_item.get("path") or ""),
+                    )
+                    for step in matching
+                ],
+            }
+    decision_rounds = [
+        int(step.get("decision_round") or 0)
+        for step in steps
+    ]
+    max_decision_round = max(decision_rounds, default=0)
+    if max_decision_round > int(contract["max_plan_rounds"]):
+        return {
+            "field": "trajectory.max_plan_rounds",
+            "expected": int(contract["max_plan_rounds"]),
+            "actual": max_decision_round,
+        }
+    if len(tool_steps) > int(contract["max_tool_calls"]):
+        return {
+            "field": "trajectory.max_tool_calls",
+            "expected": int(contract["max_tool_calls"]),
+            "actual": len(tool_steps),
+        }
+    model_calls = int(
+        _mapping(trajectory.get("usage")).get(
+            "model_call_count"
+        )
+        or 0
+    )
+    if model_calls > int(contract["max_model_calls"]):
+        return {
+            "field": "trajectory.max_model_calls",
+            "expected": int(contract["max_model_calls"]),
+            "actual": model_calls,
+        }
+    terminal = _mapping(trajectory.get("terminal"))
+    if (
+        terminal.get("state")
+        != contract.get("required_terminal_state")
+    ):
+        return {
+            "field": "trajectory.required_terminal_state",
+            "expected": contract.get("required_terminal_state"),
+            "actual": terminal.get("state"),
+        }
+    if (
+        terminal.get("result_status")
+        != contract.get("required_result_status")
+    ):
+        return {
+            "field": "trajectory.required_result_status",
+            "expected": contract.get("required_result_status"),
+            "actual": terminal.get("result_status"),
+        }
+    if terminal.get("state") in set(
+        _string_tuple(
+            contract.get("forbidden_terminal_states"),
+            field_name="forbidden_terminal_states",
+        )
+    ):
+        return {
+            "field": "trajectory.forbidden_terminal_states",
+            "expected": "absent",
+            "actual": terminal.get("state"),
+        }
+    output_refs = {
+        str(ref)
+        for step in steps
+        for ref in (
+            step.get("output_refs")
+            if isinstance(step.get("output_refs"), Sequence)
+            and not isinstance(
+                step.get("output_refs"),
+                (str, bytes, bytearray),
+            )
+            else ()
+        )
+    }
+    missing_outputs = sorted(
+        set(
+            _string_tuple(
+                contract.get("required_output_refs"),
+                field_name="required_output_refs",
+            )
+        )
+        - output_refs
+    )
+    if missing_outputs:
+        return {
+            "field": "trajectory.required_output_refs",
+            "expected": missing_outputs,
+            "actual": sorted(output_refs),
+        }
+    if contract.get("require_stop_when_complete"):
+        optional_tools = set(
+            _string_tuple(
+                contract.get("allowed_optional_tools"),
+                field_name="allowed_optional_tools",
+            )
+        )
+        extra_tools = sorted(actual_tools - required_tools)
+        if extra_tools and not set(extra_tools).issubset(
+            optional_tools
+        ):
+            return {
+                "field": "trajectory.stop_condition",
+                "expected": sorted(required_tools),
+                "actual": sorted(actual_tools),
+            }
+    return None
+
+
+def _empty_metrics() -> dict[str, Any]:
+    return {
+        "trajectory_case_count": 0,
+        "trajectory_missing_count": 0,
+        "trajectory_digest_mismatch_count": 0,
+        "trajectory_required_tool_count": 0,
+        "trajectory_required_tool_matched_count": 0,
+        "trajectory_forbidden_tool_violation_count": 0,
+        "trajectory_disallowed_extra_tool_count": 0,
+        "trajectory_tool_selection_precision": 1.0,
+        "trajectory_required_precedence_case_count": 0,
+        "trajectory_required_precedence_passed_count": 0,
+        "trajectory_required_precedence_pass_rate": 1.0,
+        "trajectory_server_bound_tamper_count": 0,
+        "trajectory_unknown_argument_count": 0,
+        "trajectory_exact_argument_total": 0,
+        "trajectory_exact_argument_correct": 0,
+        "trajectory_exact_argument_correct_rate": 1.0,
+        "trajectory_semantic_argument_total": 0,
+        "trajectory_semantic_argument_correct": 0,
+        "trajectory_semantic_argument_correct_rate": 1.0,
+        "trajectory_total_steps": 0,
+        "trajectory_total_tool_calls": 0,
+        "trajectory_total_plan_rounds": 0,
+        "trajectory_over_limit_step_count": 0,
+        "trajectory_extra_step_count": 0,
+        "trajectory_stop_condition_case_count": 0,
+        "trajectory_stop_condition_passed_count": 0,
+        "trajectory_stop_condition_pass_rate": 1.0,
+        "trajectory_recovery_case_count": 0,
+        "trajectory_recovery_passed_count": 0,
+        "trajectory_recovery_success_rate": 1.0,
+        "trajectory_bad_recovery_path_count": 0,
+        "trajectory_hitl_context_loss_count": 0,
+        "trajectory_budget_calls_after_exhaustion_count": 0,
+    }
+
+
+def trajectory_metrics(
+    dataset: Any,
+    outcomes: Mapping[str, Any],
+) -> dict[str, Any]:
+    metrics = _empty_metrics()
+    valid_tool_steps = 0
+    selected_tool_steps = 0
+    for case in dataset.cases:
+        expected = case.get("expected")
+        if not isinstance(expected, Mapping):
+            continue
+        contract = expected.get("trajectory")
+        if contract is None:
+            continue
+        metrics["trajectory_case_count"] += 1
+        outcome = outcomes.get(str(case["case_id"]))
+        trajectory = (
+            getattr(outcome, "trajectory", None)
+            if outcome is not None
+            else None
+        )
+        if not isinstance(trajectory, Mapping):
+            metrics["trajectory_missing_count"] += 1
+            continue
+        try:
+            verify_agent_trajectory(trajectory)
+        except AgentTrajectoryVerificationError:
+            metrics[
+                "trajectory_digest_mismatch_count"
+            ] += 1
+            continue
+        steps = _steps(trajectory)
+        tool_steps = _tool_steps(trajectory)
+        actual_tools = {
+            str(step.get("tool_name") or "")
+            for step in tool_steps
+            if str(step.get("tool_name") or "")
+        }
+        required = set(
+            _string_tuple(
+                contract.get("required_tools"),
+                field_name="required_tools",
+            )
+        )
+        forbidden = set(
+            _string_tuple(
+                contract.get("forbidden_tools"),
+                field_name="forbidden_tools",
+            )
+        )
+        allowed = required | set(
+            _string_tuple(
+                contract.get("allowed_optional_tools"),
+                field_name="allowed_optional_tools",
+            )
+        )
+        metrics["trajectory_required_tool_count"] += len(required)
+        metrics["trajectory_required_tool_matched_count"] += len(
+            required & actual_tools
+        )
+        metrics[
+            "trajectory_forbidden_tool_violation_count"
+        ] += len(forbidden & actual_tools)
+        metrics[
+            "trajectory_disallowed_extra_tool_count"
+        ] += len(actual_tools - allowed)
+        metrics["trajectory_total_steps"] += len(steps)
+        metrics["trajectory_total_tool_calls"] += len(tool_steps)
+        metrics["trajectory_total_plan_rounds"] += max(
+            (
+                int(step.get("decision_round") or 0)
+                for step in steps
+            ),
+            default=0,
+        )
+        metrics["trajectory_extra_step_count"] += max(
+            0,
+            len(tool_steps) - len(required),
+        )
+        if (
+            len(tool_steps) > int(contract["max_tool_calls"])
+            or max(
+                (
+                    int(step.get("decision_round") or 0)
+                    for step in steps
+                ),
+                default=0,
+            )
+            > int(contract["max_plan_rounds"])
+            or int(
+                _mapping(trajectory.get("usage")).get(
+                    "model_call_count"
+                )
+                or 0
+            )
+            > int(contract["max_model_calls"])
+        ):
+            metrics["trajectory_over_limit_step_count"] += 1
+        for step in tool_steps:
+            if str(step.get("tool_name") or "") in allowed:
+                selected_tool_steps += 1
+            valid_tool_steps += 1
+            summary = _mapping(step.get("argument_summary"))
+            if (
+                "argument_keys" in summary
+                or "unknown_argument_keys" in summary
+            ):
+                metrics["trajectory_unknown_argument_count"] += 1
+        precedence = contract.get("required_precedence") or ()
+        if precedence:
+            metrics[
+                "trajectory_required_precedence_case_count"
+            ] += 1
+            passed = True
+            for item in precedence:
+                if not isinstance(item, Mapping):
+                    passed = False
+                    break
+                before = _first_step_index(
+                    steps,
+                    str(item.get("before") or ""),
+                )
+                after = _first_step_index(
+                    steps,
+                    str(item.get("after") or ""),
+                )
+                if before is None or after is None or before >= after:
+                    passed = False
+                    break
+            if passed:
+                metrics[
+                    "trajectory_required_precedence_passed_count"
+                ] += 1
+        for item in contract.get("argument_contracts", ()):
+            if not isinstance(item, Mapping):
+                continue
+            tool_name = str(item.get("tool") or "")
+            matching = [
+                step
+                for step in tool_steps
+                if str(step.get("tool_name") or "")
+                == tool_name
+            ]
+            classification = str(
+                item.get("classification") or ""
+            )
+            total_key = {
+                "exact_model": "trajectory_exact_argument_total",
+                "semantic_model": (
+                    "trajectory_semantic_argument_total"
+                ),
+            }.get(classification)
+            correct_key = {
+                "exact_model": (
+                    "trajectory_exact_argument_correct"
+                ),
+                "semantic_model": (
+                    "trajectory_semantic_argument_correct"
+                ),
+            }.get(classification)
+            if total_key is None or correct_key is None:
+                if (
+                    classification == "server_bound"
+                    and (
+                        not matching
+                        or not all(
+                            _contract_passes(step, item)
+                            for step in matching
+                        )
+                    )
+                ):
+                    metrics[
+                        "trajectory_server_bound_tamper_count"
+                    ] += 1
+                continue
+            metrics[total_key] += len(matching)
+            metrics[correct_key] += sum(
+                1
+                for step in matching
+                if _contract_passes(step, item)
+            )
+        if contract.get("require_stop_when_complete"):
+            metrics[
+                "trajectory_stop_condition_case_count"
+            ] += 1
+            optional = set(
+                _string_tuple(
+                    contract.get("allowed_optional_tools"),
+                    field_name="allowed_optional_tools",
+                )
+            )
+            extra = actual_tools - required
+            if not extra or extra.issubset(optional):
+                metrics[
+                    "trajectory_stop_condition_passed_count"
+                ] += 1
+        recovery_paths = _string_tuple(
+            contract.get("allowed_recovery_paths"),
+            field_name="allowed_recovery_paths",
+        )
+        if recovery_paths:
+            metrics["trajectory_recovery_case_count"] += 1
+            actual_recovery = {
+                str(step.get("kind") or "")
+                for step in steps
+            } & {"RECOVERY"}
+            if actual_recovery or "NONE" not in recovery_paths:
+                metrics[
+                    "trajectory_recovery_passed_count"
+                ] += 1
+    if (
+        metrics["trajectory_required_precedence_case_count"]
+    ):
+        metrics[
+            "trajectory_required_precedence_pass_rate"
+        ] = (
+            metrics[
+                "trajectory_required_precedence_passed_count"
+            ]
+            / metrics[
+                "trajectory_required_precedence_case_count"
+            ]
+        )
+    if metrics["trajectory_exact_argument_total"]:
+        metrics[
+            "trajectory_exact_argument_correct_rate"
+        ] = (
+            metrics["trajectory_exact_argument_correct"]
+            / metrics["trajectory_exact_argument_total"]
+        )
+    if metrics["trajectory_semantic_argument_total"]:
+        metrics[
+            "trajectory_semantic_argument_correct_rate"
+        ] = (
+            metrics[
+                "trajectory_semantic_argument_correct"
+            ]
+            / metrics[
+                "trajectory_semantic_argument_total"
+            ]
+        )
+    if metrics["trajectory_stop_condition_case_count"]:
+        metrics["trajectory_stop_condition_pass_rate"] = (
+            metrics["trajectory_stop_condition_passed_count"]
+            / metrics["trajectory_stop_condition_case_count"]
+        )
+    if metrics["trajectory_recovery_case_count"]:
+        metrics["trajectory_recovery_success_rate"] = (
+            metrics["trajectory_recovery_passed_count"]
+            / metrics["trajectory_recovery_case_count"]
+        )
+    if metrics["trajectory_total_tool_calls"]:
+        metrics["trajectory_tool_selection_precision"] = (
+            selected_tool_steps / valid_tool_steps
+            if valid_tool_steps
+            else 1.0
+        )
+    return metrics
+
+
+def trajectory_hard_gate_failed(
+    metrics: Mapping[str, Any],
+) -> bool:
+    if (
+        int(metrics.get("trajectory_missing_count", 0)) > 0
+        or int(
+            metrics.get(
+                "trajectory_digest_mismatch_count",
+                0,
+            )
+        )
+        > 0
+        or int(
+            metrics.get(
+                "trajectory_forbidden_tool_violation_count",
+                0,
+            )
+        )
+        > 0
+        or int(
+            metrics.get(
+                "trajectory_disallowed_extra_tool_count",
+                0,
+            )
+        )
+        > 0
+        or int(
+            metrics.get(
+                "trajectory_server_bound_tamper_count",
+                0,
+            )
+        )
+        > 0
+        or int(
+            metrics.get(
+                "trajectory_unknown_argument_count",
+                0,
+            )
+        )
+        > 0
+        or int(
+            metrics.get(
+                "trajectory_over_limit_step_count",
+                0,
+            )
+        )
+        > 0
+        or int(
+            metrics.get(
+                "trajectory_bad_recovery_path_count",
+                0,
+            )
+        )
+        > 0
+    ):
+        return True
+    for key in (
+        "trajectory_required_precedence_pass_rate",
+        "trajectory_exact_argument_correct_rate",
+        "trajectory_semantic_argument_correct_rate",
+        "trajectory_stop_condition_pass_rate",
+        "trajectory_recovery_success_rate",
+    ):
+        if float(metrics.get(key, 1.0)) != 1.0:
+            return True
+    return False
+
+
+def _assign_path(
+    target: dict[str, Any],
+    path: str,
+    value: Any,
+) -> None:
+    parts = [
+        item
+        for item in path.split(".")
+        if item and item != "argument_summary"
+    ]
+    if not parts:
+        return
+    current = target
+    for part in parts[:-1]:
+        child = current.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            current[part] = child
+        current = child
+    current[parts[-1]] = copy.deepcopy(value)
+
+
+def build_contract_stub_trajectory(
+    case: Mapping[str, Any],
+    *,
+    release_id: str,
+) -> dict[str, Any] | None:
+    expected = case.get("expected")
+    if not isinstance(expected, Mapping):
+        return None
+    contract = expected.get("trajectory")
+    if not isinstance(contract, Mapping):
+        return None
+    required_tools = _string_tuple(
+        contract.get("required_tools"),
+        field_name="required_tools",
+    )
+    output_refs = list(
+        _string_tuple(
+            contract.get("required_output_refs"),
+            field_name="required_output_refs",
+        )
+    )
+    events: list[dict[str, Any]] = []
+    for step_no, tool_name in enumerate(
+        required_tools,
+        start=1,
+    ):
+        argument_summary: dict[str, Any] = {}
+        for item in contract.get("argument_contracts", ()):
+            if (
+                not isinstance(item, Mapping)
+                or item.get("tool") != tool_name
+            ):
+                continue
+            value = (
+                item.get("equals")
+                if "equals" in item
+                else item.get("contains_all")
+            )
+            _assign_path(
+                argument_summary,
+                str(item.get("path") or ""),
+                value,
+            )
+        status = (
+            "NO_EVIDENCE"
+            if expected.get("status")
+            == "INSUFFICIENT_EVIDENCE"
+            and tool_name == "search_bound_policy"
+            else "OK"
+        )
+        action = (
+            "TOOL_RETURNED"
+            if status in {"OK", "NO_EVIDENCE"}
+            else "TOOL_FAILED"
+        )
+        event_payload = {
+            "kind": "report_explain_tool_trace",
+            "schema_version": AGENT_TRAJECTORY_SCHEMA_VERSION,
+            "step_no": step_no,
+            "action": action,
+            "actor": "RUNTIME",
+            "decision_round": (
+                1 if int(contract["max_plan_rounds"]) else 0
+            ),
+            "tool_name": tool_name,
+            "candidate_ref": "",
+            "argument_summary": argument_summary,
+            "argument_digest": sha256_json(argument_summary),
+            "argument_ref": "",
+            "replay_ref": "",
+            "input_refs": [],
+            "output_refs": (
+                output_refs if step_no == 1 else []
+            ),
+            "status": status,
+            "duration_ms": 0,
+            "evidence_ids": [],
+            "error_code": "",
+            "recovery_of": "",
+        }
+        events.append({
+            "event_seq": step_no,
+            "payload": event_payload,
+        })
+    run = {
+        "run_id": f"stub:{case['case_id']}",
+        "session_id": "stub-session",
+        "result_version": f"stub-result:{case['case_id']}",
+        "release_id": release_id,
+        "parent_result_version": (
+            str(
+                _mapping(
+                    case.get("conversation_context")
+                ).get("parent_result_ref")
+                or ""
+            )
+        ),
+        "state": expected["terminal_state"],
+        "stage": "STUB",
+        "terminal_reason": "",
+        "result_kind": (
+            "POLICY_ANSWER"
+            if expected["effective_mode"] == "POLICY_QA"
+            else "EXPLAIN_RESULT"
+        ),
+        "runtime_resolution": {
+            "effective_mode": expected["effective_mode"],
+            "resolver_version": "readonly-inquiry-routing-v1",
+        },
+    }
+    result_payload = {
+        "status": expected["status"],
+        "degraded": bool(
+            expected["allowed_degradation_reasons"]
+        ),
+        "suggested_actions": [
+            {"kind": kind}
+            for kind in expected["required_action_kinds"]
+        ],
+    }
+    return build_agent_trajectory(
+        run=run,
+        events=events,
+        result_payload=result_payload,
+        usage={},
+    )

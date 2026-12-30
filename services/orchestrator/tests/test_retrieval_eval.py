@@ -133,16 +133,24 @@ def _load_checked_in_golden_dataset(dataset_dir: Path):
         return "JOINT_EVALUATION", load_eval_dataset(dataset_dir)
     if "retrieval_cases_file" in manifest:
         return "RETRIEVAL", load_retrieval_dataset(dataset_dir)
-    if (
-        manifest.get("evaluation_contract_version")
-        == "readonly-inquiry-eval-v1"
-    ):
+    evaluation_contract = manifest.get(
+        "evaluation_contract_version"
+    )
+    if evaluation_contract in {
+        "readonly-inquiry-eval-v1",
+        "agent-trajectory-eval-v1",
+    }:
         from eval.readonly_inquiry_eval import (
             load_readonly_inquiry_eval_dataset,
         )
 
         return (
-            "READONLY_INQUIRY",
+            (
+                "AGENT_TRAJECTORY"
+                if evaluation_contract
+                == "agent-trajectory-eval-v1"
+                else "READONLY_INQUIRY"
+            ),
             load_readonly_inquiry_eval_dataset(dataset_dir),
         )
     raise ValueError(
@@ -394,6 +402,11 @@ class RetrievalDatasetTests(unittest.TestCase):
                     dataset.manifest["case_count"],
                 )
             elif kind == "READONLY_INQUIRY":
+                self.assertEqual(
+                    len(dataset.cases),
+                    dataset.manifest["case_count"],
+                )
+            elif kind == "AGENT_TRAJECTORY":
                 self.assertEqual(
                     len(dataset.cases),
                     dataset.manifest["case_count"],

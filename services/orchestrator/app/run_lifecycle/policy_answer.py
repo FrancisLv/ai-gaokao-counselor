@@ -195,7 +195,7 @@ class PolicyAnswerAgent:
                     query_text
                 ),
             },
-            decision_round=1,
+            decision_round=0,
             query_origin="USER_ORIGINAL",
         )
         if _policy_cross_year_reuse_boundary_question(query_text):
