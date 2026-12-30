@@ -222,6 +222,8 @@ release、学校和适用域的普通混合检索。全校枚举回答关闭“�
 - 报告后只问政策、不需要报告事实时创建 `task_kind=POLICY_QA`；
 - 纯修改请求继续走现有 `REVISE_PLAN`；
 - 只读 + 修改创建只读 run，并在结果中返回 `HANDOFF_REVISE_PLAN`。
+- 已有 `READONLY_INQUIRY_CLARIFY` 等待候选澄清时，纯候选短答复恢复原 run；
+  完整新问题取代旧澄清，不把旧 `WAITING_HITL` run 误报为“仍在生成”。
 
 客户端不得通过任何接口提交或覆盖 `effective_mode`、`authorized_tools`、
 `handoff_id` 或 `release_id`。

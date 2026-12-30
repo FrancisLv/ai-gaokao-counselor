@@ -195,6 +195,60 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
         completed = await self._wait_for(lifecycle, submitted.run_id, "terminal")
         return lifecycle, submitted.run_id, release_id, completed
 
+    async def _beijing_two_group_report(self, suffix: str):
+        from app.run_lifecycle import StructuredProfileInput
+
+        candidates = []
+        groups = []
+        for group_code in ("102", "203"):
+            candidate = _candidate(
+                "1111",
+                major_codes=("M01",),
+            )
+            candidate.candidate.university_id = 1676
+            candidate.candidate.university_name = "北京工业大学"
+            candidate.candidate.major_group = f"（{group_code}）"
+            candidates.append(candidate)
+            group = _group(
+                "1111",
+                algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_PASS,
+                [
+                    algo_pb2.MajorEligibility(
+                        major_code="M01",
+                        status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                    )
+                ],
+            )
+            group.group_key = f"1111|（{group_code}）"
+            groups.append(group)
+        reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
+            groups=groups,
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="SUBJECT_REQUIREMENT",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(
+                evaluated_rule_count=2,
+                unknown_count=0,
+            ),
+        )
+        lifecycle, _, _, parent = await self._run_preview(
+            EligibilityAlgo(candidates, reply),
+            suffix,
+        )
+        profile = StructuredProfileInput(
+            province="湖南",
+            application_year=2025,
+            category="物理类",
+            batch="本科批",
+            score=600,
+            subjects=("物理", "化学", "生物"),
+        )
+        return lifecycle, parent, profile
+
     async def test_complete_eligibility_gates_optimization_and_exposes_formal_facts(self):
         source = _candidate("U001", major_codes=("M01", "M02"))
         reply = algo_pb2.EvaluateEligibilityReply(
@@ -1401,6 +1455,100 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
             "（203）专业组",
             explained.report_explanation.answer,
         )
+
+    async def test_new_question_supersedes_waiting_report_clarification(
+        self,
+    ):
+        lifecycle, parent, profile = await self._beijing_two_group_report(
+            "supersede-clarification",
+        )
+        waiting = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-a",
+            session_id=parent.session_id,
+            profile=profile,
+            parent_result_version=parent.result.result_version,
+            message_text="北京工业大学为什么属于稳档，有哪些资格限制？",
+            idempotency_key="ambiguous-report-question",
+        )
+        waiting_view = await lifecycle.GetRun(
+            principal_id="principal-a",
+            run_id=waiting.run_id,
+        )
+        self.assertEqual(waiting_view.state, "WAITING_HITL")
+        self.assertEqual(
+            waiting_view.current_interrupt.kind,
+            "READONLY_INQUIRY_CLARIFY",
+        )
+
+        replacement = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-a",
+            session_id=parent.session_id,
+            profile=profile,
+            parent_result_version=parent.result.result_version,
+            message_text=(
+                "为什么北京工业大学 203 专业组属于稳档，"
+                "往年招生章程的限制可以直接套用吗？"
+            ),
+            idempotency_key="replacement-report-question",
+        )
+
+        self.assertIsNotNone(replacement.run_id)
+        self.assertNotEqual(replacement.run_id, waiting.run_id)
+        self.assertEqual(replacement.task_kind, "EXPLAIN_RESULT")
+        old_view = await lifecycle.GetRun(
+            principal_id="principal-a",
+            run_id=waiting.run_id,
+        )
+        self.assertEqual(old_view.state, "CANCELLED")
+        new_view = await self._wait_for(
+            lifecycle,
+            replacement.run_id,
+            "terminal",
+        )
+        self.assertEqual(new_view.state, "SUCCEEDED")
+
+    async def test_short_answer_resumes_waiting_report_clarification(
+        self,
+    ):
+        lifecycle, parent, profile = await self._beijing_two_group_report(
+            "resume-clarification",
+        )
+        waiting = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-a",
+            session_id=parent.session_id,
+            profile=profile,
+            parent_result_version=parent.result.result_version,
+            message_text="北京工业大学为什么属于稳档，有哪些资格限制？",
+            idempotency_key="ambiguous-report-question-for-resume",
+        )
+        waiting_view = await lifecycle.GetRun(
+            principal_id="principal-a",
+            run_id=waiting.run_id,
+        )
+        self.assertEqual(waiting_view.state, "WAITING_HITL")
+        self.assertEqual(
+            waiting_view.current_interrupt.kind,
+            "READONLY_INQUIRY_CLARIFY",
+        )
+
+        resumed = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-a",
+            session_id=parent.session_id,
+            profile=profile,
+            parent_result_version=parent.result.result_version,
+            message_text="203专业组",
+            idempotency_key="short-answer-for-report-clarification",
+        )
+
+        self.assertEqual(resumed.run_id, waiting.run_id)
+        self.assertEqual(resumed.task_kind, "EXPLAIN_RESULT")
+        self.assertEqual(resumed.status, "accepted")
+        resumed_view = await self._wait_for(
+            lifecycle,
+            resumed.run_id,
+            "terminal",
+        )
+        self.assertEqual(resumed_view.state, "SUCCEEDED")
 
     async def _wait_for(self, lifecycle, run_id, target: str, *, attempts: int = 300):
         import asyncio

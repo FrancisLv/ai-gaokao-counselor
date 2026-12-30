@@ -19847,3 +19847,32 @@ make versioned-release-activate-readonly \
 - Python `make py-check py-test` 通过（834 项）；
 - 资格核验与算法预览 PostgreSQL 回归 25 项通过。
 - 已确认无 `QUEUED`/`RUNNING` 任务后重启 orchestrator；`9100` 端口恢复监听。
+
+## 591. 完整新问题被旧的报告澄清误报为“正在生成”
+
+**日期与范围**：2026-12-30。用户先询问“北京工业大学为什么属于稳档，有哪些资格
+限制？”，因报告同时包含 102、203 专业组，系统正确创建候选澄清；随后用户直接
+发送完整新问题“为什么北京工业大学 203 专业组属于稳档，往年招生章程的限制可以
+直接套用吗？”，却收到“当前还有一条报告解释正在生成，请稍后再次提问。”
+
+### 根因
+
+- `SubmitRun` 的会话级并发保护把 `QUEUED / RUNNING / WAITING_HITL` 都视为活动
+  解释任务；
+- `SubmitConversationMessage` 在创建新解释 run 前没有区分用户是在回答旧澄清，
+  还是已经提出一个可独立执行的新问题，因此旧的
+  `READONLY_INQUIRY_CLARIFY` 一直阻塞后续提问。
+
+### 修复
+
+- 创建解释 run 前查询同一会话开放的 `READONLY_INQUIRY_CLARIFY`；
+- 纯候选短答复恢复原等待 run，不重复创建或丢失原问题上下文；
+- 包含完整新问题的消息先取消已失效的旧澄清，再创建新的 `EXPLAIN_RESULT`
+  run；真正 `QUEUED / RUNNING` 的解释任务仍保留并发保护。
+
+### 验证
+
+- 新增 PostgreSQL 回归两条：短答复“203专业组”恢复同一 run；完整新问题取消旧
+  run 并成功完成新解释；
+- `make py-check py-test` 通过（834 项，50 项测试库用例按环境跳过）；
+- 资格核验与会话解释并发保护 PostgreSQL 回归 20 项通过。

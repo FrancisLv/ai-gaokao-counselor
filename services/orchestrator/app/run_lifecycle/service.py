@@ -3019,6 +3019,66 @@ class RunLifecycle:
             principal_id=principal_id,
             session_id=session_id,
         )
+        if active_region is None and region_answer is None:
+            active_report_clarification = (
+                await self._active_report_explanation_clarification(
+                    principal_id=principal_id,
+                    session_id=session_id,
+                )
+            )
+            if active_report_clarification is not None:
+                can_resume = (
+                    active_report_clarification[
+                        "parent_result_version"
+                    ]
+                    == parent_result_version
+                    and active_report_clarification["expires_at"]
+                    > self._clock()
+                    and self._conversation_decision(text)
+                    == "CLARIFY"
+                )
+                if can_resume:
+                    receipt = await self.ResumeRun(
+                        ResumeRunCommand(
+                            principal_id=principal_id,
+                            run_id=active_report_clarification[
+                                "run_id"
+                            ],
+                            interrupt_id=(
+                                active_report_clarification[
+                                    "interrupt_id"
+                                ]
+                            ),
+                            expected_state_version=(
+                                active_report_clarification[
+                                    "state_version"
+                                ]
+                            ),
+                            profile_version=None,
+                            answer=NaturalLanguageAnswer(
+                                text=text,
+                            ),
+                            idempotency_key=idempotency_key,
+                        )
+                    )
+                    return ConversationSubmission(
+                        session_id=receipt.session_id,
+                        run_id=receipt.run_id,
+                        task_kind="EXPLAIN_RESULT",
+                        status="accepted",
+                        assistant_message=(
+                            "正在核对当前报告事实并检索关联证据。"
+                        ),
+                    )
+                await self.CancelRun(
+                    CancelRunCommand(
+                        principal_id=principal_id,
+                        run_id=active_report_clarification[
+                            "run_id"
+                        ],
+                        idempotency_key=idempotency_key,
+                    )
+                )
         region_resolution_metadata: dict[str, Any] | None = None
         if region_answer is not None:
             if active_region is None:
@@ -3625,6 +3685,58 @@ class RunLifecycle:
         except MacroRegionError as exc:
             raise RunLifecycleError(exc.reason) from exc
         return expression, catalog
+
+    async def _active_report_explanation_clarification(
+        self,
+        *,
+        principal_id: str,
+        session_id: UUID,
+    ) -> dict[str, Any] | None:
+        conn = await self._connect()
+        try:
+            await self._raise_if_principal_unavailable(
+                conn,
+                principal_id,
+            )
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT run.run_id,
+                           run.state_version,
+                           run.parent_result_version,
+                           interrupt.interrupt_id,
+                           interrupt.expires_at
+                    FROM run
+                    JOIN run_interrupt interrupt
+                      ON interrupt.run_id = run.run_id
+                    WHERE run.session_id = %s
+                      AND run.principal_id = %s
+                      AND run.task_kind = 'EXPLAIN_RESULT'
+                      AND run.state = 'WAITING_HITL'
+                      AND interrupt.kind = 'READONLY_INQUIRY_CLARIFY'
+                      AND interrupt.state = 'OPEN'
+                    ORDER BY run.updated_at DESC,
+                             interrupt.created_at DESC
+                    LIMIT 1
+                    """,
+                    (session_id, principal_id),
+                )
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "run_id": row["run_id"],
+                "state_version": int(
+                    row["state_version"]
+                ),
+                "parent_result_version": row[
+                    "parent_result_version"
+                ],
+                "interrupt_id": row["interrupt_id"],
+                "expires_at": row["expires_at"],
+            }
+        finally:
+            await conn.close()
 
     async def _active_region_clarification(
         self,

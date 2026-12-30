@@ -305,6 +305,10 @@ Interrupt
   无引用或多候选时直接澄清。可能含敏感资格信息的用户历史消息不发送给模型。
 - 同一 session 同时只允许一个活跃 `EXPLAIN_RESULT` run；快速并发追问返回稳定提示，
   每个独立问题仍重新获得单次两轮/六次工具预算。
+- `WAITING_HITL` 的 `READONLY_INQUIRY_CLARIFY` 不表示模型正在生成：用户发送
+  “203专业组”等候选短答复时恢复原解释 run；用户发送包含完整新问题的消息时，
+  取消已失效的候选澄清并创建新的 `EXPLAIN_RESULT` run。只有 `QUEUED` 或
+  `RUNNING` 的解释任务继续触发“正在生成”的并发保护。
 - 报告解释每次工具调用只向现有 `run_event` 追加脱敏 `PROGRESS` 轨迹：工具名、候选标识、
   状态、耗时、证据 ID 和稳定错误码；不记录完整 Prompt、原文摘录、健康信息或模型思维链。
   服务端结果、评测和审计继续保留 `degraded` / `degradation_reason`；面向用户的解释卡
