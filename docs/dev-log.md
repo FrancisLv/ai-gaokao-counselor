@@ -20548,3 +20548,54 @@ checkpoint 图；历史 `agent_execution_mode IS NULL` 路径保持原实现。�
 - `test_readonly_inquiry_eval_failure_regressions` 27 项通过；
 - 既有政策/混合解释关键集成场景 5 项通过；
 - 不执行真实模型调用，不修改 active release。
+
+## 610. 收口持久化 Agent 恢复轨迹、保留删除与兼容（#162）
+
+**日期与范围**：2026-12-30。完成 Durable Agent 执行的跨切面收口：恢复事件进入
+轨迹、执行/工具/派生 checkpoint 的保留与账户删除、升级前 NULL 模式兼容和
+端到端故障回归；同步把契约状态更新为已实施。本轮不修改 active release。
+
+### 实现
+
+- Agent 恢复轨迹：
+  - 只有真实 worker 接管生成的
+    `PROGRESS.kind='agent_execution_recovery'` 映射为
+    `agent-trajectory-v1` 一条 `RECOVERY` 步骤；
+  - 该步骤只保存 `reason`、`resume_count`、状态和脱敏摘要；正常执行、
+    heartbeat、工具结果复用和 `CALL_IN_PROGRESS` 退避不生成恢复事件或额外步骤；
+  - 恢复事件字段固定为 `kind / schema_version / reason / resume_count`，
+    checkpoint ID、thread 名和 lease owner 不进入事件、轨迹或客户端协议。
+- 数据保留：
+  - `SUCCESSFUL_CHECKPOINTS` 清理改为同时删除 `run_id` 与所有派生
+    `agent:{agent_execution_id}` official checkpoint thread；
+  - `FAILED_CHECKPOINTS` 覆盖 `FAILED / EXPIRED / CANCELLED`，并同步删除
+    `run_tool_operation` 和 `run_agent_execution`；
+  - 成功仍为 30 天，失败/过期/取消仍为 7 天；`plan_checkpoint` 原保留行为不变。
+- 账户删除：
+  - cleaner 先按 `run_id` 收集全部派生 checkpoint thread，再清理官方
+    checkpoint、工具账本和执行记录，之后继续既有 result/profile/session 清理；
+  - 账户删除后无法从 `run_agent_execution`、`run_tool_operation` 或 official
+    checkpoint 表恢复 Agent 执行。
+- 兼容与文档：
+  - 验证升级前 `agent_execution_mode IS NULL` 的 RUNNING run 继续旧路径且不
+    创建 execution；新建 `EXPLAIN_RESULT` / `POLICY_QA` 使用 DURABLE；
+  - `docs/specs/durable-agent-execution.md` 标记为已实施并记录与初稿的实际差异；
+  - 新增 `docs/durable-agent-execution-runbook.md`，补充部署检查、SQL 定位、
+    稳定错误码、退避、保留删除和禁止操作；
+  - 更新 `docs/specs/README.md` 与 `docs/gap-analysis.md` 的 FR-07 状态。
+
+### 验证
+
+- `test_data_retention`、`test_data_deletion`、`test_agent_checkpoint`
+  PostgreSQL 组合回归 27 项通过；
+- `test_agent_trajectory` 11 项通过，覆盖正常路径无额外恢复步骤、真实接管
+  一条 `RECOVERY` 及无内部身份泄漏；
+- `test_report_explain_durable` 11 项、`test_policy_answer_durable` 10 项通过；
+- `test_readonly_inquiry_handoff` 14 项、
+  `test_readonly_inquiry_eval_failure_regressions` 27 项通过；
+- 最终定向 PostgreSQL 组合回归 71 项通过；
+- `make py-check py-test` 通过（838 项，51 项因未提供数据库 DSN 按设计跳过）；
+- 真实 PostgreSQL 与官方 `AsyncPostgresSaver` 覆盖执行创建、工具进行中/完成后、
+  模型返回后、最终 checkpoint 后发布前、并发接管、旧 lease epoch、取消/release、
+  `CALL_IN_PROGRESS / RECONCILIATION_REQUIRED` 和工具效果类别；不执行真实模型
+  调用，不修改 active release。

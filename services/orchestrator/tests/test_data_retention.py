@@ -791,6 +791,248 @@ class DataRetentionTests(RunLifecyclePostgresTest):
             },
         )
 
+    async def test_agent_execution_threads_follow_retention_windows(
+        self,
+    ):
+        from app.data_lifecycle import (
+            DataRetention,
+            SweepRetentionCommand,
+        )
+        from app.run_lifecycle import (
+            RunLifecycle,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="worker-retention-agent-cp",
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        cases = {
+            "recent-success": ("SUCCEEDED", 0, "COMPLETED"),
+            "expired-success": ("SUCCEEDED", 31, "COMPLETED"),
+            "recent-failed": ("FAILED", 0, "FAILED"),
+            "expired-failed": ("FAILED", 8, "FAILED"),
+            "recent-cancelled": ("CANCELLED", 0, "CANCELLED"),
+            "expired-cancelled": ("CANCELLED", 8, "CANCELLED"),
+        }
+        runs = {}
+        for suffix in cases:
+            receipt = await lifecycle.SubmitRun(
+                SubmitRunCommand(
+                    principal_id=f"principal-agent-{suffix}",
+                    session_id=None,
+                    task_kind="GENERATE_PLAN",
+                    input=StructuredProfileInput(
+                        province="湖南",
+                        application_year=2025,
+                        category="物理类",
+                        batch="本科批",
+                        score=600,
+                        subjects=("物理", "化学", "生物"),
+                    ),
+                    idempotency_key=f"agent-cp-{suffix}-{uuid4()}",
+                )
+            )
+            runs[suffix] = receipt
+
+        execution_ids = {}
+        agent_threads = {}
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                "CREATE TABLE checkpoints (thread_id TEXT NOT NULL)"
+            )
+            await conn.execute(
+                "CREATE TABLE checkpoint_blobs (thread_id TEXT NOT NULL)"
+            )
+            await conn.execute(
+                "CREATE TABLE checkpoint_writes (thread_id TEXT NOT NULL)"
+            )
+            for suffix, receipt in runs.items():
+                state, age_days, execution_status = cases[suffix]
+                execution_id = uuid4()
+                execution_ids[suffix] = execution_id
+                agent_threads[suffix] = f"agent:{execution_id}"
+                await conn.execute(
+                    """
+                    UPDATE run
+                    SET state = %s,
+                        terminal_reason = CASE
+                            WHEN %s = 'SUCCEEDED' THEN NULL
+                            ELSE %s
+                        END,
+                        agent_execution_mode = 'DURABLE',
+                        updated_at = NOW()
+                            - (%s * INTERVAL '1 day')
+                    WHERE run_id = %s
+                    """,
+                    (
+                        state,
+                        state,
+                        (
+                            "VALIDATION_FAILED"
+                            if state == "FAILED"
+                            else "CANCELLED_BY_USER"
+                        ),
+                        age_days,
+                        receipt.run_id,
+                    ),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO run_agent_execution (
+                        agent_execution_id, run_id, graph_name,
+                        graph_version, state_schema_version,
+                        input_sha256, result_version,
+                        checkpoint_thread_id, status,
+                        result_sha256, terminal_reason,
+                        completed_at, created_at
+                    ) VALUES (
+                        %s, %s, 'policy_answer_agent', 'v1',
+                        'agent-state-v1', %s, %s, %s, %s,
+                        %s, %s, NOW(),
+                        NOW() - INTERVAL '1 second'
+                    )
+                    """,
+                    (
+                        execution_id,
+                        receipt.run_id,
+                        "a" * 64,
+                        uuid4(),
+                        agent_threads[suffix],
+                        execution_status,
+                        (
+                            "b" * 64
+                            if execution_status == "COMPLETED"
+                            else None
+                        ),
+                        (
+                            None
+                            if execution_status == "COMPLETED"
+                            else (
+                                "VALIDATION_FAILED"
+                                if execution_status == "FAILED"
+                                else "CANCELLED_BY_USER"
+                            )
+                        ),
+                    ),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO run_tool_operation (
+                        agent_execution_id, operation_id,
+                        node_name, decision_round, call_ordinal,
+                        tool_name, tool_version, effect_class,
+                        request_hash, result_schema_version,
+                        result_payload, result_sha256, status,
+                        attempt_count, last_lease_epoch,
+                        completed_at
+                    ) VALUES (
+                        %s, %s, 'prepare', 0, 0,
+                        'search_bound_policy', 'v1', 'READ_ONLY',
+                        %s, 'report-fact-bundle-v1',
+                        '{}'::jsonb, %s, 'SUCCEEDED',
+                        1, 1, NOW() + INTERVAL '1 second'
+                    )
+                    """,
+                    (
+                        execution_id,
+                        uuid4().hex * 2,
+                        uuid4().hex * 2,
+                        "c" * 64,
+                    ),
+                )
+                for thread_id in (
+                    str(receipt.run_id),
+                    agent_threads[suffix],
+                ):
+                    await conn.execute(
+                        "INSERT INTO checkpoints (thread_id) VALUES (%s)",
+                        (thread_id,),
+                    )
+                    await conn.execute(
+                        "INSERT INTO checkpoint_blobs (thread_id) VALUES (%s)",
+                        (thread_id,),
+                    )
+                    await conn.execute(
+                        "INSERT INTO checkpoint_writes (thread_id) VALUES (%s)",
+                        (thread_id,),
+                    )
+        finally:
+            await conn.close()
+
+        receipt = await DataRetention(self.dsn).SweepExpiredData(
+            SweepRetentionCommand(policy_version="m5b-retention-v1")
+        )
+
+        self.assertEqual(receipt.status, "COMPLETED")
+        conn = await self._connect()
+        try:
+            checkpoints = await (
+                await conn.execute(
+                    "SELECT thread_id FROM checkpoints"
+                )
+            ).fetchall()
+            executions = await (
+                await conn.execute(
+                    """
+                    SELECT run_id
+                    FROM run_agent_execution
+                    """
+                )
+            ).fetchall()
+            operations = await (
+                await conn.execute(
+                    """
+                    SELECT agent_execution_id
+                    FROM run_tool_operation
+                    """
+                )
+            ).fetchall()
+        finally:
+            await conn.close()
+        expected_recent_runs = {
+            runs["recent-success"].run_id,
+            runs["recent-failed"].run_id,
+            runs["recent-cancelled"].run_id,
+        }
+        expected_threads = {
+            *(
+                str(value)
+                for value in expected_recent_runs
+            ),
+            *(
+                agent_threads[key]
+                for key in (
+                    "recent-success",
+                    "recent-failed",
+                    "recent-cancelled",
+                )
+            ),
+        }
+        self.assertEqual(
+            {row["thread_id"] for row in checkpoints},
+            expected_threads,
+        )
+        self.assertEqual(
+            {row["run_id"] for row in executions},
+            expected_recent_runs,
+        )
+        self.assertEqual(
+            {row["agent_execution_id"] for row in operations},
+            {
+                execution_ids[key]
+                for key in (
+                    "recent-success",
+                    "recent-failed",
+                    "recent-cancelled",
+                )
+            },
+        )
+
     async def test_provider_ledger_is_deidentified_after_180_days(self):
         from app.data_lifecycle import DataRetention, SweepRetentionCommand
         from app.run_lifecycle import (

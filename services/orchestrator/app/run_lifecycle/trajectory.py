@@ -521,10 +521,25 @@ def build_agent_trajectory(
     )
     for event in ordered_events:
         payload = event.get("payload")
-        if (
-            not isinstance(payload, Mapping)
-            or payload.get("kind") != "report_explain_tool_trace"
-        ):
+        if not isinstance(payload, Mapping):
+            continue
+        if payload.get("kind") == "agent_execution_recovery":
+            append_step(
+                kind="RECOVERY",
+                actor="RUNTIME",
+                argument_summary={
+                    "reason": str(
+                        payload.get("reason")
+                        or "WORKER_TAKEOVER"
+                    ),
+                    "resume_count": int(
+                        payload.get("resume_count") or 0
+                    ),
+                },
+                status="RECOVERED",
+            )
+            continue
+        if payload.get("kind") != "report_explain_tool_trace":
             continue
         next_no = len(steps) + 1
         step = _step_from_trace_event(

@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | 设计已确认；待实施 |
+| 状态 | 已实施（v0.1） |
 | 上游 | [PRD FR-07/FR-20/FR-28](../prd.md)、[ADR-0002](../adr/0002-langgraph-official-postgres-saver.md)、[ADR-0130](../adr/0130-controlled-readonly-inquiry-agent.md)、[ADR-0135](../adr/0135-durable-agent-execution-and-tool-idempotency.md) |
 | 关联 | [Run Lifecycle Contract](./run-lifecycle.md)、[Controlled Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Security and Retention Contract](./security-retention-contract.md) |
 
@@ -437,3 +437,27 @@ lease 换人。
 - 新增用户可见 Agent 中断或新的澄清流程；
 - 在恢复时重新规划或改变原模型计划；
 - 改变报告解释、政策问答、候选、概率、资格或结果格式。
+
+## 16. 实施记录
+
+截至 2026-12-30，本契约已按 `#158`～`#162` 完成：
+
+- `migrations/159_durable_agent_execution.sql` 提供执行模式、执行记录和工具操作
+  账本；
+- `agent_execution.py` / `agent_execution_store.py` 提供执行身份、JSON 契约、
+  工具注册与状态仓库；
+- `agent_checkpoint.py` 提供官方 `AsyncPostgresSaver` 的事务化 lease fencing、
+  heartbeat 和 `CALL_IN_PROGRESS` 有界退避；
+- `report_explain_durable.py` 实现报告解释五节点图，`policy_answer_durable.py`
+  实现政策问答三节点图。确定性短路仍保留同名图节点，只条件跳过后继模型/工具
+  阶段；
+- 新建 `EXPLAIN_RESULT` / `POLICY_QA` run 写 `DURABLE`；升级前 `NULL` run
+  继续使用原临时路径；
+- 执行记录到达 `COMPLETED` 时发布重放只校验 run/release/lease 与取消状态，
+  不再要求 execution 保持 `ACTIVE`，也不会重跑 Plan/Tools/Answer；
+- 真实 worker 接管事件映射到 `agent-trajectory-v1` 的 `RECOVERY` 步骤；
+- 数据保留与账户删除同时覆盖 `run_id` 和全部派生
+  `agent:{agent_execution_id}` checkpoint thread。
+
+运维排查与恢复约束见
+[Durable Agent Execution Runbook](../durable-agent-execution-runbook.md)。

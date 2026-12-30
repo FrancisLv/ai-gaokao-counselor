@@ -52,7 +52,43 @@ class PostgresPrincipalDataCleaner:
         session_ids = tuple(str(value) for value in context.session_ids)
         run_ids = tuple(str(value) for value in context.run_ids)
 
-        await delete_official_checkpoints(conn, list(run_ids))
+        executions = await (
+            await conn.execute(
+                """
+                SELECT agent_execution_id,
+                       checkpoint_thread_id
+                FROM run_agent_execution
+                WHERE run_id = ANY(%s::uuid[])
+                """,
+                (list(run_ids),),
+            )
+        ).fetchall()
+        execution_ids = [
+            row["agent_execution_id"]
+            for row in executions
+        ]
+        thread_ids = [
+            *run_ids,
+            *(
+                str(row["checkpoint_thread_id"])
+                for row in executions
+            ),
+        ]
+        await delete_official_checkpoints(conn, thread_ids)
+        await conn.execute(
+            """
+            DELETE FROM run_tool_operation
+            WHERE agent_execution_id = ANY(%s::uuid[])
+            """,
+            (execution_ids,),
+        )
+        await conn.execute(
+            """
+            DELETE FROM run_agent_execution
+            WHERE run_id = ANY(%s::uuid[])
+            """,
+            (list(run_ids),),
+        )
         await delete_published_result_chain(conn, list(run_ids))
         await conn.execute(
             """

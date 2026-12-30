@@ -278,6 +278,81 @@ class AgentTrajectoryTests(unittest.TestCase):
         ):
             verify_agent_trajectory(tampered_semantic)
 
+    def test_real_worker_takeover_maps_to_one_recovery_step(self):
+        from app.run_lifecycle.trajectory import (
+            build_agent_trajectory,
+            verify_agent_trajectory,
+        )
+
+        run = {
+            "run_id": "run-1",
+            "session_id": "session-1",
+            "result_version": "result-1",
+            "release_id": "rel-1",
+            "parent_result_version": "",
+            "state": "SUCCEEDED",
+            "stage": "POLICY_ANSWER_READY",
+            "terminal_reason": "",
+            "result_kind": "POLICY_ANSWER",
+            "runtime_resolution": {
+                "effective_mode": "POLICY_QA",
+                "resolver_version": "readonly-inquiry-routing-v1",
+            },
+        }
+        recovery_event = {
+            "event_seq": 2,
+            "payload": {
+                "kind": "agent_execution_recovery",
+                "schema_version": 1,
+                "reason": "WORKER_TAKEOVER",
+                "resume_count": 1,
+            },
+        }
+        tool_event = {
+            "event_seq": 3,
+            "payload": self._trace().event_payload(
+                principal_id="eval:test",
+                run_id="run-1",
+                step_no=1,
+            ),
+        }
+
+        trajectory = build_agent_trajectory(
+            run=run,
+            events=[tool_event],
+            result_payload={"status": "ANSWERED"},
+        )
+        self.assertNotIn(
+            "RECOVERY",
+            [step["kind"] for step in trajectory["steps"]],
+        )
+
+        recovered = build_agent_trajectory(
+            run=run,
+            events=[recovery_event, tool_event],
+            result_payload={"status": "ANSWERED"},
+        )
+        verify_agent_trajectory(recovered)
+        recovery_steps = [
+            step
+            for step in recovered["steps"]
+            if step["kind"] == "RECOVERY"
+        ]
+        self.assertEqual(len(recovery_steps), 1)
+        self.assertEqual(
+            recovery_steps[0]["argument_summary"],
+            {
+                "reason": "WORKER_TAKEOVER",
+                "resume_count": 1,
+            },
+        )
+        encoded = json.dumps(
+            recovered,
+            ensure_ascii=False,
+        )
+        self.assertNotIn("checkpoint_thread_id", encoded)
+        self.assertNotIn("lease_owner", encoded)
+
     def test_trajectory_datasets_build_contract_stub_eval_runs(self):
         from dataclasses import replace
 

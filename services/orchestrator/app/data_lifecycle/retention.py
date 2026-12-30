@@ -207,7 +207,11 @@ class DataRetention:
             )
         if policy["resource_kind"] == "FAILED_CHECKPOINTS":
             return await self._delete_checkpoints(
-                terminal_states=("FAILED", "EXPIRED"),
+                terminal_states=(
+                    "FAILED",
+                    "EXPIRED",
+                    "CANCELLED",
+                ),
                 cutoff=now - timedelta(days=policy["retention_days"]),
             )
         if policy["resource_kind"] == "PROVIDER_LEDGER":
@@ -453,7 +457,50 @@ class DataRetention:
                 return 0
             run_ids = [str(row["run_id"]) for row in rows]
             session_ids = [row["session_id"] for row in rows]
-            affected = await delete_official_checkpoints(conn, run_ids)
+            executions = await (
+                await conn.execute(
+                    """
+                    SELECT agent_execution_id,
+                           checkpoint_thread_id
+                    FROM run_agent_execution
+                    WHERE run_id = ANY(%s::uuid[])
+                    """,
+                    (run_ids,),
+                )
+            ).fetchall()
+            execution_ids = [
+                row["agent_execution_id"]
+                for row in executions
+            ]
+            thread_ids = [
+                *run_ids,
+                *(
+                    str(row["checkpoint_thread_id"])
+                    for row in executions
+                ),
+            ]
+            affected = await delete_official_checkpoints(
+                conn,
+                thread_ids,
+            )
+            tool_result = await conn.execute(
+                """
+                DELETE FROM run_tool_operation
+                WHERE agent_execution_id = ANY(%s::uuid[])
+                """,
+                (execution_ids,),
+            )
+            execution_result = await conn.execute(
+                """
+                DELETE FROM run_agent_execution
+                WHERE run_id = ANY(%s::uuid[])
+                """,
+                (run_ids,),
+            )
+            affected += (
+                tool_result.rowcount
+                + execution_result.rowcount
+            )
             plan_result = await conn.execute(
                 """
                 DELETE FROM plan_checkpoint

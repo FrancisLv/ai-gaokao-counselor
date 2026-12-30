@@ -294,6 +294,8 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
                 idempotency_key=f"delete-data-submit-{uuid4()}",
             )
         )
+        execution_id = uuid4()
+        agent_thread_id = f"agent:{execution_id}"
         conn = await self._connect()
         try:
             profile_version = uuid4()
@@ -339,6 +341,80 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
                     '{"profile":{"vision":"色弱"}}',
                 ),
             )
+            await conn.execute(
+                "CREATE TABLE checkpoints (thread_id TEXT NOT NULL)"
+            )
+            await conn.execute(
+                "CREATE TABLE checkpoint_blobs (thread_id TEXT NOT NULL)"
+            )
+            await conn.execute(
+                "CREATE TABLE checkpoint_writes (thread_id TEXT NOT NULL)"
+            )
+            await conn.execute(
+                """
+                UPDATE run
+                SET agent_execution_mode = 'DURABLE'
+                WHERE run_id = %s
+                """,
+                (submitted.run_id,),
+            )
+            await conn.execute(
+                """
+                INSERT INTO run_agent_execution (
+                    agent_execution_id, run_id, graph_name,
+                    graph_version, state_schema_version,
+                    input_sha256, result_version,
+                    checkpoint_thread_id, status
+                ) VALUES (
+                    %s, %s, 'policy_answer_agent', 'v1',
+                    'agent-state-v1', %s, %s, %s, 'ACTIVE'
+                )
+                """,
+                (
+                    execution_id,
+                    submitted.run_id,
+                    "a" * 64,
+                    uuid4(),
+                    agent_thread_id,
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO run_tool_operation (
+                    agent_execution_id, operation_id,
+                    node_name, decision_round, call_ordinal,
+                    tool_name, tool_version, effect_class,
+                    request_hash, result_schema_version,
+                    status, attempt_count, last_lease_epoch
+                ) VALUES (
+                    %s, %s, 'prepare', 0, 0,
+                    'search_bound_policy', 'v1', 'READ_ONLY',
+                    %s, 'report-fact-bundle-v1',
+                    'IN_PROGRESS', 1, 1
+                )
+                """,
+                (
+                    execution_id,
+                    uuid4().hex * 2,
+                    uuid4().hex * 2,
+                ),
+            )
+            for thread_id in (
+                str(submitted.run_id),
+                agent_thread_id,
+            ):
+                await conn.execute(
+                    "INSERT INTO checkpoints (thread_id) VALUES (%s)",
+                    (thread_id,),
+                )
+                await conn.execute(
+                    "INSERT INTO checkpoint_blobs (thread_id) VALUES (%s)",
+                    (thread_id,),
+                )
+                await conn.execute(
+                    "INSERT INTO checkpoint_writes (thread_id) VALUES (%s)",
+                    (thread_id,),
+                )
             await conn.execute(
                 """
                 INSERT INTO principal_global_health_prerequisite_transition (
@@ -391,6 +467,20 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
                         (SELECT count(*) FROM profile_revision WHERE session_id = %s) AS profiles,
                         (SELECT count(*) FROM run_event WHERE run_id = %s) AS events,
                         (SELECT count(*) FROM plan_checkpoint WHERE session_id = %s) AS checkpoints,
+                        (
+                            SELECT count(*)
+                            FROM run_agent_execution
+                            WHERE run_id = %s
+                        ) AS agent_executions,
+                        (
+                            SELECT count(*)
+                            FROM run_tool_operation
+                            WHERE agent_execution_id = %s
+                        ) AS tool_operations,
+                        (
+                            SELECT count(*)
+                            FROM checkpoints
+                        ) AS official_checkpoints,
                         (SELECT count(*) FROM release WHERE release_id = %s) AS releases,
                         (
                             SELECT count(*)
@@ -407,6 +497,8 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
                         submitted.session_id,
                         submitted.run_id,
                         submitted.session_id,
+                        submitted.run_id,
+                        execution_id,
                         release_id,
                         "principal-private-data",
                         "principal-private-data",
@@ -445,6 +537,12 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
         self.assertEqual(counts["profiles"], 0)
         self.assertEqual(counts["events"], 0)
         self.assertEqual(counts["checkpoints"], 0)
+        self.assertEqual(counts["agent_executions"], 0)
+        self.assertEqual(counts["tool_operations"], 0)
+        self.assertEqual(
+            counts["official_checkpoints"],
+            0,
+        )
         self.assertEqual(counts["releases"], 1)
         self.assertEqual(counts["health_states"], 0)
         self.assertEqual(counts["health_transitions"], 0)

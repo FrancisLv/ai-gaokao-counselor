@@ -614,6 +614,15 @@ class AgentCheckpointTests(RunLifecyclePostgresTest):
             events[-1]["payload"]["resume_count"],
             1,
         )
+        self.assertEqual(
+            set(events[-1]["payload"]),
+            {
+                "kind",
+                "schema_version",
+                "reason",
+                "resume_count",
+            },
+        )
 
     async def test_durable_claim_rejects_missing_and_incompatible_checkpoint(
         self,
@@ -893,10 +902,14 @@ class AgentCheckpointTests(RunLifecyclePostgresTest):
 
     async def test_legacy_null_mode_claim_keeps_old_path(self):
         _release_id, run_id, _lease = await self._seed_run(
-            state="QUEUED",
+            state="RUNNING",
             mode=None,
-            lease_owner=None,
-            lease_epoch=0,
+            lease_owner="worker-pre-upgrade",
+            lease_epoch=1,
+            lease_expires_at=(
+                datetime.now(timezone.utc)
+                - timedelta(seconds=1)
+            ),
         )
         lifecycle = RunLifecycle(
             self.dsn,
