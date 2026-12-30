@@ -19898,3 +19898,4 @@ make versioned-release-activate-readonly \
 - 报告解释评测契约回归通过；
 - 多专业组学校澄清 PostgreSQL 回归通过；
 - `make py-check py-test` 通过（834 项，50 项测试库用例按环境跳过）。
+- 已确认无 `QUEUED`/`RUNNING` 任务后重启 orchestrator；`9100` 端口恢复监听。
