@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 import json
-from time import perf_counter
+from time import perf_counter, time_ns
 from typing import Any, TypedDict
 from uuid import UUID
 
@@ -46,6 +46,10 @@ from app.run_lifecycle.report_explain_contract import (
     OVERVIEW_TOOL_NAME,
     POLICY_SEARCH_TOOL_NAME,
     report_explain_prompt_contract,
+)
+from app.observability import (
+    emit_agent_tool_span,
+    trace_agent_node,
 )
 from rag.policy_retrieval import sanitize_policy_search_query
 
@@ -285,6 +289,8 @@ class _DurableReportToolLedger:
         execution: AgentExecutionRecord,
         lease: RunLeaseFence,
         release_id: str,
+        principal_id: str,
+        run_id: str,
         overview_tool: rea.ReportOverviewTool,
         candidate_tool: rea.ReportCandidateTool,
         policy_tool: rea.ReportPolicyTool,
@@ -294,6 +300,8 @@ class _DurableReportToolLedger:
         self._execution = execution
         self._lease = lease
         self._release_id = release_id
+        self._principal_id = principal_id
+        self._run_id = run_id
         self._overview_tool = overview_tool
         self._candidate_tool = candidate_tool
         self._policy_tool = policy_tool
@@ -427,6 +435,7 @@ class _DurableReportToolLedger:
         if not should_execute:
             return self._decode_operation(operation)
 
+        started_ns = time_ns()
         try:
             payload = await runner()
         except rea.ReportExplainRejected as exc:
@@ -459,6 +468,21 @@ class _DurableReportToolLedger:
                     error_code=error_code,
                 )
             )
+        emit_agent_tool_span(
+            tool_name=request.tool.tool_name,
+            effect_class=request.tool.effect_class,
+            status=completed.status,
+            error_code=str(completed.error_code or ""),
+            start_time_ns=started_ns,
+            arguments=dict(request.arguments),
+            principal_id=self._principal_id,
+            run_id=self._run_id,
+            query_origin=(
+                "DETERMINISTIC_BOUND"
+                if call.name == POLICY_SEARCH_TOOL_NAME
+                else ""
+            ),
+        )
         return self._decode_operation(completed)
 
     def _decode_operation(
@@ -708,6 +732,8 @@ async def run_durable_report_explanation(
         execution=execution,
         lease=lease,
         release_id=release_id,
+        principal_id=principal_id,
+        run_id=str(run_id),
         overview_tool=overview_tool,
         candidate_tool=candidate_tool,
         policy_tool=policy_tool,
@@ -794,6 +820,10 @@ async def run_durable_report_explanation(
             query_origin=query_origin,
         )
 
+    @trace_agent_node(
+        AGENT_GRAPH_REPORT_EXPLANATION,
+        "prepare",
+    )
     async def prepare_node(
         state: _DurableReportState,
     ) -> _DurableReportState:
@@ -1353,6 +1383,10 @@ async def run_durable_report_explanation(
             ],
         }
 
+    @trace_agent_node(
+        AGENT_GRAPH_REPORT_EXPLANATION,
+        "plan",
+    )
     async def plan_node(
         state: _DurableReportState,
     ) -> _DurableReportState:
@@ -1580,6 +1614,10 @@ async def run_durable_report_explanation(
             ],
         }
 
+    @trace_agent_node(
+        AGENT_GRAPH_REPORT_EXPLANATION,
+        "execute_tools",
+    )
     async def execute_tools_node(
         state: _DurableReportState,
     ) -> _DurableReportState:
@@ -1764,6 +1802,10 @@ async def run_durable_report_explanation(
             ],
         }
 
+    @trace_agent_node(
+        AGENT_GRAPH_REPORT_EXPLANATION,
+        "compose_answer",
+    )
     async def compose_answer_node(
         state: _DurableReportState,
     ) -> _DurableReportState:
@@ -2185,6 +2227,10 @@ async def run_durable_report_explanation(
             "result_payload": payload,
         }
 
+    @trace_agent_node(
+        AGENT_GRAPH_REPORT_EXPLANATION,
+        "finalize",
+    )
     async def finalize_node(
         state: _DurableReportState,
     ) -> _DurableReportState:

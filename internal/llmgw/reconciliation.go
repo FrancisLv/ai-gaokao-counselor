@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	llmgwdb "github.com/choucisan/ai-gaokao-counselor/internal/llmgw/dbgen"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
 )
 
 type ReconciliationOutcome string
@@ -51,24 +52,32 @@ type ReconciliationResult struct {
 }
 
 type Reconciler struct {
-	pool *pgxpool.Pool
-	now  func() time.Time
+	pool    *pgxpool.Pool
+	now     func() time.Time
+	metrics *obs.RuntimeMetrics
 }
 
 func NewReconciler(pool *pgxpool.Pool) *Reconciler {
-	return &Reconciler{pool: pool, now: time.Now}
+	return &Reconciler{
+		pool:    pool,
+		now:     time.Now,
+		metrics: obs.DefaultMetrics(),
+	}
 }
 
 type reconciliationRow struct {
 	logicalCallPK       string
 	logicalCallID       string
 	ledgerEntryID       string
+	logicalRole         string
 	logicalStatus       string
 	logicalReservedCost int64
 	logicalReservedTok  int64
 	budgetScopeID       string
 	attemptStatus       string
 	attemptNo           int32
+	modelID             string
+	provider            string
 	attemptReservedCost int64
 	attemptReservedTok  int64
 	attemptErrorCode    string
@@ -335,6 +344,31 @@ func (r *Reconciler) Reconcile(
 			codes.Internal, 500, "INTERNAL", "提交对账事务失败",
 		)
 	}
+	if r.metrics != nil {
+		if result.CostMicroUSD > 0 {
+			r.metrics.LLMProviderCost(
+				ctx,
+				row.logicalRole,
+				row.modelID,
+				row.provider,
+				result.CostMicroUSD,
+			)
+		}
+		if request.Outcome == ReconciliationNoCharge ||
+			attemptState != "PENDING_RECONCILIATION" {
+			reason := strings.TrimSpace(
+				row.attemptErrorCode,
+			)
+			if reason == "" {
+				reason = ReasonReconciliation
+			}
+			r.metrics.AdjustLLMReconciliationPending(
+				ctx,
+				reason,
+				-1,
+			)
+		}
+	}
 	return result, nil
 }
 
@@ -390,12 +424,15 @@ func loadReconciliationRow(
 		logicalCallPK:       result.CallLogicalCallPk,
 		logicalCallID:       result.LogicalCallID,
 		ledgerEntryID:       result.CallLedgerEntryID,
+		logicalRole:         result.LogicalRole,
 		logicalStatus:       result.LogicalStatus,
 		logicalReservedCost: result.LogicalReservedCost,
 		logicalReservedTok:  result.LogicalReservedTokens,
 		budgetScopeID:       result.CallBudgetScopeID,
 		attemptStatus:       result.AttemptStatus,
 		attemptNo:           result.AttemptNo,
+		modelID:             result.ModelID,
+		provider:            result.Provider,
 		attemptReservedCost: result.AttemptReservedCost,
 		attemptReservedTok:  result.AttemptReservedTokens,
 		attemptErrorCode:    result.AttemptErrorCode,

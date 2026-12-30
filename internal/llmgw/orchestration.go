@@ -14,6 +14,31 @@ func (s *Service) executeGovernedCall(
 	req *llmgwv1.ChatRequest,
 	observer callObserver,
 ) (*llmgwv1.ChatResponse, error) {
+	role := ""
+	if req != nil {
+		role = req.GetRole()
+	}
+	ctx, span := s.startLogicalCallSpan(ctx, role)
+	response, err := s.executeGovernedCallImpl(
+		ctx,
+		req,
+		observer,
+	)
+	s.finishLogicalCallSpan(
+		ctx,
+		span,
+		role,
+		response,
+		err,
+	)
+	return response, err
+}
+
+func (s *Service) executeGovernedCallImpl(
+	ctx context.Context,
+	req *llmgwv1.ChatRequest,
+	observer callObserver,
+) (*llmgwv1.ChatResponse, error) {
 	principalID, err := requirePrincipal(ctx)
 	if err != nil {
 		return nil, err

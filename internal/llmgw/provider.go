@@ -22,6 +22,8 @@ type ProviderMessage struct {
 type ProviderRequest struct {
 	LogicalCallID   string
 	AttemptID       string
+	AttemptNo       int32
+	ModelRole       string
 	Model           string
 	Provider        string
 	Messages        []ProviderMessage

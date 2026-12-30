@@ -97,6 +97,13 @@ func (s *Service) settleCall(
 	if err := tx.Commit(ctx); err != nil {
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "提交预算结算失败")
 	}
+	s.recordProviderCost(
+		ctx,
+		prepared.role,
+		prepared.selected.modelID,
+		prepared.selected.provider,
+		actualCostMicroUSD,
+	)
 	s.storeResultCache(prepared, result)
 	attempts, err := s.loadAttemptSummaries(ctx, prepared.logicalCallPK)
 	if err != nil {
@@ -340,6 +347,13 @@ func (s *Service) markBudgetOverrun(
 	if err := tx.Commit(ctx); err != nil {
 		return newStableError(codes.Internal, 500, "INTERNAL", "提交预算超限封锁失败")
 	}
+	s.recordProviderCost(
+		ctx,
+		prepared.role,
+		prepared.selected.modelID,
+		prepared.selected.provider,
+		actualCostMicroUSD,
+	)
 	return newStableError(
 		codes.ResourceExhausted, 429, ReasonBudgetOverrun,
 		"调用实际用量超过预算预留，已停止该作用域的后续模型调用",
@@ -401,6 +415,11 @@ func (s *Service) markProviderUnknownWithReason(
 	if err := tx.Commit(persistenceCtx); err != nil {
 		return newStableError(codes.Internal, 500, "INTERNAL", "提交待对账状态失败")
 	}
+	s.adjustReconciliationPending(
+		context.WithoutCancel(persistenceCtx),
+		errorCode,
+		1,
+	)
 	message := "供应商请求可能已计费，预算预留保持待对账"
 	if errorCode == ReasonProviderTimeout {
 		message = "供应商请求超时且费用未知，预算预留保持待对账"

@@ -20725,3 +20725,53 @@ release。
   跳过；
 - 真实 PostgreSQL 生命周期组合回归 50 项通过，覆盖
   `test_run_observability`、submit、lease、profile 与全量迁移。
+
+## 614. 实现核心运行 Span 与低基数 Metrics
+
+**日期与范围**：2026-12-30。实施 `#165`，把运行时可观测性契约接入
+RunLifecycle、DURABLE Agent、Algo 与 LLM Gateway 的真实执行路径；不新增商业
+可观测依赖，不修改 active release 或业务结果结构。
+
+### 实现
+
+- RunLifecycle 增加 `run.submit`、`run.claim`、`run.process`、`run.recover`
+  和 `run.publish`。submit 固化的 OTel 身份现在直接来自 `run.submit` Span；
+  worker 接管创建独立 `run.recover` Span，并以 Span Link 指向上一 attempt，
+  实际执行 `run.process` 作为其子 Span。
+- 统一记录 run 受理、终态、排队等待和主动执行耗时。`_park_claim`、
+  lease 超时、取消、过期、数据版本失效和成功发布均在真实状态提交位置计数；
+  `CALL_IN_PROGRESS` 退避不会把 attempt Span 错写成成功。
+- DURABLE 报告解释与政策问答图节点接入
+  `agent.node` 和 `agent_node_duration_seconds`；工具账本终态接入
+  `agent.tool` 与 `agent_tool_calls_total`。工具参数不写原文，先复用
+  `agent-trajectory-v1` 的 `sanitize_tool_arguments`，再仅写摘要 SHA-256 和
+  字节数。
+- 报告解释模型 adapter 增加 `agent.model_call`；LLM Gateway 增加
+  `llm.logical_call`、`llm.provider_attempt` 和
+  `llm.provider.request`，只记录角色、模型、provider、attempt、token、
+  费用、状态与耗时，不记录 Prompt、回答、请求正文或密钥。
+- Algo service 增加 `algo.rpc` Span，与 gRPC 自动传播的 server/client Span
+  形成跨服务链路；错误仅写稳定 reason。
+- Go 与 Python 实现契约中的 13 个指标及统一的封闭标签归一化。指标入口固定
+  标签键，未知枚举归并为 `other`，禁止 run/session/principal 等高基数标签。
+- LLM Gateway 费用只在成功结算、被拒输出结算、预算超跑终态或显式对账计费
+  后累加，缓存命中、幂等重放和预算预占不重复计费。
+- `llm_reconciliation_pending` 使用同步 Gauge；LLM Gateway 启动后每 15 秒按
+  `llm_provider_attempt` 权威状态替换进程内 gauge，手工对账也会立即调整，
+  避免只依赖进程内增减而漂移。
+- 修复了一个 Span 状态覆盖问题：Python OTel 的 `OK` 是终态，不能先写
+  `OK` 再写错误；当前仅在正常结束时写 `OK`，已知 `CALL_IN_PROGRESS` 等
+  错误会保留 `ERROR` 与稳定错误码。
+
+### 验证
+
+- Go 单元测试覆盖全部指标名、封闭标签、LLM logical/attempt/request Span
+  父子关系、稳定错误状态、Algo Span 和敏感正文不进入 Span；
+- LLM Gateway 真实 PostgreSQL 集成测试验证缓存命中与幂等重放后费用指标只记
+  一次，预算拒绝返回稳定原因并递增一次拒绝指标；
+- Python 单元测试覆盖 run publish、DURABLE Agent 节点、工具摘要复用
+  `agent-trajectory-v1`、`CALL_IN_PROGRESS` 状态和敏感异常文本不进入事件；
+- 真实 PostgreSQL 回归覆盖 run trace 链、恢复 Span Link、旧 lease fencing，
+  以及 22 项 DURABLE 报告解释/政策问答测试；
+- `make build && make check test`、`make py-check py-test` 与 sqlc 一致性检查
+  通过。

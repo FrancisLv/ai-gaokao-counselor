@@ -26,7 +26,11 @@ func (s *Service) executeProviderAttempts(
 		}
 
 		providerCtx, cancel := context.WithTimeout(ctx, prepared.providerRequest.Timeout)
-		providerResponse, providerErr := s.provider.Chat(providerCtx, prepared.providerRequest)
+		providerResponse, providerErr := s.callProviderAttempt(
+			providerCtx,
+			prepared,
+			int32(candidateIndex+1),
+		)
 		cancel()
 		if providerErr != nil {
 			if observer != nil && ctx.Err() != nil &&

@@ -10,6 +10,11 @@ from uuid import uuid4
 
 from langgraph.graph import END, StateGraph
 from langgraph.errors import NodeCancelledError
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 from psycopg.types.json import Jsonb
 
 from app.run_lifecycle import (
@@ -683,6 +688,67 @@ class DurableReportExplanationTests(
         self.assertEqual(
             revoked.exception.reason,
             "RELEASE_REVOKED",
+        )
+
+    async def test_durable_graph_emits_node_and_tool_spans(self):
+        seeded = await self._seed_execution()
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("durable-report-test")
+        self.addCleanup(provider.shutdown)
+
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
+        ):
+            await self._explain(
+                seeded,
+                _CachedReportModel(),
+            )
+
+        spans = exporter.get_finished_spans()
+        node_spans = [
+            span
+            for span in spans
+            if span.name == "agent.node"
+        ]
+        tool_spans = [
+            span
+            for span in spans
+            if span.name == "agent.tool"
+        ]
+        self.assertEqual(len(tool_spans), 1)
+        self.assertEqual(
+            tool_spans[0].attributes["tool_name"],
+            "get_report_overview",
+        )
+        self.assertEqual(
+            tool_spans[0].attributes["tool_status"],
+            "SUCCEEDED",
+        )
+        self.assertEqual(
+            set(
+                span.attributes["node_name"]
+                for span in node_spans
+            ),
+            {
+                "prepare",
+                "plan",
+                "execute_tools",
+                "compose_answer",
+                "finalize",
+            },
+        )
+        self.assertTrue(
+            all(
+                span.attributes["graph_name"]
+                == AGENT_GRAPH_REPORT_EXPLANATION
+                for span in node_spans
+            )
+        )
+        self.assertTrue(
+            all(not span.events for span in spans)
         )
 
     async def test_service_uses_durable_mode_and_one_result_version(

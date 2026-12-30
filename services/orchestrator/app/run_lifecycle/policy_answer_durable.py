@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import date
 import json
-from time import perf_counter
+from time import perf_counter, time_ns
 from typing import Any, TypedDict
 from uuid import UUID
 
@@ -44,6 +44,10 @@ from app.run_lifecycle.readonly_inquiry import (
     EFFECTIVE_MODE_POLICY_QA,
     ReadonlyInquiryResolution,
 )
+from app.observability import (
+    emit_agent_tool_span,
+    trace_agent_node,
+)
 from app.run_lifecycle.report_explain_contract import (
     CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
 )
@@ -77,12 +81,16 @@ class _DurablePolicyToolLedger:
         execution: AgentExecutionRecord,
         lease: RunLeaseFence,
         release_id: str,
+        principal_id: str,
+        run_id: str,
         policy_tool: rea.ReportPolicyTool,
     ) -> None:
         self._dsn = dsn
         self._execution = execution
         self._lease = lease
         self._release_id = release_id
+        self._principal_id = principal_id
+        self._run_id = run_id
         self._policy_tool = policy_tool
         self._registry = default_agent_tool_registry()
         self._repository = AgentExecutionRepository()
@@ -153,6 +161,7 @@ class _DurablePolicyToolLedger:
                 )
             )
         if should_execute:
+            started_ns = time_ns()
             started = perf_counter()
             try:
                 outcome = await self._policy_tool.search(call)
@@ -223,6 +232,19 @@ class _DurablePolicyToolLedger:
                         error_code=error_code,
                     )
                 )
+            emit_agent_tool_span(
+                tool_name=request.tool.tool_name,
+                effect_class=request.tool.effect_class,
+                status=completed.status,
+                error_code=str(
+                    completed.error_code or ""
+                ),
+                start_time_ns=started_ns,
+                arguments=dict(request.arguments),
+                principal_id=self._principal_id,
+                run_id=self._run_id,
+                query_origin="USER_ORIGINAL",
+            )
         else:
             completed = operation
         return self._decode_operation(completed)
@@ -405,6 +427,8 @@ async def run_durable_policy_answer(
         execution=execution,
         lease=lease,
         release_id=release_id,
+        principal_id=principal_id,
+        run_id=str(run_id),
         policy_tool=policy_tool,
     )
     call = rea.ReportToolCall(
@@ -414,6 +438,10 @@ async def run_durable_policy_answer(
         },
     )
 
+    @trace_agent_node(
+        AGENT_GRAPH_POLICY_ANSWER,
+        "prepare",
+    )
     async def prepare_node(
         state: _DurablePolicyAnswerState,
     ) -> _DurablePolicyAnswerState:
@@ -468,6 +496,10 @@ async def run_durable_policy_answer(
             ),
         }
 
+    @trace_agent_node(
+        AGENT_GRAPH_POLICY_ANSWER,
+        "compose_answer",
+    )
     async def compose_answer_node(
         state: _DurablePolicyAnswerState,
     ) -> _DurablePolicyAnswerState:
@@ -824,6 +856,10 @@ async def run_durable_policy_answer(
             )
         }
 
+    @trace_agent_node(
+        AGENT_GRAPH_POLICY_ANSWER,
+        "finalize",
+    )
     async def finalize_node(
         state: _DurablePolicyAnswerState,
     ) -> _DurablePolicyAnswerState:

@@ -67,6 +67,8 @@ func (s *Service) reserveCall(
 	prepared.providerRequest = ProviderRequest{
 		LogicalCallID:   req.LogicalCallID,
 		AttemptID:       prepared.attemptID,
+		AttemptNo:       1,
+		ModelRole:       req.Role,
 		Model:           prepared.selected.modelID,
 		Provider:        prepared.selected.provider,
 		Messages:        append([]ProviderMessage(nil), req.Messages...),
@@ -230,6 +232,8 @@ func (s *Service) startAttempt(
 	prepared.selected = model
 	prepared.attemptStartedAt = startedAt
 	prepared.providerRequest.AttemptID = attemptID
+	prepared.providerRequest.AttemptNo = attemptNo
+	prepared.providerRequest.ModelRole = prepared.role
 	prepared.providerRequest.Model = model.modelID
 	prepared.providerRequest.Provider = model.provider
 	return nil

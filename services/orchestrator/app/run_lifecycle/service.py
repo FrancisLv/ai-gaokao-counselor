@@ -257,8 +257,15 @@ from app.run_lifecycle.report_explain_agent import (
 from app.observability import (
     capture_run_trace_context,
     current_run_attempt_span_id,
+    mark_current_run_attempt_error,
+    mark_span_error,
+    mark_span_success,
+    observed_span,
+    observe_run_publish,
+    observed_run_publish_transaction,
     run_attempt_span,
 )
+from app import observability_metrics as runtime_metrics
 from evidence import (
     DerivedEvidenceRecomputer,
     EntailmentVerifier,
@@ -715,6 +722,39 @@ class RunLifecycle:
                 exc_info=True,
             )
 
+    def _record_run_terminal_observation(
+        self,
+        row: Mapping[str, Any],
+        *,
+        state: str,
+        terminal_reason: str,
+    ) -> None:
+        """记录已提交的终态；异常文本不会进入 Span 或指标。"""
+        task_kind = str(row.get("task_kind") or "")
+        runtime_metrics.record_run_terminal(
+            task_kind,
+            state,
+            terminal_reason,
+        )
+        started_at = row.get("active_execution_started_at")
+        if isinstance(started_at, datetime):
+            now = self._clock()
+            if now.tzinfo is None:
+                now = now.replace(tzinfo=timezone.utc)
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(
+                    tzinfo=timezone.utc
+                )
+            runtime_metrics.record_run_active_execution(
+                task_kind,
+                state,
+                (now - started_at).total_seconds(),
+            )
+        if state != "SUCCEEDED":
+            mark_current_run_attempt_error(
+                terminal_reason or state
+            )
+
     def _checkpoint_persisted_hook(self, run_id: UUID) -> None:
         """测试 adapter 可覆写的崩溃注入点。"""
 
@@ -837,6 +877,30 @@ class RunLifecycle:
         }
 
     async def SubmitRun(self, command: SubmitRunCommand) -> RunReceipt:
+        attributes = {
+            "task_kind": str(command.task_kind or ""),
+            "session_id": (
+                str(command.session_id)
+                if command.session_id is not None
+                else ""
+            ),
+        }
+        with observed_span("run.submit", attributes) as span:
+            receipt = await self._submit_run(command)
+            span.set_attribute("run_id", str(receipt.run_id))
+            span.set_attribute("state", receipt.state)
+            span.set_attribute("replayed", receipt.replayed)
+            mark_span_success(span)
+            if receipt.accepted and not receipt.replayed:
+                runtime_metrics.record_run_submitted(
+                    command.task_kind,
+                )
+            return receipt
+
+    async def _submit_run(
+        self,
+        command: SubmitRunCommand,
+    ) -> RunReceipt:
         if command.task_kind == "POLICY_QA" and not isinstance(
             command.input,
             PolicyQaInput,
@@ -5642,7 +5706,8 @@ class RunLifecycle:
                     await conn.execute(
                         """
                         SELECT run_id, state, stage, state_version,
-                               active_execution_remaining_ms
+                               active_execution_remaining_ms,
+                               task_kind
                         FROM run
                         WHERE run_id = %s AND principal_id = %s
                         FOR UPDATE
@@ -5716,6 +5781,11 @@ class RunLifecycle:
                             }
                         ),
                     ),
+                )
+                self._record_run_terminal_observation(
+                    run,
+                    state="EXPIRED",
+                    terminal_reason="HITL_TIMEOUT",
                 )
                 return True
         finally:
@@ -6886,6 +6956,58 @@ class RunLifecycle:
             yield heartbeat
 
     async def _claim_run(self, conn, run_id: UUID) -> dict[str, Any] | None:
+        with observed_span(
+            "run.claim",
+            {"run_id": str(run_id)},
+        ) as span:
+            row = await self._claim_run_impl(conn, run_id)
+            if row is None:
+                span.set_attribute("claimed", False)
+                mark_span_success(span)
+                return None
+            task_kind = str(row.get("task_kind") or "")
+            span.set_attribute("claimed", True)
+            span.set_attribute("task_kind", task_kind)
+            span.set_attribute(
+                "lease_epoch",
+                int(row.get("lease_epoch") or 0),
+            )
+            recovered = bool(row.get("_otel_recovery"))
+            span.set_attribute("recovered", recovered)
+            queue_wait = row.get("_otel_queue_wait_seconds")
+            if queue_wait is not None:
+                runtime_metrics.record_run_queue_wait(
+                    task_kind,
+                    float(queue_wait),
+                )
+            if recovered:
+                execution = row.get("agent_execution")
+                graph_name = (
+                    str(
+                        getattr(
+                            execution,
+                            "graph_name",
+                            "",
+                        )
+                        or ""
+                    )
+                    if bool(
+                        row.get("agent_execution_resumed")
+                    )
+                    else "run_lifecycle"
+                )
+                runtime_metrics.record_agent_recovery(
+                    graph_name or "run_lifecycle",
+                    "WORKER_TAKEOVER",
+                )
+            mark_span_success(span)
+            return row
+
+    async def _claim_run_impl(
+        self,
+        conn,
+        run_id: UUID,
+    ) -> dict[str, Any] | None:
         """取得执行权；租约未过期的其他 owner 不会被抢占。"""
         now = self._clock()
         async with conn.transaction():
@@ -7158,6 +7280,26 @@ class RunLifecycle:
                 result["agent_execution_resumed"] = (
                     agent_execution_resumed
                 )
+            result["_otel_recovery"] = (
+                original_state == "RUNNING"
+            )
+            if original_state == "QUEUED":
+                created_at = claimed["created_at"]
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(
+                        tzinfo=timezone.utc
+                    )
+                observed_now = now
+                if observed_now.tzinfo is None:
+                    observed_now = observed_now.replace(
+                        tzinfo=timezone.utc
+                    )
+                result["_otel_queue_wait_seconds"] = max(
+                    0.0,
+                    (
+                        observed_now - created_at
+                    ).total_seconds(),
+                )
             return result
 
     async def _expire_claimed_run(
@@ -7208,6 +7350,11 @@ class RunLifecycle:
                 state_version,
                 Jsonb({"terminal_reason": terminal_reason}),
             ),
+        )
+        self._record_run_terminal_observation(
+            row,
+            state="FAILED",
+            terminal_reason=terminal_reason,
         )
         return None
 
@@ -7285,6 +7432,11 @@ class RunLifecycle:
                 **({"message": error_message} if error_message else {}),
             },
         )
+        self._record_run_terminal_observation(
+            row,
+            state=target_state,
+            terminal_reason=terminal_reason or target_state,
+        )
         return dict(parked)
 
     async def _consume_active_budget(
@@ -7345,6 +7497,11 @@ class RunLifecycle:
                         "retryable": False,
                     },
                 )
+            self._record_run_terminal_observation(
+                row,
+                state="FAILED",
+                terminal_reason="EXECUTION_TIMEOUT",
+            )
             return None
 
         async with conn.transaction():
@@ -7463,7 +7620,10 @@ class RunLifecycle:
                     ),
                 )
             ).fetchone()
-        return dict(updated) if updated is not None else None
+        if updated is None:
+            return None
+        mark_current_run_attempt_error("CALL_IN_PROGRESS")
+        return dict(updated)
 
     async def _stop_if_cancelled(self, conn, row: dict[str, Any]) -> bool:
         current = await (
@@ -7528,6 +7688,11 @@ class RunLifecycle:
                     "terminal_reason": "CANCELLED_BY_USER",
                 },
             )
+        self._record_run_terminal_observation(
+            row,
+            state="CANCELLED",
+            terminal_reason="CANCELLED_BY_USER",
+        )
         return True
 
     async def _process_policy_qa(
@@ -7902,6 +8067,7 @@ class RunLifecycle:
                     ),
                 )
 
+    @observe_run_publish()
     async def _publish_eligibility_result(
         self,
         conn,
@@ -8104,6 +8270,7 @@ class RunLifecycle:
                 (row["session_id"],),
             )
 
+    @observe_run_publish()
     async def _publish_policy_answer(
         self,
         conn,
@@ -8275,6 +8442,7 @@ class RunLifecycle:
                 (row["session_id"],),
             )
 
+    @observe_run_publish()
     async def _publish_policy_evidence(
         self,
         conn,
@@ -9303,6 +9471,20 @@ class RunLifecycle:
                         evaluation_candidates
                     ),
                 )
+            )
+            eligibility_status = getattr(
+                eligibility.status,
+                "name",
+                "",
+            )
+            eligibility_status = (
+                eligibility_status.rsplit("_", 1)[-1]
+                if eligibility_status
+                else "UNKNOWN"
+            )
+            runtime_metrics.record_eligibility_gate_result(
+                str(row.get("task_kind") or ""),
+                eligibility_status,
             )
             backfill = await self._eligibility_backfill_prompt(
                 conn,
@@ -10665,6 +10847,7 @@ class RunLifecycle:
             "result_kind": "ALGORITHM_PREVIEW",
         }
 
+    @observe_run_publish()
     async def _publish_algorithm_preview(
         self,
         conn,
@@ -12159,7 +12342,7 @@ class RunLifecycle:
             )
         answer = str(result_payload.get("answer") or "")
 
-        async with conn.transaction():
+        async with observed_run_publish_transaction(conn, row):
             current = await (
                 await conn.execute(
                     """
@@ -13196,7 +13379,8 @@ class RunLifecycle:
                 row = await (
                     await conn.execute(
                         """
-                        SELECT run_id, session_id, state, stage, state_version,
+                        SELECT run_id, session_id, task_kind, state, stage,
+                               state_version,
                                cancel_requested_at
                         FROM run
                         WHERE run_id = %s AND principal_id = %s
@@ -13384,6 +13568,11 @@ class RunLifecycle:
                         receipt=receipt,
                         target_run_id=command.run_id,
                     )
+                    self._record_run_terminal_observation(
+                        row,
+                        state="CANCELLED",
+                        terminal_reason="CANCELLED_BY_USER",
+                    )
                     return receipt
 
                 if row["state"] != "QUEUED":
@@ -13451,6 +13640,11 @@ class RunLifecycle:
                     request_hash=request_hash,
                     receipt=receipt,
                     target_run_id=command.run_id,
+                )
+                self._record_run_terminal_observation(
+                    row,
+                    state="CANCELLED",
+                    terminal_reason="CANCELLED_BY_USER",
                 )
                 return receipt
         finally:
@@ -14975,7 +15169,7 @@ class RunLifecycle:
                         updated_at = NOW()
                     WHERE run_id = %s
                       AND state IN ('QUEUED', 'RUNNING', 'WAITING_HITL')
-                    RETURNING state_version
+                    RETURNING task_kind, state_version
                     """,
                     (run_id,),
                 )
@@ -15031,6 +15225,14 @@ class RunLifecycle:
                     """,
                     (run_id,),
                 )
+        if updated is not None:
+            self._record_run_terminal_observation(
+                updated,
+                state="STALE",
+                terminal_reason=(
+                    "ADMISSION_DATA_REVISION_CHANGED"
+                ),
+            )
 
     async def _select_active_release(
         self,

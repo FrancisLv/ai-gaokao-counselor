@@ -9,6 +9,7 @@ import (
 
 	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
 	llmgwdb "github.com/choucisan/ai-gaokao-counselor/internal/llmgw/dbgen"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
 )
 
 type Service struct {
@@ -20,6 +21,7 @@ type Service struct {
 	now        func() time.Time
 	newID      func() string
 	evaluation EvaluationPolicy
+	metrics    *obs.RuntimeMetrics
 }
 
 const maxProviderAttempts int32 = 2
@@ -42,6 +44,12 @@ func WithIDGenerator(newID func() string) Option {
 	}
 }
 
+func WithMetrics(metrics *obs.RuntimeMetrics) Option {
+	return func(s *Service) {
+		s.metrics = metrics
+	}
+}
+
 func NewService(pool *pgxpool.Pool, provider Provider, opts ...Option) *Service {
 	if provider == nil {
 		provider = unavailableProvider{}
@@ -52,6 +60,7 @@ func NewService(pool *pgxpool.Pool, provider Provider, opts ...Option) *Service 
 		provider: provider,
 		now:      time.Now,
 		newID:    uuid.NewString,
+		metrics:  obs.DefaultMetrics(),
 	}
 	for _, opt := range opts {
 		opt(service)

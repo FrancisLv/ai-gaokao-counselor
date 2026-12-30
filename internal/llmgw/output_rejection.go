@@ -173,6 +173,13 @@ func (s *Service) settleRejectedProviderResult(
 	if err := tx.Commit(ctx); err != nil {
 		return newStableError(codes.Internal, 500, "INTERNAL", "提交被拒输出结算失败")
 	}
+	s.recordProviderCost(
+		ctx,
+		prepared.role,
+		prepared.selected.modelID,
+		prepared.selected.provider,
+		actualCostMicroUSD,
+	)
 	s.insertFailedProjection(ctx, prepared, result, actualCostMicroUSD, errorReason)
 	return newStableError(
 		codes.FailedPrecondition, 412, errorReason, errorMessage,

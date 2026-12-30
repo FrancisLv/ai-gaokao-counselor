@@ -77,6 +77,7 @@ func Init(
 	otlpEndpoint string,
 ) (func(context.Context) error, error) {
 	otel.SetTextMapPropagator(Propagator())
+	runtimeMetrics.Store(nil)
 	if strings.EqualFold(
 		strings.TrimSpace(os.Getenv("OTEL_SDK_DISABLED")),
 		"true",
@@ -159,6 +160,9 @@ func Init(
 
 	otel.SetTracerProvider(tracerProvider)
 	otel.SetMeterProvider(meterProvider)
+	installMetrics(
+		meterProvider.Meter("ai-gaokao-counselor"),
+	)
 	return func(shutdownCtx context.Context) error {
 		traceErr := tracerProvider.Shutdown(shutdownCtx)
 		metricErr := meterProvider.Shutdown(shutdownCtx)

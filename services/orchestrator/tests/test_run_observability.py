@@ -78,6 +78,94 @@ class RunObservabilityPostgresTests(RunLifecyclePostgresTest):
         self.assertIsNone(row["otel_last_attempt_span_id"])
         self.assertTrue(row["otel_trace_sampled"])
 
+    async def test_submit_claim_and_process_share_one_trace(self):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+
+        class ClaimProbeLifecycle(RunLifecycle):
+            async def _after_claim_hook(
+                self,
+                run_id,
+                lease_epoch,
+            ) -> None:
+                raise _StopAfterClaim()
+
+        await self.seed_release()
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("run-core-spans-test")
+        self.addCleanup(provider.shutdown)
+
+        lifecycle = ClaimProbeLifecycle(
+            self.dsn,
+            worker_owner="trace-worker",
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
+        ):
+            await lifecycle.SubmitRun(
+                SubmitRunCommand(
+                    principal_id="principal-trace-chain",
+                    session_id=None,
+                    task_kind="GENERATE_PLAN",
+                    input=StructuredProfileInput(
+                        province="湖南",
+                        application_year=2025,
+                        category="物理类",
+                        batch="本科批",
+                        score=600,
+                        subjects=("物理", "化学", "生物"),
+                    ),
+                    idempotency_key="submit-trace-chain",
+                )
+            )
+            with self.assertRaises(_StopAfterClaim):
+                await lifecycle.run_due_work_once()
+
+        spans = {
+            span.name: span
+            for span in exporter.get_finished_spans()
+        }
+        self.assertEqual(
+            set(spans),
+            {"run.submit", "run.process", "run.claim"},
+        )
+        submit = spans["run.submit"]
+        process = spans["run.process"]
+        claim = spans["run.claim"]
+        self.assertEqual(
+            process.context.trace_id,
+            submit.context.trace_id,
+        )
+        self.assertEqual(
+            claim.context.trace_id,
+            submit.context.trace_id,
+        )
+        self.assertEqual(
+            process.parent.span_id,
+            submit.context.span_id,
+        )
+        self.assertEqual(
+            claim.parent.span_id,
+            process.context.span_id,
+        )
+        self.assertEqual(
+            process.status.status_code.name,
+            "ERROR",
+        )
+        self.assertEqual(
+            process.attributes["stable_error_code"],
+            "INTERNAL",
+        )
+        self.assertTrue(claim.attributes["claimed"])
+        self.assertFalse(claim.attributes["recovered"])
+
     async def test_reclaim_links_previous_attempt_and_stale_lease_cannot_replace_it(
         self,
     ):
@@ -238,6 +326,13 @@ class RunObservabilityPostgresTests(RunLifecyclePostgresTest):
         ]
         self.assertEqual(len(spans), 2)
         first_span, second_span = spans
+        recovery_spans = [
+            span
+            for span in exporter.get_finished_spans()
+            if span.name == "run.recover"
+        ]
+        self.assertEqual(len(recovery_spans), 1)
+        recovery_span = recovery_spans[0]
         self.assertEqual(
             f"{first_span.context.span_id:016x}",
             first_attempt_span_id,
@@ -251,8 +346,16 @@ class RunObservabilityPostgresTests(RunLifecyclePostgresTest):
             int(trace_context.trace_id, 16),
         )
         self.assertEqual(
-            second_span.parent.span_id,
+            first_span.parent.span_id,
             int(trace_context.span_id, 16),
+        )
+        self.assertEqual(
+            recovery_span.parent.span_id,
+            int(trace_context.span_id, 16),
+        )
+        self.assertEqual(
+            second_span.parent.span_id,
+            recovery_span.context.span_id,
         )
         self.assertEqual(len(second_span.links), 1)
         self.assertEqual(
@@ -263,8 +366,14 @@ class RunObservabilityPostgresTests(RunLifecyclePostgresTest):
             second_span.links[0].context.trace_id,
             first_span.context.trace_id,
         )
+        self.assertEqual(len(recovery_span.links), 1)
+        self.assertEqual(
+            recovery_span.links[0].context.span_id,
+            first_span.context.span_id,
+        )
         self.assertFalse(first_span.events)
         self.assertFalse(second_span.events)
+        self.assertFalse(recovery_span.events)
 
 
 if __name__ == "__main__":

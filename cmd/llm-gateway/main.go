@@ -175,9 +175,15 @@ func main() {
 			}),
 		)
 	}
-	llmgwv1.RegisterLLMGatewayServer(
-		gs,
-		llmgw.NewService(pool, provider, serviceOptions...),
+	service := llmgw.NewService(pool, provider, serviceOptions...)
+	llmgwv1.RegisterLLMGatewayServer(gs, service)
+	metricsCtx, metricsCancel := context.WithCancel(
+		context.Background(),
+	)
+	defer metricsCancel()
+	go service.RunReconciliationMetrics(
+		metricsCtx,
+		15*time.Second,
 	)
 
 	app := kratos.New(

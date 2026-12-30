@@ -136,12 +136,15 @@ const lockReconciliationRow = `-- name: LockReconciliationRow :one
 SELECT call.logical_call_pk::text,
        call.logical_call_id,
        call.ledger_entry_id::text,
+       call.role AS logical_role,
        call.status AS logical_status,
        call.reserved_cost_micro_usd AS logical_reserved_cost,
        COALESCE(call.reserved_provider_tokens, -1) AS logical_reserved_tokens,
        call.budget_scope_id::text,
        attempt.status AS attempt_status,
        attempt.attempt_no,
+       attempt.model_id,
+       attempt.provider,
        attempt.reserved_cost_micro_usd AS attempt_reserved_cost,
        attempt.reserved_tokens AS attempt_reserved_tokens,
        COALESCE(attempt.error_code, '') AS attempt_error_code,
@@ -170,12 +173,15 @@ type LockReconciliationRowRow struct {
 	CallLogicalCallPk     string
 	LogicalCallID         string
 	CallLedgerEntryID     string
+	LogicalRole           string
 	LogicalStatus         string
 	LogicalReservedCost   int64
 	LogicalReservedTokens int64
 	CallBudgetScopeID     string
 	AttemptStatus         string
 	AttemptNo             int32
+	ModelID               string
+	Provider              string
 	AttemptReservedCost   int64
 	AttemptReservedTokens int64
 	AttemptErrorCode      string
@@ -191,12 +197,15 @@ func (q *Queries) LockReconciliationRow(ctx context.Context, arg LockReconciliat
 		&i.CallLogicalCallPk,
 		&i.LogicalCallID,
 		&i.CallLedgerEntryID,
+		&i.LogicalRole,
 		&i.LogicalStatus,
 		&i.LogicalReservedCost,
 		&i.LogicalReservedTokens,
 		&i.CallBudgetScopeID,
 		&i.AttemptStatus,
 		&i.AttemptNo,
+		&i.ModelID,
+		&i.Provider,
 		&i.AttemptReservedCost,
 		&i.AttemptReservedTokens,
 		&i.AttemptErrorCode,

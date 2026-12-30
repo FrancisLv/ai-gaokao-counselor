@@ -6,13 +6,22 @@ Trace 仅记录安全的运行属性，不记录 Prompt、用户原文或模型�
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import (
+    AsyncExitStack,
+    asynccontextmanager,
+    contextmanager,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
+from datetime import datetime, timezone
+import hashlib
+import json
 import logging
 import math
 import os
 import secrets
+from time import perf_counter
 from typing import Any
 
 import grpc
@@ -52,10 +61,12 @@ from opentelemetry.trace.propagation.tracecontext import (
     TraceContextTextMapPropagator,
 )
 
+from app import observability_metrics as runtime_metrics
+
 log = logging.getLogger(__name__)
 
 _CURRENT_RUN_ATTEMPT: ContextVar[
-    tuple[str, str] | None
+    tuple[str, str, trace.Span] | None
 ] = ContextVar("run_attempt_trace", default=None)
 
 
@@ -317,25 +328,59 @@ async def run_attempt_span(row: Mapping[str, Any]):
     }
     tracer = trace.get_tracer("svc-orchestrator")
     parent_context = run_trace_parent_context(row)
-    with tracer.start_as_current_span(
-        "run.process",
-        context=parent_context,
-        kind=SpanKind.INTERNAL,
-        links=run_attempt_links(row),
-        attributes=attributes,
-        record_exception=False,
-        set_status_on_exception=False,
-    ) as span:
+    links = run_attempt_links(row)
+    async with AsyncExitStack() as stack:
+        recovery_span = None
+        process_parent = parent_context
+        if links:
+            recovery_span = stack.enter_context(
+                tracer.start_as_current_span(
+                    "run.recover",
+                    context=parent_context,
+                    kind=SpanKind.INTERNAL,
+                    links=links,
+                    attributes={
+                        **attributes,
+                        "recovery_reason": "WORKER_TAKEOVER",
+                    },
+                    record_exception=False,
+                    set_status_on_exception=False,
+                )
+            )
+            process_parent = trace.set_span_in_context(
+                recovery_span
+            )
+        span = stack.enter_context(
+            tracer.start_as_current_span(
+                "run.process",
+                context=process_parent,
+                kind=SpanKind.INTERNAL,
+                links=links,
+                attributes=attributes,
+                record_exception=False,
+                set_status_on_exception=False,
+            )
+        )
         span_id = (
             f"{span.get_span_context().span_id:016x}"
             if span.get_span_context().is_valid
             else ""
         )
         token = _CURRENT_RUN_ATTEMPT.set(
-            (run_id, span_id) if span_id else None
+            (run_id, span_id, span) if span_id else None
         )
         try:
             yield span
+        except BaseException as exc:
+            code = stable_error_code(exc)
+            if recovery_span is not None:
+                mark_span_error(recovery_span, code)
+            mark_span_error(span, code)
+            raise
+        else:
+            mark_span_success(span)
+            if recovery_span is not None:
+                mark_span_success(recovery_span)
         finally:
             _CURRENT_RUN_ATTEMPT.reset(token)
 
@@ -347,6 +392,310 @@ def current_run_attempt_span_id(
     if current is None or current[0] != str(run_id):
         return None
     return current[1] or None
+
+
+def stable_error_code(exc: BaseException | str | None) -> str:
+    """把异常压缩为稳定、可标签的错误码，不暴露原始错误文本。"""
+    if isinstance(exc, str):
+        value = exc
+    else:
+        value = str(getattr(exc, "reason", "") or "")
+    normalized = value.strip().upper()
+    if (
+        1 <= len(normalized) <= 64
+        and all(
+            character.isupper()
+            or character.isdigit()
+            or character in {"_", "-"}
+            for character in normalized
+        )
+    ):
+        return normalized
+    return "INTERNAL"
+
+
+def _span_attributes(
+    attributes: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    safe: dict[str, Any] = {}
+    for key, value in (attributes or {}).items():
+        if value is None:
+            continue
+        if isinstance(value, (str, bool, int, float)):
+            safe[str(key)] = value
+    return safe
+
+
+@contextmanager
+def observed_span(
+    name: str,
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    kind: SpanKind = SpanKind.INTERNAL,
+):
+    """创建不自动采集异常堆栈的内部 Span，异常只记录稳定错误码。"""
+    tracer = trace.get_tracer("svc-orchestrator")
+    with tracer.start_as_current_span(
+        name,
+        kind=kind,
+        attributes=_span_attributes(attributes),
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        try:
+            yield span
+        except BaseException as exc:
+            code = stable_error_code(exc)
+            span.set_attribute("stable_error_code", code)
+            span.set_status(Status(StatusCode.ERROR, code))
+            raise
+
+
+def mark_span_success(span: trace.Span) -> None:
+    current = getattr(span, "status", None)
+    if (
+        current is not None
+        and getattr(current, "status_code", None)
+        == StatusCode.ERROR
+    ):
+        return
+    span.set_status(Status(StatusCode.OK))
+
+
+def mark_span_error(
+    span: trace.Span,
+    reason: str,
+) -> None:
+    code = stable_error_code(reason)
+    span.set_attribute("stable_error_code", code)
+    span.set_status(Status(StatusCode.ERROR, code))
+
+
+def emit_span(
+    name: str,
+    attributes: Mapping[str, Any] | None,
+    *,
+    start_time_ns: int,
+    status: str = "SUCCEEDED",
+    error_code: str = "",
+) -> None:
+    """在当前父上下文下补发已有精确起止时间的 Span。"""
+    tracer = trace.get_tracer("svc-orchestrator")
+    span = tracer.start_span(
+        name,
+        attributes=_span_attributes(attributes),
+        start_time=start_time_ns,
+        record_exception=False,
+        set_status_on_exception=False,
+    )
+    if status == "SUCCEEDED":
+        mark_span_success(span)
+    else:
+        mark_span_error(span, error_code or status)
+    span.end()
+
+
+def emit_agent_tool_span(
+    *,
+    tool_name: str,
+    effect_class: str,
+    status: str,
+    error_code: str,
+    start_time_ns: int,
+    arguments: Mapping[str, Any],
+    principal_id: str,
+    run_id: str,
+    query_origin: str = "",
+) -> None:
+    """发工具 Span；参数仅保留复用 trajectory 规则后的摘要哈希。"""
+    from app.run_lifecycle.trajectory import (
+        sanitize_tool_arguments,
+    )
+
+    safe_arguments = sanitize_tool_arguments(
+        tool_name=tool_name,
+        arguments=arguments,
+        principal_id=principal_id,
+        run_id=run_id,
+        query_origin=query_origin,
+    )
+    canonical = json.dumps(
+        safe_arguments,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    emit_span(
+        "agent.tool",
+        {
+            "tool_name": tool_name,
+            "tool_effect_class": effect_class,
+            "tool_status": status,
+            "tool_argument_summary_sha256": (
+                hashlib.sha256(canonical).hexdigest()
+            ),
+            "tool_argument_summary_bytes": len(canonical),
+        },
+        start_time_ns=start_time_ns,
+        status=status,
+        error_code=error_code,
+    )
+    runtime_metrics.record_agent_tool_call(
+        tool_name,
+        effect_class,
+        status,
+    )
+
+
+def mark_current_run_attempt_error(reason: str) -> None:
+    current = _CURRENT_RUN_ATTEMPT.get()
+    if current is None:
+        return
+    mark_span_error(current[2], reason)
+
+
+def trace_agent_node(
+    graph_name: str,
+    node_name: str,
+):
+    """为 DURABLE LangGraph 节点统一记录 Span 与耗时指标。"""
+
+    def decorator(func):
+        @wraps(func)
+        async def wrapped(*args, **kwargs):
+            state = (
+                args[0]
+                if args and isinstance(args[0], Mapping)
+                else {}
+            )
+            run_id = str(state.get("run_id") or "")
+            attributes = {
+                "graph_name": graph_name,
+                "node_name": node_name,
+                "run_id": run_id,
+            }
+            started = perf_counter()
+            status = "SUCCEEDED"
+            with observed_span("agent.node", attributes) as span:
+                try:
+                    result = await func(*args, **kwargs)
+                except BaseException:
+                    status = "FAILED"
+                    raise
+                else:
+                    mark_span_success(span)
+                    return result
+                finally:
+                    runtime_metrics.record_agent_node_duration(
+                        graph_name,
+                        node_name,
+                        status,
+                        perf_counter() - started,
+                    )
+
+        return wrapped
+
+    return decorator
+
+
+def _find_run_row(args, kwargs) -> Mapping[str, Any] | None:
+    row = kwargs.get("row")
+    if isinstance(row, Mapping):
+        return row
+    for value in args:
+        if isinstance(value, Mapping) and "run_id" in value:
+            return value
+    return None
+
+
+def _active_execution_seconds(row: Mapping[str, Any] | None) -> float:
+    if row is None:
+        return 0.0
+    started_at = row.get("active_execution_started_at")
+    if not isinstance(started_at, datetime):
+        return 0.0
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+    return max(
+        0.0,
+        (datetime.now(timezone.utc) - started_at).total_seconds(),
+    )
+
+
+def observe_run_publish(task_kind: str | None = None):
+    """记录成功发布事务的 Span、终态计数与主动执行耗时。"""
+
+    def decorator(func):
+        @wraps(func)
+        async def wrapped(*args, **kwargs):
+            row = _find_run_row(args, kwargs)
+            run_id = (
+                str(row.get("run_id") or "")
+                if row is not None
+                else ""
+            )
+            resolved_task_kind = (
+                str(task_kind or "")
+                or (
+                    str(row.get("task_kind") or "")
+                    if row is not None
+                    else ""
+                )
+            )
+            with observed_span(
+                "run.publish",
+                {
+                    "task_kind": resolved_task_kind,
+                    "run_id": run_id,
+                },
+            ) as span:
+                result = await func(*args, **kwargs)
+                mark_span_success(span)
+                span.set_attribute("state", "SUCCEEDED")
+                _record_run_success(row, resolved_task_kind)
+                return result
+
+        return wrapped
+
+    return decorator
+
+
+def _record_run_success(
+    row: Mapping[str, Any] | None,
+    task_kind: str,
+) -> None:
+    runtime_metrics.record_run_active_execution(
+        task_kind,
+        "SUCCEEDED",
+        _active_execution_seconds(row),
+    )
+    runtime_metrics.record_run_terminal(
+        task_kind,
+        "SUCCEEDED",
+        "SUCCEEDED",
+    )
+
+
+@asynccontextmanager
+async def observed_run_publish_transaction(
+    conn,
+    row: Mapping[str, Any],
+):
+    """把发布事务与提交后的成功指标放进同一 run.publish 生命周期。"""
+    task_kind = str(row.get("task_kind") or "")
+    run_id = str(row.get("run_id") or "")
+    with observed_span(
+        "run.publish",
+        {
+            "task_kind": task_kind,
+            "run_id": run_id,
+        },
+    ) as span:
+        async with conn.transaction():
+            yield span
+        span.set_attribute("state", "SUCCEEDED")
+        mark_span_success(span)
+        _record_run_success(row, task_kind)
 
 
 def _metadata_carrier(

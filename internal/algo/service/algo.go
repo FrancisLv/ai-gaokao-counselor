@@ -34,7 +34,11 @@ func NewAlgo(rank *biz.RankUsecase, recommend *biz.RecommendUsecase, optimize *b
 }
 
 // RankConvert 分数 → 位次（year=报考年，见 §3.0）。
-func (s *Service) RankConvert(ctx context.Context, req *algov1.RankConvertRequest) (*algov1.RankConvertReply, error) {
+func (s *Service) RankConvert(ctx context.Context, req *algov1.RankConvertRequest) (reply *algov1.RankConvertReply, err error) {
+	ctx, span := startAlgoRPCSpan(ctx, "RankConvert")
+	defer func() {
+		finishAlgoRPCSpan(span, err)
+	}()
 	if req.GetReleaseId() == "" {
 		return nil, kerrors.BadRequest("RELEASE_REQUIRED", "release_id 不能为空")
 	}
@@ -56,7 +60,11 @@ func (s *Service) RankConvert(ctx context.Context, req *algov1.RankConvertReques
 }
 
 // EstimateProb 录取概率 = 候选池推荐（service 薄：解析 year/profile → usecase 编排 → biz→pb 映射，§4.2②）。
-func (s *Service) EstimateProb(ctx context.Context, req *algov1.EstimateProbRequest) (*algov1.EstimateProbReply, error) {
+func (s *Service) EstimateProb(ctx context.Context, req *algov1.EstimateProbRequest) (reply *algov1.EstimateProbReply, err error) {
+	ctx, span := startAlgoRPCSpan(ctx, "EstimateProb")
+	defer func() {
+		finishAlgoRPCSpan(span, err)
+	}()
 	if req.GetReleaseId() == "" {
 		return nil, kerrors.BadRequest("RELEASE_REQUIRED", "release_id 不能为空")
 	}
@@ -84,7 +92,11 @@ func (s *Service) EstimateProb(ctx context.Context, req *algov1.EstimateProbRequ
 }
 
 // CheckConstraints 硬规则裁决（service 薄：pb→biz 映射候选 → usecase 委托纯函数 → biz→pb 映射，§4.2③）。
-func (s *Service) CheckConstraints(ctx context.Context, req *algov1.CheckConstraintsRequest) (*algov1.CheckConstraintsReply, error) {
+func (s *Service) CheckConstraints(ctx context.Context, req *algov1.CheckConstraintsRequest) (reply *algov1.CheckConstraintsReply, err error) {
+	ctx, span := startAlgoRPCSpan(ctx, "CheckConstraints")
+	defer func() {
+		finishAlgoRPCSpan(span, err)
+	}()
 	candidates := fromPbCandidateWithProbSlice(req.GetCandidates())
 	kept, rejected, err := s.recommend.CheckConstraints(ctx, req.GetSubjects(), req.GetCategory(), candidates)
 	if err != nil {
@@ -94,7 +106,11 @@ func (s *Service) CheckConstraints(ctx context.Context, req *algov1.CheckConstra
 }
 
 // EvaluateEligibility 是结构化资格唯一主入口；service 只做类型映射。
-func (s *Service) EvaluateEligibility(ctx context.Context, req *algov1.EvaluateEligibilityRequest) (*algov1.EvaluateEligibilityReply, error) {
+func (s *Service) EvaluateEligibility(ctx context.Context, req *algov1.EvaluateEligibilityRequest) (reply *algov1.EvaluateEligibilityReply, err error) {
+	ctx, span := startAlgoRPCSpan(ctx, "EvaluateEligibility")
+	defer func() {
+		finishAlgoRPCSpan(span, err)
+	}()
 	result, err := s.eligibility.EvaluateEligibility(ctx, fromPbEligibilityRequest(req))
 	if err != nil {
 		return nil, toKratosErr(err)
@@ -103,7 +119,11 @@ func (s *Service) EvaluateEligibility(ctx context.Context, req *algov1.EvaluateE
 }
 
 // OptimizeWishlist 志愿表排序与配比（service 薄：pb→biz 映射候选/profile → usecase 编排 → biz→pb 映射，§4.2④）。
-func (s *Service) OptimizeWishlist(ctx context.Context, req *algov1.OptimizeWishlistRequest) (*algov1.OptimizeWishlistReply, error) {
+func (s *Service) OptimizeWishlist(ctx context.Context, req *algov1.OptimizeWishlistRequest) (reply *algov1.OptimizeWishlistReply, err error) {
+	ctx, span := startAlgoRPCSpan(ctx, "OptimizeWishlist")
+	defer func() {
+		finishAlgoRPCSpan(span, err)
+	}()
 	candidates := fromPbCandidateWithProbSlice(req.GetCandidates())
 	res, err := s.optimize.OptimizeWishlist(ctx, candidates, fromPbUserProfile(req.GetProfile()))
 	if err != nil {
@@ -116,7 +136,14 @@ func (s *Service) OptimizeWishlist(ctx context.Context, req *algov1.OptimizeWish
 func (s *Service) SummarizeWishlistDraft(
 	ctx context.Context,
 	req *algov1.SummarizeWishlistDraftRequest,
-) (*algov1.SummarizeWishlistDraftReply, error) {
+) (reply *algov1.SummarizeWishlistDraftReply, err error) {
+	ctx, span := startAlgoRPCSpan(
+		ctx,
+		"SummarizeWishlistDraft",
+	)
+	defer func() {
+		finishAlgoRPCSpan(span, err)
+	}()
 	if req.GetReleaseId() == "" {
 		return nil, kerrors.BadRequest("RELEASE_REQUIRED", "release_id 不能为空")
 	}

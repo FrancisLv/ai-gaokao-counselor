@@ -53,6 +53,10 @@ from app.run_lifecycle.trajectory import (
     action_for_tool_status,
     tool_trace_event_payload,
 )
+from app.observability import (
+    mark_span_success,
+    observed_span,
+)
 from rag.policy_retrieval import (
     ApplicabilityScope,
     EvidenceRef,
@@ -1583,18 +1587,58 @@ class GrpcReportExplanationModel:
         return _parse_answer_payload(_structured_payload(response))
 
     async def _chat(self, request, *, metadata):
-        try:
-            return await self._stub.Chat(
-                request,
-                metadata=metadata,
-                timeout=self._timeout_ms / 1000 + 1,
-            )
-        except grpc.aio.AioRpcError as exc:
-            raise ReportExplainUnavailable(
-                _grpc_error_reason(exc)
-            ) from exc
-        except TimeoutError as exc:
-            raise ReportExplainUnavailable("MODEL_TIMEOUT") from exc
+        role = str(request.role or "report_explain")
+        node_name = (
+            "plan"
+            if request.trace.node.endswith("-plan")
+            else "answer"
+        )
+        model_id = ""
+        with observed_span(
+            "agent.model_call",
+            {
+                "model_role": role,
+                "node_name": node_name,
+                "run_id": str(request.run_id or ""),
+            },
+        ) as span:
+            try:
+                response = await self._stub.Chat(
+                    request,
+                    metadata=metadata,
+                    timeout=self._timeout_ms / 1000 + 1,
+                )
+            except grpc.aio.AioRpcError as exc:
+                raise ReportExplainUnavailable(
+                    _grpc_error_reason(exc)
+                ) from exc
+            except TimeoutError as exc:
+                raise ReportExplainUnavailable(
+                    "MODEL_TIMEOUT"
+                ) from exc
+            else:
+                model_id = str(response.model or "")
+                usage = response.usage
+                cost = response.cost_detail
+                span.set_attribute("model_id", model_id)
+                span.set_attribute(
+                    "input_tokens",
+                    int(usage.input_tokens),
+                )
+                span.set_attribute(
+                    "output_tokens",
+                    int(usage.output_tokens),
+                )
+                span.set_attribute(
+                    "cost_micro_usd",
+                    int(cost.actual_micro_usd),
+                )
+                span.set_attribute(
+                    "cache_hit",
+                    bool(response.cache_hit),
+                )
+                mark_span_success(span)
+                return response
 
 
 @dataclass(frozen=True, slots=True)

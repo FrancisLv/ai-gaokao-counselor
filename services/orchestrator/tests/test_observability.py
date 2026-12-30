@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 from types import SimpleNamespace
 import unittest
@@ -13,17 +15,28 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
-from opentelemetry.trace import SpanKind, TraceFlags
+from opentelemetry.trace import (
+    SpanKind,
+    StatusCode,
+    TraceFlags,
+)
 
 from app.observability import (
     _sampler_from_env,
     capture_run_trace_context,
     client_interceptors,
+    emit_agent_tool_span,
     init_observability,
+    mark_current_run_attempt_error,
+    observed_span,
+    observe_run_publish,
     run_attempt_links,
+    run_attempt_span,
     run_trace_parent_context,
     server_interceptors,
+    trace_agent_node,
 )
+from app.run_lifecycle.trajectory import sanitize_tool_arguments
 
 
 class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
@@ -273,3 +286,212 @@ class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
         for span in spans:
             self.assertTrue(span.context.is_valid)
             self.assertIsNone(span.parent)
+
+    async def test_internal_span_does_not_record_exception_text(self):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("test")
+        self.addCleanup(provider.shutdown)
+
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "sk-secret-prompt",
+            ):
+                with observed_span("test.operation") as span:
+                    span.set_attribute("safe", "yes")
+                    raise RuntimeError(
+                        "sk-secret-prompt user health text"
+                    )
+
+        recorded = exporter.get_finished_spans()[0]
+        self.assertFalse(recorded.events)
+        self.assertEqual(
+            recorded.attributes["stable_error_code"],
+            "INTERNAL",
+        )
+        self.assertEqual(
+            recorded.status.status_code,
+            StatusCode.ERROR,
+        )
+        for value in recorded.attributes.values():
+            self.assertNotIn("sk-secret-prompt", str(value))
+
+    async def test_agent_node_records_duration_and_stable_error(self):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("test")
+        self.addCleanup(provider.shutdown)
+
+        @trace_agent_node("policy_answer_agent", "prepare")
+        async def node(state):
+            if state.get("fail"):
+                exc = RuntimeError("raw sensitive text")
+                exc.reason = "MODEL_UNAVAILABLE"
+                raise exc
+            return {"ok": True}
+
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
+        ):
+            await node({"run_id": "run-1"})
+            with self.assertRaises(RuntimeError):
+                await node({"run_id": "run-2", "fail": True})
+
+        spans = exporter.get_finished_spans()
+        self.assertEqual(len(spans), 2)
+        self.assertTrue(
+            all(span.name == "agent.node" for span in spans)
+        )
+        self.assertTrue(
+            all(
+                span.attributes["graph_name"]
+                == "policy_answer_agent"
+                for span in spans
+            )
+        )
+        self.assertEqual(
+            spans[0].status.status_code,
+            StatusCode.OK,
+        )
+        self.assertEqual(
+            spans[1].attributes["stable_error_code"],
+            "MODEL_UNAVAILABLE",
+        )
+        self.assertFalse(spans[1].events)
+
+    async def test_publish_decorator_emits_status_and_identity(self):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("test")
+        self.addCleanup(provider.shutdown)
+
+        @observe_run_publish()
+        async def publish(**kwargs):
+            return "published"
+
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
+        ):
+            result = await publish(
+                row={
+                    "run_id": "run-1",
+                    "task_kind": "POLICY_QA",
+                }
+            )
+
+        self.assertEqual(result, "published")
+        span = exporter.get_finished_spans()[0]
+        self.assertEqual(span.name, "run.publish")
+        self.assertEqual(
+            span.attributes["task_kind"],
+            "POLICY_QA",
+        )
+        self.assertEqual(span.attributes["run_id"], "run-1")
+        self.assertEqual(
+            span.status.status_code,
+            StatusCode.OK,
+        )
+
+    async def test_deferred_attempt_keeps_call_in_progress_status(
+        self,
+    ):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("test")
+        self.addCleanup(provider.shutdown)
+        row = {
+            "run_id": "run-call-in-progress",
+            "task_kind": "POLICY_QA",
+            "stage": "RETRIEVING",
+            "otel_trace_id": "1" * 32,
+            "otel_root_span_id": "2" * 16,
+            "otel_last_attempt_span_id": None,
+            "otel_trace_sampled": True,
+        }
+
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
+        ):
+            async with run_attempt_span(row):
+                mark_current_run_attempt_error(
+                    "CALL_IN_PROGRESS"
+                )
+
+        span = exporter.get_finished_spans()[0]
+        self.assertEqual(
+            span.status.status_code,
+            StatusCode.ERROR,
+        )
+        self.assertEqual(
+            span.attributes["stable_error_code"],
+            "CALL_IN_PROGRESS",
+        )
+
+    def test_tool_span_reuses_trajectory_sanitization(self):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("test")
+        self.addCleanup(provider.shutdown)
+        arguments = {
+            "query_text": (
+                "色盲考生能不能报203专业组 "
+                "sk-live-secret-123"
+            ),
+        }
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
+        ):
+            emit_agent_tool_span(
+                tool_name="search_bound_policy",
+                effect_class="READ_ONLY",
+                status="SUCCEEDED",
+                error_code="",
+                start_time_ns=1,
+                arguments=arguments,
+                principal_id="principal-1",
+                run_id="run-1",
+                query_origin="USER_ORIGINAL",
+            )
+
+        safe = sanitize_tool_arguments(
+            tool_name="search_bound_policy",
+            arguments=arguments,
+            principal_id="principal-1",
+            run_id="run-1",
+            query_origin="USER_ORIGINAL",
+        )
+        canonical = json.dumps(
+            safe,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        recorded = exporter.get_finished_spans()[0]
+        self.assertEqual(
+            recorded.attributes[
+                "tool_argument_summary_sha256"
+            ],
+            hashlib.sha256(canonical).hexdigest(),
+        )
+        self.assertEqual(
+            recorded.attributes[
+                "tool_argument_summary_bytes"
+            ],
+            len(canonical),
+        )
+        rendered = repr(dict(recorded.attributes))
+        self.assertNotIn("sk-live-secret-123", rendered)
+        self.assertNotIn("色盲", rendered)
