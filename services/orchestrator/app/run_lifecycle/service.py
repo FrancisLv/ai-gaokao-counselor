@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -25,6 +26,28 @@ from psycopg.types.json import Jsonb
 from api.algo.v1 import algo_pb2
 from api.common.v1 import common_pb2
 from app.run_lifecycle.algo import AlgoClient, grpc_error_reason
+from app.run_lifecycle.agent_checkpoint import (
+    AgentLeaseHeartbeat,
+    FencedAgentCheckpointSaver,
+    agent_lease_heartbeat,
+)
+from app.run_lifecycle.agent_execution import (
+    AGENT_CHECKPOINT_MISSING,
+    AGENT_EXECUTION_MODE_DURABLE,
+    AGENT_GRAPH_VERSION_V1,
+    AGENT_STATE_SCHEMA_VERSION,
+    AgentExecutionError,
+    AgentExecutionRecord,
+    agent_call_in_progress_delay_ms,
+    agent_execution_input_sha256,
+    agent_execution_input_payload,
+    agent_graph_name_for_task,
+    validate_agent_execution_identity,
+)
+from app.run_lifecycle.agent_execution_store import (
+    AgentExecutionRepository,
+    RunLeaseFence,
+)
 from app.run_lifecycle.backfill import (
     BACKFILL_FIELD_SPECS,
     BACKFILL_ASK_KIND,
@@ -644,6 +667,7 @@ class RunLifecycle:
         self._profile_graph = None
         self._runtime_lock = asyncio.Lock()
         self._profile = ProfileRuntime()
+        self._agent_executions = AgentExecutionRepository()
 
     async def _after_claim_hook(self, run_id: UUID, lease_epoch: int) -> None:
         """测试 adapter 可覆写的执行点；生产默认无副作用。"""
@@ -6762,6 +6786,35 @@ class RunLifecycle:
                 self._algorithm_preview_for_graph,
             )
 
+    @asynccontextmanager
+    async def _agent_checkpoint_saver(
+        self,
+        *,
+        agent_execution_id: UUID,
+        lease: RunLeaseFence,
+    ) -> AsyncIterator[FencedAgentCheckpointSaver]:
+        async with FencedAgentCheckpointSaver.from_execution(
+            self._dsn,
+            agent_execution_id=agent_execution_id,
+            lease=lease,
+        ) as saver:
+            yield saver
+
+    @asynccontextmanager
+    async def _agent_heartbeat(
+        self,
+        *,
+        run_id: UUID,
+        lease: RunLeaseFence,
+    ) -> AsyncIterator[AgentLeaseHeartbeat]:
+        async with agent_lease_heartbeat(
+            self._dsn,
+            run_id=run_id,
+            lease=lease,
+            lease_duration=self._lease_duration,
+        ) as heartbeat:
+            yield heartbeat
+
     async def _claim_run(self, conn, run_id: UUID) -> dict[str, Any] | None:
         """取得执行权；租约未过期的其他 owner 不会被抢占。"""
         now = self._clock()
@@ -6776,6 +6829,7 @@ class RunLifecycle:
                            confirmed_profile_version, lease_owner, lease_epoch,
                            data_revision_set_id,
                            runtime_resolution,
+                           agent_execution_mode,
                            lease_expires_at, active_execution_remaining_ms,
                            active_execution_started_at, created_at
                     FROM run
@@ -6793,7 +6847,13 @@ class RunLifecycle:
                 and self._algo_client is None
             ):
                 return None
-            if row["state"] == "RUNNING":
+            original_state = str(row["state"])
+            original_lease_owner = row["lease_owner"]
+            durable_agent = (
+                row["agent_execution_mode"]
+                == AGENT_EXECUTION_MODE_DURABLE
+            )
+            if original_state == "RUNNING":
                 expires_at = row["lease_expires_at"]
                 if expires_at is not None and expires_at > now:
                     return None
@@ -6812,7 +6872,14 @@ class RunLifecycle:
             else:
                 remaining = row["active_execution_remaining_ms"]
 
-            next_version = row["state_version"] + 1
+            durable_reclaim = (
+                durable_agent and original_state == "RUNNING"
+            )
+            next_version = (
+                row["state_version"]
+                if durable_reclaim
+                else row["state_version"] + 1
+            )
             next_epoch = row["lease_epoch"] + 1
             next_expiry = now + self._lease_duration
             claimed = await (
@@ -6838,6 +6905,7 @@ class RunLifecycle:
                               confirmed_profile_version, lease_owner, lease_epoch,
                               data_revision_set_id,
                               runtime_resolution,
+                              agent_execution_mode,
                               lease_expires_at, active_execution_remaining_ms,
                               active_execution_started_at, created_at
                     """,
@@ -6857,31 +6925,160 @@ class RunLifecycle:
             ).fetchone()
             if claimed is None:
                 return None
-            next_seq = await self._next_event_seq(conn, run_id)
-            await conn.execute(
-                """
-                INSERT INTO run_event (
-                    run_id, event_seq, event_type, stage, state_version,
-                    payload_version, payload
-                )
-                VALUES (%s, %s, 'STATE_CHANGED', %s, %s, 1, %s)
-                """,
-                (
-                    run_id,
-                    next_seq,
-                    claimed["stage"],
-                    next_version,
-                    Jsonb(
-                        {
-                            "from_state": row["state"],
-                            "to_state": "RUNNING",
-                            "lease_owner": self._worker_owner,
-                            "lease_epoch": next_epoch,
-                        }
-                    ),
-                ),
+            lease = RunLeaseFence(
+                self._worker_owner,
+                next_epoch,
             )
-            return dict(claimed)
+            agent_execution: AgentExecutionRecord | None = None
+            agent_execution_resumed = False
+            if durable_agent:
+                try:
+                    graph_name = agent_graph_name_for_task(
+                        str(claimed["task_kind"] or "")
+                    )
+                    input_payload = agent_execution_input_payload(
+                        claimed
+                    )
+                    input_sha256 = agent_execution_input_sha256(
+                        input_payload
+                    )
+                    if durable_reclaim:
+                        agent_execution = (
+                            await self._agent_executions
+                            .load_latest_execution(
+                                conn,
+                                run_id=run_id,
+                                graph_name=graph_name,
+                            )
+                        )
+                        if agent_execution is None:
+                            raise AgentExecutionError(
+                                AGENT_CHECKPOINT_MISSING,
+                                "durable agent execution record is missing",
+                            )
+                        validate_agent_execution_identity(
+                            agent_execution,
+                            graph_name=graph_name,
+                            graph_version=AGENT_GRAPH_VERSION_V1,
+                            state_schema_version=(
+                                AGENT_STATE_SCHEMA_VERSION
+                            ),
+                            input_sha256=input_sha256,
+                        )
+                        if original_lease_owner is not None:
+                            agent_execution = (
+                                await self._agent_executions
+                                .record_resume(
+                                    conn,
+                                    agent_execution_id=(
+                                        agent_execution
+                                        .agent_execution_id
+                                    ),
+                                    lease=lease,
+                                )
+                            )
+                            agent_execution_resumed = True
+                    else:
+                        (
+                            agent_execution,
+                            _,
+                        ) = await self._agent_executions.create_or_load_execution(
+                            conn,
+                            run_id=run_id,
+                            graph_name=graph_name,
+                            graph_version=AGENT_GRAPH_VERSION_V1,
+                            state_schema_version=(
+                                AGENT_STATE_SCHEMA_VERSION
+                            ),
+                            input_payload=input_payload,
+                            lease=lease,
+                        )
+                except AgentExecutionError as exc:
+                    await self._park_claim(
+                        conn,
+                        claimed,
+                        target_state="FAILED",
+                        stage=str(claimed["stage"]),
+                        terminal_reason=exc.reason,
+                        error_message=str(exc),
+                    )
+                    return None
+
+            emit_state_changed = not durable_reclaim
+            next_seq = await self._next_event_seq(conn, run_id)
+            if emit_state_changed:
+                await conn.execute(
+                    """
+                    INSERT INTO run_event (
+                        run_id, event_seq, event_type,
+                        stage, state_version,
+                        payload_version, payload
+                    )
+                    VALUES (
+                        %s, %s, 'STATE_CHANGED',
+                        %s, %s, 1, %s
+                    )
+                    """,
+                    (
+                        run_id,
+                        next_seq,
+                        claimed["stage"],
+                        next_version,
+                        Jsonb(
+                            {
+                                "from_state": original_state,
+                                "to_state": "RUNNING",
+                                "lease_owner": (
+                                    self._worker_owner
+                                ),
+                                "lease_epoch": next_epoch,
+                            }
+                        ),
+                    ),
+                )
+                next_seq += 1
+            if (
+                agent_execution_resumed
+                and agent_execution is not None
+            ):
+                await conn.execute(
+                    """
+                    INSERT INTO run_event (
+                        run_id, event_seq, event_type,
+                        stage, state_version,
+                        payload_version, payload
+                    )
+                    VALUES (
+                        %s, %s, 'PROGRESS',
+                        %s, %s, 1, %s
+                    )
+                    """,
+                    (
+                        run_id,
+                        next_seq,
+                        claimed["stage"],
+                        next_version,
+                        Jsonb(
+                            {
+                                "kind": (
+                                    "agent_execution_recovery"
+                                ),
+                                "schema_version": 1,
+                                "reason": "WORKER_TAKEOVER",
+                                "resume_count": (
+                                    agent_execution.resume_count
+                                ),
+                            }
+                        ),
+                    ),
+                )
+            result = dict(claimed)
+            if agent_execution is not None:
+                result["agent_execution"] = agent_execution
+                result["agent_execution_resumed"] = (
+                    agent_execution_resumed
+                )
+            return result
 
     async def _expire_claimed_run(
         self,
@@ -7101,6 +7298,89 @@ class RunLifecycle:
         consumed["active_execution_remaining_ms"] = remaining
         consumed["active_execution_started_at"] = now
         return consumed
+
+    async def _defer_agent_call_in_progress(
+        self,
+        conn,
+        row: dict[str, Any],
+        *,
+        delay_ms: int | None = None,
+    ) -> dict[str, Any] | None:
+        """按有界退避释放 lease，等待原 LLM 逻辑调用结算后再领取。"""
+        if await self._stop_if_cancelled(conn, row):
+            return None
+        now = self._clock()
+        started_at = row.get("active_execution_started_at")
+        remaining = int(
+            row.get("active_execution_remaining_ms") or 0
+        )
+        if started_at is not None:
+            remaining = max(
+                0,
+                remaining
+                - int((now - started_at).total_seconds() * 1000),
+            )
+        if remaining <= 0:
+            next_version = int(row["state_version"]) + 1
+            async with conn.transaction():
+                return await self._expire_claimed_run(
+                    conn,
+                    row,
+                    state_version=next_version,
+                    terminal_reason="EXECUTION_TIMEOUT",
+                )
+        backoff_ms = (
+            int(delay_ms)
+            if delay_ms is not None
+            else agent_call_in_progress_delay_ms(
+                int(row["lease_epoch"])
+            )
+        )
+        if backoff_ms <= 0:
+            raise ValueError("delay_ms must be positive")
+        retry_at = now + timedelta(milliseconds=backoff_ms)
+        async with conn.transaction():
+            updated = await (
+                await conn.execute(
+                    """
+                    UPDATE run
+                    SET lease_owner = NULL,
+                        lease_expires_at = %s,
+                        active_execution_remaining_ms = %s,
+                        active_execution_started_at = NULL,
+                        updated_at = NOW()
+                    WHERE run_id = %s
+                      AND state = 'RUNNING'
+                      AND state_version = %s
+                      AND lease_owner = %s
+                      AND lease_epoch = %s
+                      AND cancel_requested_at IS NULL
+                    RETURNING run_id, session_id, principal_id,
+                              task_kind, parent_result_version,
+                              task_input, state, stage,
+                              state_version, release_id,
+                              working_profile_version,
+                              confirmed_profile_version,
+                              data_revision_set_id,
+                              runtime_resolution,
+                              agent_execution_mode,
+                              lease_owner, lease_epoch,
+                              lease_expires_at,
+                              active_execution_remaining_ms,
+                              active_execution_started_at,
+                              created_at
+                    """,
+                    (
+                        retry_at,
+                        remaining,
+                        row["run_id"],
+                        row["state_version"],
+                        self._worker_owner,
+                        row["lease_epoch"],
+                    ),
+                )
+            ).fetchone()
+        return dict(updated) if updated is not None else None
 
     async def _stop_if_cancelled(self, conn, row: dict[str, Any]) -> bool:
         current = await (

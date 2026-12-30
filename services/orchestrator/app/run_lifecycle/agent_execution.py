@@ -267,6 +267,76 @@ def agent_execution_mode_for_task(
     )
 
 
+def agent_graph_name_for_task(task_kind: str) -> str:
+    normalized = str(task_kind or "").strip()
+    if normalized == "POLICY_QA":
+        return AGENT_GRAPH_POLICY_ANSWER
+    if normalized == "EXPLAIN_RESULT":
+        return AGENT_GRAPH_REPORT_EXPLANATION
+    raise AgentExecutionError(
+        AGENT_EXECUTION_MODE_INVALID,
+        "task_kind does not use a durable agent graph",
+    )
+
+
+def agent_execution_input_payload(
+    row: Mapping[str, Any],
+) -> dict[str, Any]:
+    """从已持久化 run 行构造稳定的 Agent 输入身份摘要来源。"""
+    def optional_text(value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    def mapping(value: Any) -> dict[str, Any]:
+        return dict(value) if isinstance(value, Mapping) else {}
+
+    parent_version = optional_text(
+        row.get("parent_result_version")
+    )
+    confirmed_version = optional_text(
+        row.get("confirmed_profile_version")
+    )
+    working_version = optional_text(
+        row.get("working_profile_version")
+    )
+    return {
+        "run_id": str(row.get("run_id") or ""),
+        "session_id": str(row.get("session_id") or ""),
+        "principal_id": str(
+            row.get("principal_id") or ""
+        ),
+        "task_kind": str(row.get("task_kind") or ""),
+        "release_id": str(row.get("release_id") or ""),
+        "parent_result_version": parent_version or "",
+        "working_profile_version": working_version or "",
+        "confirmed_profile_version": confirmed_version or "",
+        "data_revision_set_id": (
+            optional_text(row.get("data_revision_set_id")) or ""
+        ),
+        "task_input": mapping(row.get("task_input")),
+        "runtime_resolution": mapping(
+            row.get("runtime_resolution")
+        ),
+    }
+
+
+def agent_call_in_progress_delay_ms(
+    lease_epoch: int,
+) -> int:
+    """按领取轮次给出 500ms 到 5s 的有界退避。"""
+    _require(
+        isinstance(lease_epoch, int)
+        and not isinstance(lease_epoch, bool)
+        and lease_epoch >= 0,
+        AGENT_EXECUTION_FENCED,
+        "lease_epoch must be a non-negative integer",
+    )
+    exponent = min(max(lease_epoch - 1, 0), 4)
+    return min(500 * (2 ** exponent), 5000)
+
+
 @dataclass(frozen=True, slots=True)
 class AgentExecutionIdentity:
     agent_execution_id: UUID

@@ -20399,3 +20399,47 @@ checkpoint、工具操作幂等、worker 中断恢复和旧 run 兼容设计。�
 
 本轮未修改 `POLICY_QA` / `EXPLAIN_RESULT` 的实际执行路径；该切换由后续 #159～
 #161 完成。
+
+## 607. 实现 Agent checkpoint fencing、heartbeat 与恢复调度（#159）
+
+**日期与范围**：2026-12-30。在官方 `langgraph-checkpoint-postgres` 外实现
+事务化 lease fencing、worker heartbeat、DURABLE run 领取恢复和
+`CALL_IN_PROGRESS` 租约退避。本轮不迁移实际 Agent 图，不新增真实模型调用。
+
+### 实现
+
+- 新增 `app/run_lifecycle/agent_checkpoint.py`：
+  - `FencedAgentCheckpointSaver` 继承官方 `AsyncPostgresSaver`，序列化、blob、
+    pending write 和官方表仍由官方 saver 处理；
+  - 每次 `aput` / `aput_writes` 在同一 PostgreSQL 事务中锁定
+    `run_agent_execution`、`run` 和 `release`，校验 execution ACTIVE、run
+    RUNNING、owner/epoch、取消标志和 release 状态；旧 lease epoch 写入回滚；
+  - Agent thread 必须精确匹配 `agent:{agent_execution_id}`；
+  - `AgentLeaseHeartbeat` 只延长 `lease_expires_at`，不改变 `state_version`、
+    主动执行预算或 run event；
+  - heartbeat 检测 lease 丢失、取消和 release 撤销并向执行器暴露稳定原因。
+- 扩展 RunLifecycle：
+  - `_claim_run` 识别 `agent_execution_mode=DURABLE`，在领取事务内创建或加载
+    `run_agent_execution`；
+  - 首次 QUEUED 领取创建执行；RUNNING 接管加载同一执行并校验图/状态版本与输入
+    摘要；
+  - 真实租约接管增加 `resume_count` / `last_resumed_at`，不增加 `state_version`，
+    并复用该版本写一条不含内部 ID 的恢复 `PROGRESS` 事件；
+  - missing checkpoint、版本不兼容或输入摘要冲突在领取事务内失败关闭为
+    `FAILED`，不留下可重试的执行中 lease；
+  - 实现 `_defer_agent_call_in_progress`：保持 RUNNING、释放 lease、设置 500ms
+    到 5s 的 `lease_expires_at`，退避等待不扣主动预算；持续主动执行预算耗尽时
+    进入 `EXECUTION_TIMEOUT`；
+  - `agent_execution_mode IS NULL` 的历史路径保持原 lease/状态事件行为。
+- 新增 `_agent_checkpoint_saver` 与 `_agent_heartbeat` 内部上下文入口，供
+  #160/#161 的 Agent 执行器复用。
+
+### 验证
+
+- 新增 9 项 Agent checkpoint 测试：官方 saver 写入/恢复、旧 epoch 拒绝、
+  checkpoint 写入持有 run 行锁、heartbeat 延长与取消/lease/release 检测、
+  DURABLE claim 创建/接管、missing/version/input 失败关闭、`CALL_IN_PROGRESS`
+  退避与预算超时、旧 NULL 模式兼容；
+- 租约、执行身份和 checkpoint 三组 PostgreSQL 回归共 28 项通过；
+- `make py-check py-test` 通过；
+- checkpoint 仅写入隔离测试库，未修改 active release 或用户结果格式。

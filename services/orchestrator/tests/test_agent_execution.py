@@ -38,7 +38,9 @@ from app.run_lifecycle.agent_execution import (
     ToolDefinition,
     ToolOperationRequest,
     agent_execution_input_sha256,
+    agent_execution_input_payload,
     agent_execution_mode_for_task,
+    agent_graph_name_for_task,
     checkpoint_thread_id,
     decode_agent_state,
     default_agent_tool_registry,
@@ -222,6 +224,59 @@ class AgentExecutionContractTests(unittest.TestCase):
         )
         self.assertIsNone(
             agent_execution_mode_for_task("GENERATE_PLAN")
+        )
+
+    def test_task_graph_mapping_and_durable_input_identity(self):
+        self.assertEqual(
+            agent_graph_name_for_task("POLICY_QA"),
+            "policy_answer_agent",
+        )
+        self.assertEqual(
+            agent_graph_name_for_task("EXPLAIN_RESULT"),
+            "report_explanation_agent",
+        )
+        with self.assertRaises(AgentExecutionError) as raised:
+            agent_graph_name_for_task("GENERATE_PLAN")
+        self.assertEqual(
+            raised.exception.reason,
+            "AGENT_EXECUTION_MODE_INVALID",
+        )
+
+        row = {
+            "run_id": uuid4(),
+            "session_id": uuid4(),
+            "principal_id": "principal-a",
+            "task_kind": "POLICY_QA",
+            "release_id": "rel-v1",
+            "parent_result_version": None,
+            "working_profile_version": None,
+            "confirmed_profile_version": None,
+            "data_revision_set_id": "",
+            "task_input": {
+                "query_text": "章程要求",
+                "school_ids": ["30"],
+            },
+            "runtime_resolution": {
+                "effective_mode": "POLICY_QA",
+                "scope": {"application_year": 2025},
+            },
+        }
+        payload = agent_execution_input_payload(row)
+        first_hash = agent_execution_input_sha256(payload)
+        row_changed = {
+            **row,
+            "task_input": {
+                "query_text": "已改变",
+                "school_ids": ["30"],
+            },
+        }
+        self.assertNotEqual(
+            first_hash,
+            agent_execution_input_sha256(
+                agent_execution_input_payload(
+                    row_changed
+                )
+            ),
         )
 
     def test_tool_operation_identity_request_hash_and_conflict_shape(self):

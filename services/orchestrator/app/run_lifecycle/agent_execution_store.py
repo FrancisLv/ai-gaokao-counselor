@@ -16,13 +16,10 @@ from app.run_lifecycle.agent_execution import (
     AGENT_EXECUTION_STATUS_CANCELLED,
     AGENT_EXECUTION_STATUS_COMPLETED,
     AGENT_EXECUTION_STATUS_FAILED,
-    AGENT_EXECUTION_STATUSES,
     TOOL_EFFECT_IDEMPOTENT_WRITE,
     TOOL_EFFECT_READ_ONLY,
-    TOOL_OPERATION_FAILED,
     TOOL_OPERATION_IN_PROGRESS,
     TOOL_OPERATION_PENDING_RECONCILIATION,
-    TOOL_OPERATION_REJECTED,
     TOOL_OPERATION_SUCCEEDED,
     TOOL_OPERATION_TERMINAL_STATUSES,
     TOOL_OPERATION_CONFLICT,
@@ -197,6 +194,28 @@ class AgentExecutionRepository:
         ).fetchone()
         return _execution_from_row(row) if row is not None else None
 
+    async def load_latest_execution(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        run_id: UUID,
+        graph_name: str,
+    ) -> AgentExecutionRecord | None:
+        row = await (
+            await conn.execute(
+                """
+                SELECT *
+                FROM run_agent_execution
+                WHERE run_id = %s
+                  AND graph_name = %s
+                ORDER BY created_at DESC, agent_execution_id DESC
+                LIMIT 1
+                """,
+                (run_id, graph_name),
+            )
+        ).fetchone()
+        return _execution_from_row(row) if row is not None else None
+
     async def load_by_checkpoint_thread(
         self,
         conn: psycopg.AsyncConnection,
@@ -270,6 +289,36 @@ class AgentExecutionRepository:
                     "RUN_STATE_CONFLICT",
                     "agent execution completion conflict",
                 )
+            return _execution_from_row(row)
+
+    async def record_resume(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        agent_execution_id: UUID,
+        lease: RunLeaseFence,
+    ) -> AgentExecutionRecord:
+        async with conn.transaction():
+            execution = await _lock_execution_for_lease(
+                conn,
+                agent_execution_id,
+                lease,
+            )
+            if execution.status == AGENT_EXECUTION_STATUS_CANCELLED:
+                return execution
+            row = await (
+                await conn.execute(
+                    """
+                    UPDATE run_agent_execution
+                    SET resume_count = resume_count + 1,
+                        last_resumed_at = clock_timestamp(),
+                        updated_at = clock_timestamp()
+                    WHERE agent_execution_id = %s
+                    RETURNING *
+                    """,
+                    (agent_execution_id,),
+                )
+            ).fetchone()
             return _execution_from_row(row)
 
     async def mark_terminal(
