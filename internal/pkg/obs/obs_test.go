@@ -10,14 +10,17 @@ import (
 
 	"github.com/go-kratos/kratos/v2/transport"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
+	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 type testHeaderCarrier http.Header
@@ -337,7 +340,8 @@ func TestGatewayHTTPMiddlewarePropagatesToDownstreamGRPC(
 			case trace.SpanKindServer:
 				grpcServerSpan = true
 			}
-		} else if span.SpanKind == trace.SpanKindServer {
+		} else if span.Name == "http.server.request" &&
+			span.SpanKind == trace.SpanKindServer {
 			httpServerSpan = true
 		}
 		if strings.Contains(span.Name, sensitiveRequest) {
@@ -371,6 +375,71 @@ func TestGatewayHTTPMiddlewarePropagatesToDownstreamGRPC(
 			grpcClientSpan,
 			grpcServerSpan,
 		)
+	}
+}
+
+func TestHTTPTraceMiddlewareDoesNotRecordSensitiveErrorText(
+	t *testing.T,
+) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithSyncer(exporter),
+	)
+	previousProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	defer otel.SetTracerProvider(previousProvider)
+
+	const sensitiveError = "sk-live-secret-gateway"
+	handler := HTTPTraceMiddleware("svc-gateway")(
+		func(context.Context, interface{}) (interface{}, error) {
+			return nil, grpcstatus.Error(
+				grpccodes.Internal,
+				sensitiveError,
+			)
+		},
+	)
+	requestContext := transport.NewServerContext(
+		context.Background(),
+		&testHTTPTransport{header: testHeaderCarrier{}},
+	)
+	if _, err := handler(requestContext, sensitiveError); err == nil {
+		t.Fatal("middleware unexpectedly swallowed the handler error")
+	}
+
+	spans := exporter.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("spans = %d, want 1", len(spans))
+	}
+	recorded := spans[0]
+	if recorded.Name != "http.server.request" {
+		t.Fatalf("span name = %q", recorded.Name)
+	}
+	if recorded.SpanKind != trace.SpanKindServer {
+		t.Fatalf("span kind = %v", recorded.SpanKind)
+	}
+	if len(recorded.Events) != 0 {
+		t.Fatal("HTTP span unexpectedly recorded exception events")
+	}
+	if recorded.Status.Code != codes.Error ||
+		recorded.Status.Description != "INTERNAL" {
+		t.Fatalf("status = %+v", recorded.Status)
+	}
+	attributes := map[string]string{}
+	for _, attr := range recorded.Attributes {
+		attributes[string(attr.Key)] = attr.Value.Emit()
+	}
+	if attributes["stable_error_code"] != "INTERNAL" ||
+		attributes["http.response.status_code"] != "500" {
+		t.Fatalf("HTTP error attributes = %#v", attributes)
+	}
+	if strings.Contains(
+		strings.ToLower(recorded.Status.Description),
+		"sk-live",
+	) || strings.Contains(
+		strings.ToLower(attributes["stable_error_code"]),
+		"sk-live",
+	) {
+		t.Fatal("HTTP span leaked sensitive error text")
 	}
 }
 

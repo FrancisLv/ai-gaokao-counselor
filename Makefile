@@ -553,13 +553,13 @@ obs-check: ## 校验观测 overlay、Collector、Prometheus 与 Grafana 配置
 	$(PY) -c 'import json, pathlib; json.loads(pathlib.Path("deploy/observability/grafana/dashboards/ai-reliability.json").read_text())'
 
 obs-up: ## 启动业务全栈与 Collector/Jaeger/Prometheus/Grafana
-	$(OBS_COMPOSE) up -d --build
+	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(OBS_COMPOSE) up -d --build
 
 obs-down: ## 停止观测 overlay 启动的全栈
-	$(OBS_COMPOSE) down --remove-orphans
+	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(OBS_COMPOSE) down --remove-orphans
 
 obs-logs: ## 跟踪观测组件日志
-	$(OBS_COMPOSE) logs -f otel-collector jaeger prometheus grafana
+	ADMIN_TOTP_ENCRYPTION_KEY="$${ADMIN_TOTP_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}" $(OBS_COMPOSE) logs -f otel-collector jaeger prometheus grafana
 
 obs-smoke: ## 发送一次无业务数据的 OTel Trace/Metric 探针
 	$(PY) scripts/runtime_observability_smoke.py $(SMOKE_ARGS)

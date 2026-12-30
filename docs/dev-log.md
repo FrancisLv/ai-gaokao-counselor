@@ -20877,3 +20877,41 @@ release，不调用真实付费模型。
   DSN 跳过；
 - 真实 PostgreSQL 可观测性组合回归 20 项全部通过，覆盖确定性端到端链路、
   exporter 故障隔离、run trace fencing、恢复 Span Link 和 DURABLE Agent 恢复。
+
+## 617. 修复 Gateway HTTP Trace 隐私边界并准备验收环境
+
+**日期与范围**：2026-12-30。为人工验收准备本机业务栈，修复实际联调中发现的
+Gateway HTTP tracing 隐私边界与本地 Compose 入口问题；不修改 active release，
+不调用真实付费模型。
+
+### 问题与实现
+
+- `make obs-up/obs-down/obs-logs` 缺少 `ADMIN_TOTP_ENCRYPTION_KEY` 的本地默认兜底，
+  与 `obs-check`、`obs-stop/start-collector` 不一致，导致本地直接启动失败；现已
+  统一为同一兜底规则，非本地部署仍可显式覆盖。
+- 当前验收库 `ai_gaokao_spec135_acceptance_20261225` 尚未包含 `#164` 的迁移
+  `160_run_otel_trace_context.sql`；已只追加执行该已发布迁移，确认 `run.otel_*`
+  字段与约束存在。
+- 本机业务 API 实际由 launchd 托管在 5173/18002/9100/9001/9002，而不是默认
+  Compose 端口。四个后端 launchd plist 已补充独立 service name、Collector
+  endpoint、采样与禁用开关并重新加载；前端保持不变。
+- 现场 Trace 验证发现 Kratos 默认 tracing 在 HTTP 错误时：
+  - 将完整错误文本写入 `otel.status_description` 与 `exception.message` events；
+  - 使用 RPC operation 作为 Span 名称，不符合 `http.server.request` 契约。
+  已将 Gateway HTTP tracing 替换为隐私安全中间件：提取 W3C context，创建
+  `http.server.request` Span，只写 HTTP 方法与 route、响应状态和稳定错误码，
+  不记录异常文本或 exception events。
+
+### 验证
+
+- `go test ./internal/pkg/obs` 与全量 `make build && make check test` 通过；
+- 实际启动后的业务进程均确认继承 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317`
+  和各自 `OTEL_SERVICE_NAME`；
+- Jaeger service 列表包含 `svc-gateway`、`svc-orchestrator`、
+  `svc-llm-gateway`、`svc-algo` 与 `svc-observability-smoke`；
+- Gateway 401 探针 Span 名称为 `http.server.request`，仅记录
+  `stable_error_code=PRINCIPAL_REQUIRED`、HTTP 401，events 为空；
+- Collector 健康检查为 `Server available`，Prometheus 两个 target 均为 `UP`，
+  Grafana 自动加载文件夹 `AI Reliability` 下的 20 面板 Dashboard；
+- 前端 `http://127.0.0.1:5173/` 与 Gateway
+  `http://127.0.0.1:18002/v1/admin/auth/mode` 均返回 HTTP 200。
