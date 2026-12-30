@@ -19785,3 +19785,32 @@ make versioned-release-activate-readonly \
 - Go `make build check` 与全量 `make test` 通过。
 - 已确认无 `QUEUED`/`RUNNING` 任务后重启 orchestrator 与 gateway；
   `9100`、`18002` 端口正常监听。
+
+## 589. 移除报告解释中的默认“调整当前方案”占位按钮
+
+**日期与范围**：2026-12-30。报告解释卡在纯只读和混合只读回答后都会展示
+“调整当前方案”，但用户并未要求修改方案；点击后只会把“我想调整当前方案”作为
+新问题再次发送，既不进入修订 run，也没有业务价值。
+
+### 根因
+
+- `build_deterministic_report_explanation` 与报告解释 Agent 的多个确定性/模型输出
+  路径，在所有 `ANSWERED` 结果中默认注入 `kind=REVISE_PLAN` 的占位 action；
+- `normalize_report_explanation_view` 又原样保留了旧结果中的该 action，导致已持久化
+  的解释结果继续展示按钮。
+
+### 修复
+
+- 删除所有默认 `REVISE_PLAN / 调整当前方案` action 注入；
+- 报告解释结果只在 `suggested_followups` 中提供可回答的推荐追问；
+- 真正的方案修改交接仍由服务端在检测到修改意图后创建带 `handoff_id` 的
+  `HANDOFF_REVISE_PLAN`，前端渲染为“确认调整方案”；
+- 规范化旧报告解释结果时过滤历史 `REVISE_PLAN` 占位 action，但保留
+  `HANDOFF_REVISE_PLAN`。
+
+### 验证
+
+- 新增回归：确定性解释不产生默认 action；旧结果里的占位 action 被过滤，
+  真实 handoff 保留；
+- Python `make py-check py-test` 通过（834 项）；
+- 前端 `npm test` 与 `npm run build` 通过。

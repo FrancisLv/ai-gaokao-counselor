@@ -3770,6 +3770,74 @@ class ReportExplanationContractTests(unittest.TestCase):
                     "MODEL_UNAVAILABLE",
                 )
 
+    def test_deterministic_answer_does_not_add_generic_plan_action(self):
+        from app.run_lifecycle.report_explanation import (
+            build_deterministic_report_explanation,
+        )
+
+        result = build_deterministic_report_explanation(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            question="北京工业大学 102专业组是什么档位？",
+            payload={
+                "report": {
+                    "sections": [
+                        {
+                            "section_key": "candidate:1111|（102）",
+                            "title": "北京工业大学 （102）专业组",
+                            "body": "策略分档：稳。",
+                            "citations": [],
+                        }
+                    ]
+                }
+            },
+        )
+
+        self.assertEqual(result["status"], "ANSWERED")
+        self.assertEqual(result["suggested_actions"], [])
+
+    def test_normalizer_drops_legacy_generic_action_but_keeps_handoff(self):
+        from app.run_lifecycle.report_explanation import (
+            normalize_report_explanation_view,
+        )
+
+        handoff_id = uuid4()
+        view = normalize_report_explanation_view(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            payload={
+                "status": "ANSWERED",
+                "blocks": [
+                    {
+                        "kind": "SUMMARY",
+                        "text": "北京工业大学已出现在正式报告中。",
+                    }
+                ],
+                "suggested_actions": [
+                    {
+                        "kind": "REVISE_PLAN",
+                        "label": "调整当前方案",
+                        "message_text": "我想调整当前方案",
+                    },
+                    {
+                        "kind": "HANDOFF_REVISE_PLAN",
+                        "label": "确认调整方案",
+                        "handoff_id": str(handoff_id),
+                    },
+                ],
+                "answer": "北京工业大学已出现在正式报告中。",
+            },
+        )
+
+        self.assertEqual(
+            [action.kind for action in view.suggested_actions],
+            ["HANDOFF_REVISE_PLAN"],
+        )
+        self.assertEqual(
+            view.suggested_actions[0].handoff_id,
+            str(handoff_id),
+        )
+
     def test_legacy_text_only_payload_remains_a_summary_block(self):
         from app.run_lifecycle.report_explanation import (
             normalize_report_explanation_view,

@@ -155,18 +155,6 @@ def build_deterministic_report_explanation(
         status=status,
         chosen=chosen,
     )
-    suggested_actions = (
-        (
-            ReportExplanationActionView(
-                kind="REVISE_PLAN",
-                label="调整当前方案",
-                message_text="我想调整当前方案",
-            ),
-        )
-        if status == EXPLANATION_STATUS_ANSWERED
-        else ()
-    )
-
     answer_lines = [block.text for block in blocks if block.text]
     risk_notice = str(payload.get("risk_notice") or "").strip()
     if risk_notice and f"风险提示：{risk_notice}" not in answer_lines:
@@ -211,14 +199,7 @@ def build_deterministic_report_explanation(
         ],
         "limitations": limitations,
         "suggested_followups": suggested_followups,
-        "suggested_actions": [
-            {
-                "kind": action.kind,
-                "label": action.label,
-                "message_text": action.message_text,
-            }
-            for action in suggested_actions
-        ],
+        "suggested_actions": [],
         "degraded": degraded,
         "degradation_reason": degradation_reason,
     }
@@ -312,6 +293,10 @@ def normalize_report_explanation_view(
         kind = str(item.get("kind") or "").strip()
         label = str(item.get("label") or "").strip()
         if not kind or not label:
+            continue
+        # 兼容过滤旧结果中的说明型占位动作；
+        # 真正的方案修订必须使用带 handoff_id 的 HANDOFF_REVISE_PLAN。
+        if kind == "REVISE_PLAN":
             continue
         expires_at = _parse_datetime(item.get("expires_at"))
         handoff_id = str(item.get("handoff_id") or "").strip()

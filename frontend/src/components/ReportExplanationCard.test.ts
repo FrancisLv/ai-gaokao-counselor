@@ -46,9 +46,9 @@ function explanation(
     suggestedFollowups: ["这个专业组的资格限制是什么？"],
     suggestedActions: [
       {
-        kind: "REVISE_PLAN",
-        label: "调整当前方案",
-        messageText: "我想调整当前方案",
+        kind: "HANDOFF_REVISE_PLAN",
+        label: "确认调整方案",
+        handoffId: "handoff-1",
       },
     ],
     degraded: false,
@@ -114,13 +114,13 @@ describe("ReportExplanationCard", () => {
 
     const action = wrapper
       .findAll("button")
-      .find((button) => button.text().includes("调整当前方案"));
+      .find((button) => button.text().includes("确认调整方案"));
     expect(action).toBeDefined();
     await action!.trigger("click");
     expect(wrapper.emitted("action")?.[0]?.[0]).toEqual({
-      kind: "REVISE_PLAN",
-      label: "调整当前方案",
-      messageText: "我想调整当前方案",
+      kind: "HANDOFF_REVISE_PLAN",
+      label: "确认调整方案",
+      handoffId: "handoff-1",
     });
   });
 

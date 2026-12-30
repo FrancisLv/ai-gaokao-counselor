@@ -4274,13 +4274,7 @@ def _build_candidate_risk_explanation(
             f"{identity}有哪些资格限制？",
             "如何降低滑档风险？",
         ],
-        "suggested_actions": [
-            {
-                "kind": "REVISE_PLAN",
-                "label": "调整当前方案",
-                "message_text": "我想调整当前方案",
-            }
-        ],
+        "suggested_actions": [],
         "degraded": False,
         "degradation_reason": "",
     }
@@ -4714,13 +4708,7 @@ def _build_tier_explanation_skeleton(
         ],
         "limitations": [],
         "suggested_followups": list(suggested_followups),
-        "suggested_actions": [
-            {
-                "kind": "REVISE_PLAN",
-                "label": "调整当前方案",
-                "message_text": "我想调整当前方案",
-            }
-        ],
+        "suggested_actions": [],
         "degraded": False,
         "degradation_reason": "",
     }
@@ -6352,17 +6340,6 @@ def _render_model_answer(
         for evidence_id in evidence_ids
         if evidence_id in citation_map
     ]
-    suggested_actions = (
-        [
-            {
-                "kind": "REVISE_PLAN",
-                "label": "调整当前方案",
-                "message_text": "我想调整当前方案",
-            }
-        ]
-        if draft.status == "ANSWERED"
-        else []
-    )
     answer_lines = [block["text"] for block in blocks]
     for limitation in limitations:
         if limitation not in answer_lines:
@@ -6386,7 +6363,7 @@ def _render_model_answer(
         "citations": citations,
         "limitations": limitations,
         "suggested_followups": suggested_followups,
-        "suggested_actions": suggested_actions,
+        "suggested_actions": [],
         "degraded": False,
         "degradation_reason": "",
     }
