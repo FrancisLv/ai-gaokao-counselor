@@ -388,7 +388,14 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             clarification.explanation_status,
             "CLARIFICATION_REQUIRED",
         )
-        self.assertIn("多个匹配的院校专业组", clarification.answer)
+        self.assertIn(
+            "当前一次只能解释一个院校专业组",
+            clarification.answer,
+        )
+        self.assertIn(
+            "如果问题中提到了多个专业组，请分别提问",
+            clarification.answer,
+        )
 
         payload = build_report_explain_eval_run(
             dataset,

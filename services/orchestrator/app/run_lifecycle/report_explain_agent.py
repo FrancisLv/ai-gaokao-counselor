@@ -3425,8 +3425,9 @@ def _candidate_clarification_payload(
         ]
     elif resolution.status == "AMBIGUOUS":
         summary = (
-            "当前报告中有多个匹配的院校专业组，请明确学校、"
-            "院校代码或专业组。"
+            "当前一次只能解释一个院校专业组。"
+            "请先选择你想了解的专业组；"
+            "如果问题中提到了多个专业组，请分别提问。"
         )
         blocks = [
             {
