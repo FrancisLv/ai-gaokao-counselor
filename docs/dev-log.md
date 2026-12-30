@@ -19846,3 +19846,4 @@ make versioned-release-activate-readonly \
 - 新增编排回归：仅使用 `PUBLISHED` 规则定义，不使用草稿或已撤销规则；
 - Python `make py-check py-test` 通过（834 项）；
 - 资格核验与算法预览 PostgreSQL 回归 25 项通过。
+- 已确认无 `QUEUED`/`RUNNING` 任务后重启 orchestrator；`9100` 端口恢复监听。
