@@ -359,6 +359,10 @@ data/golden/
   （由 active `rel_vp_235c2554254305a01f673ece` 派生，未激活），并完成
   39 条真实模型评测：`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`，
   39/39 机械通过；当前等待 Francis 逐条人工审阅真实回答。
+- 最终 r3 组合批次位于
+  `data/eval/agent-trajectory-20261230-pilot-r3/`（干净提交 `449cd34`），
+  EvalRun `eval_a34843f0e2dfdb6921c0125228ad2cbb74e9a2a35a13af759636f4b5590b2d43`
+  已持久化；真实轨迹中每个用例最多执行一次 `search_bound_policy`。
 - 真实执行器已接入轨迹重建：从单 run 的 `run_event` 与 LLM 账本恢复
   `agent-trajectory-v1` 并随 outcome 输出；同一评测 CLI 可通过
   `--review-output` 生成中文人工审阅稿，并在全部费用、人工审阅与基线条件

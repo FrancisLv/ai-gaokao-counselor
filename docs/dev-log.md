@@ -20184,3 +20184,41 @@ release 创建 STAGING 副本并完成 39 条 Agent 轨迹真实模型评测；�
 
 现有 `agent-trajectory-20261230-pilot-r2` outcomes 保留为修复前真实执行证据；
 下一轮真实评测需使用新批次，不能覆盖该产物。
+
+## 602. 完成干净提交上的 r3 真实评测与恢复
+
+**日期与范围**：2026-12-30。在干净提交
+`449cd346e1d405a7313c20e8d5b1c12c24196c80` 上完成 Agent 轨迹 v0.1.1
+真实模型评测、恢复和机械门禁验证；不激活 release。
+
+### 预算与恢复
+
+- 原确认总额度为 `1,000,000 USD_MICRO / 160 attempts / 3,000,000 tokens`；
+- r3 首次执行完成前 28 条后，在 `ri-034` 前因全局剩余 attempts 不足以满足
+  单用例 8 次安全预留而失败关闭；本段使用 46 attempts、
+  `126,720 USD_MICRO`、81,153 tokens；
+- Francis 随后确认将 attempts 总上限提高至 176，费用与 token 上限保持不变；
+- 从数据库恢复已完成的 28 条 outcome，剩余 11 条在续跑批次
+  `agent-trajectory-20261230-pilot-r3-cont` 执行，使用 8 attempts、
+  `24,352 USD_MICRO`、16,299 tokens；
+- 合并后的 r3 共 39 条，使用 54 attempts、`151,072 USD_MICRO`、
+  97,452 tokens；所有真实评测批次累计 162/176 attempts、
+  `432,332/1,000,000 USD_MICRO`、278,277/3,000,000 tokens。
+
+### 结果与验证
+
+- 最终 outcomes：
+  `data/eval/agent-trajectory-20261230-pilot-r3/outcomes-resumed.jsonl`；
+- 机械 EvalRun：
+  `eval_a34843f0e2dfdb6921c0125228ad2cbb74e9a2a35a13af759636f4b5590b2d43`，
+  已持久化到验收库；`hard_gate=PASS`，
+  `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`，39/39 通过；
+- 轨迹必需工具 41/41 命中，禁止/额外工具 0，provider-backed 样本 28 条；
+- 每个用例实际执行 `search_bound_policy` 最多 1 次；`ri-029`、`ri-032`
+  中模型仍分别尝试过一次重复规划，但均以 `DUPLICATE_TOOL_CALL` 拒绝，未产生
+  第二次工具返回；
+- 中文人工审阅稿：
+  `data/eval/agent-trajectory-20261230-pilot-r3/real-model-review-zh.md`；
+- 当前 active release 仍为 `rel_vp_235c2554254305a01f673ece`（`PUBLISHED`），
+  目标 `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；等待 Francis 逐条
+  审阅真实回答后再生成最终基线和人工签核。
