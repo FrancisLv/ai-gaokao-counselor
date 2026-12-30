@@ -976,6 +976,121 @@ class ReportExplanationFailureTests(
             "MODEL_BUDGET_EXHAUSTED",
         )
 
+    async def test_duplicate_plan_records_recovery_relation(self):
+        from app.run_lifecycle.trajectory import (
+            build_agent_trajectory,
+        )
+
+        dataset = _bound_dataset()
+        model = conversation_support.ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name=(
+                                "get_candidate_explanation_bundle"
+                            ),
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:5001|（203）"
+                                ),
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name=(
+                                "get_candidate_explanation_bundle"
+                            ),
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:5001|（203）"
+                                ),
+                            },
+                        ),
+                    ),
+                ),
+            ),
+            answers=(
+                ReportExplainUnavailable("MODEL_UNAVAILABLE"),
+            ),
+        )
+        retriever = conversation_support.ScriptedPolicyRetriever(
+            result=_fixture_result(
+                dataset,
+                "ri-001-policy-bju203-english",
+            )
+        )
+
+        outcome = await self._explain(
+            question=(
+                "为什么北京工业大学 203 专业组属于稳档，"
+                "有哪些资格限制？"
+            ),
+            model=model,
+            retriever=retriever,
+            effective_mode="MIXED_READONLY",
+            candidate_ref="candidate:5001|（203）",
+        )
+        events = [
+            {
+                "event_seq": index,
+                "payload": trace.event_payload(
+                    principal_id="eval:test",
+                    run_id="run-duplicate",
+                    step_no=index,
+                ),
+            }
+            for index, trace in enumerate(
+                outcome.tool_trace,
+                start=1,
+            )
+        ]
+        trajectory = build_agent_trajectory(
+            run={
+                "run_id": "run-duplicate",
+                "session_id": "session-duplicate",
+                "result_version": "result-duplicate",
+                "release_id": dataset.manifest["release_id"],
+                "parent_result_version": "parent",
+                "state": "SUCCEEDED",
+                "stage": "EXPLAINING",
+                "terminal_reason": "",
+                "result_kind": "EXPLAIN_RESULT",
+                "runtime_resolution": {
+                    "effective_mode": "MIXED_READONLY",
+                    "resolver_version": (
+                        "readonly-inquiry-routing-v1"
+                    ),
+                },
+            },
+            events=events,
+            result_payload=outcome.payload,
+        )
+
+        rejected = next(
+            step
+            for step in trajectory["steps"]
+            if step["kind"] == "PLAN_REJECTED"
+        )
+        recovery = next(
+            step
+            for step in trajectory["steps"]
+            if step["kind"] == "RECOVERY"
+        )
+        self.assertEqual(
+            recovery["recovery_of"],
+            f"step:{rejected['step_no']}",
+        )
+        self.assertEqual(
+            rejected["error_code"],
+            "DUPLICATE_TOOL_CALL",
+        )
+
 
 class PolicyAnswerFailureTests(
     unittest.IsolatedAsyncioTestCase
@@ -1430,6 +1545,9 @@ class PolicyAnswerFailureTests(
         )
 
     async def test_retrieval_unavailable_copy_contains_confirmation_phrase(self):
+        from app.run_lifecycle.trajectory import (
+            build_agent_trajectory,
+        )
         from app.run_lifecycle.policy_answer import PolicyAnswerAgent
 
         release_id = "rel-readonly-unavailable"
@@ -1462,6 +1580,44 @@ class PolicyAnswerFailureTests(
         self.assertIn(
             "暂时无法确认",
             outcome.payload["answer"],
+        )
+        events = [
+            {
+                "event_seq": 1,
+                "payload": outcome.tool_trace[0].event_payload(
+                    principal_id="eval:test",
+                    run_id="run-unavailable",
+                    step_no=1,
+                ),
+            }
+        ]
+        trajectory = build_agent_trajectory(
+            run={
+                "run_id": "run-unavailable",
+                "session_id": "session-unavailable",
+                "result_version": "result-unavailable",
+                "release_id": release_id,
+                "state": "SUCCEEDED",
+                "stage": "RETRIEVING",
+                "result_kind": "POLICY_ANSWER",
+                "runtime_resolution": {
+                    "effective_mode": "POLICY_QA",
+                    "resolver_version": (
+                        "readonly-inquiry-routing-v1"
+                    ),
+                },
+            },
+            events=events,
+            result_payload=outcome.payload,
+        )
+        self.assertEqual(
+            [step["kind"] for step in trajectory["steps"]],
+            [
+                "MODE_RESOLVED",
+                "TOOL_FAILED",
+                "RECOVERY",
+                "ANSWER_COMPOSED",
+            ],
         )
 
 

@@ -508,8 +508,8 @@ def build_agent_trajectory(
         status="RESOLVED",
     )
     accepted_rounds: set[int] = set()
-    latest_rejected_step_no = 0
-    recovered_rejections: set[int] = set()
+    pending_recovery_step_no = 0
+    pending_recovery_round = 0
     ordered_events = sorted(
         (
             event
@@ -533,16 +533,13 @@ def build_agent_trajectory(
         round_no = int(step["decision_round"] or 0)
         if step["kind"] == "PLAN_REJECTED":
             steps.append(step)
-            latest_rejected_step_no = step["step_no"]
+            pending_recovery_step_no = step["step_no"]
+            pending_recovery_round = round_no
             continue
         if round_no > 0 and round_no not in accepted_rounds:
             recovery_ref = (
-                f"step:{latest_rejected_step_no}"
-                if (
-                    latest_rejected_step_no
-                    and latest_rejected_step_no
-                    not in recovered_rejections
-                )
+                f"step:{pending_recovery_step_no}"
+                if pending_recovery_step_no
                 else ""
             )
             append_step(
@@ -561,19 +558,31 @@ def build_agent_trajectory(
                     status="RECOVERED",
                     recovery_of=recovery_ref,
                 )
-                recovered_rejections.add(
-                    latest_rejected_step_no
-                )
-        step["step_no"] = len(steps) + 1
-        if (
-            latest_rejected_step_no
-            and latest_rejected_step_no
-            not in recovered_rejections
-        ):
-            step["recovery_of"] = (
-                f"step:{latest_rejected_step_no}"
+                pending_recovery_step_no = 0
+                pending_recovery_round = 0
+        if step["kind"] in {
+            "TOOL_FAILED",
+            "CLARIFICATION_REQUIRED",
+            "FAILURE",
+        }:
+            step["step_no"] = len(steps) + 1
+            steps.append(step)
+            pending_recovery_step_no = step["step_no"]
+            pending_recovery_round = round_no
+            continue
+        if pending_recovery_step_no:
+            append_step(
+                kind="RECOVERY",
+                actor="RUNTIME",
+                decision_round=pending_recovery_round,
+                status="RECOVERED",
+                recovery_of=(
+                    f"step:{pending_recovery_step_no}"
+                ),
             )
-            recovered_rejections.add(latest_rejected_step_no)
+            pending_recovery_step_no = 0
+            pending_recovery_round = 0
+        step["step_no"] = len(steps) + 1
         steps.append(step)
 
     result = (
@@ -583,6 +592,17 @@ def build_agent_trajectory(
     )
     result_status = str(result.get("status") or "").strip()
     if result:
+        if pending_recovery_step_no:
+            append_step(
+                kind="RECOVERY",
+                actor="RUNTIME",
+                decision_round=pending_recovery_round,
+                status="RECOVERED",
+                recovery_of=(
+                    f"step:{pending_recovery_step_no}"
+                ),
+            )
+            pending_recovery_step_no = 0
         append_step(
             kind="ANSWER_COMPOSED",
             actor="RUNTIME",

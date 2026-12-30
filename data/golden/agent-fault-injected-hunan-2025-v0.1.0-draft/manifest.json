@@ -1,0 +1,49 @@
+{
+  "case_count": 11,
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "boundary": 11
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v6",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2026-12-30T00:00:00+08:00",
+  "dataset_sha256": "8ce27bf909c4d93d60c5bb33c7aeef56cc07889a7c61c16e42be173cecd12477",
+  "dataset_version": "agent-fault-injected-hunan-2025-v0.1.0-draft",
+  "evaluation_contract_version": "agent-trajectory-eval-v1",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "06d19f6d67cb8fe137ffb827a6fcd85a7b2060b4626b9c4157672764391abdcc",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "480338c9b158998fa82cb706ce0c49a8fc8aa3b67a5293b6ea33119644c0f063"
+  },
+  "immutable": true,
+  "notes": "TEST-only fault-injected cohort; does not enter REAL_MODEL quality denominator.",
+  "owner": "Francis",
+  "owner_status": "PENDING_SIGNOFF",
+  "phase": 3,
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "required_categories": [
+    "boundary"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_revision": 1,
+  "review_revision_reason": "派生 Agent 轨迹评测草稿，不修改 FR-28 已签核数据",
+  "review_sha256": "5dfa75b6cac49123ec85f77557b063c88d251d7249f968ddcc8f995f13a33a4f",
+  "runtime_resolution_schema_version": 1
+}

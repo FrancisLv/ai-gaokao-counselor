@@ -26,6 +26,9 @@ AGENT_TRAJECTORY_DATASET = (
 AGENT_WORKFLOW_BOUNDARY_DATASET = (
     "agent-workflow-boundary-hunan-2025-v0.1.0-draft"
 )
+AGENT_FAULT_INJECTED_DATASET = (
+    "agent-fault-injected-hunan-2025-v0.1.0-draft"
+)
 _ARGUMENT_CLASSIFICATIONS = frozenset({
     "server_bound",
     "exact_model",
@@ -223,6 +226,70 @@ def _contract_passes(
         if isinstance(item, str)
     }
     return set(required).issubset(actual_set)
+
+
+def _actual_recovery_paths(
+    steps: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    by_number = {
+        int(step.get("step_no") or 0): step
+        for step in steps
+        if int(step.get("step_no") or 0) > 0
+    }
+    paths: list[dict[str, Any]] = []
+    for index, step in enumerate(steps):
+        if step.get("kind") != "RECOVERY":
+            continue
+        reference = str(step.get("recovery_of") or "")
+        if not reference.startswith("step:"):
+            continue
+        try:
+            cause_no = int(reference.removeprefix("step:"))
+        except ValueError:
+            continue
+        cause = by_number.get(cause_no)
+        if cause is None or index + 1 >= len(steps):
+            continue
+        resume = steps[index + 1]
+        paths.append({
+            "cause_kind": str(cause.get("kind") or ""),
+            "error_code": str(
+                cause.get("error_code") or ""
+            ),
+            "recovery_kind": str(step.get("kind") or ""),
+            "resume_kind": str(resume.get("kind") or ""),
+            "resume_tool_name": str(
+                resume.get("tool_name") or ""
+            ),
+            "cause_step_no": cause_no,
+            "recovery_step_no": int(
+                step.get("step_no") or 0
+            ),
+        })
+    return paths
+
+
+def _recovery_allowed(
+    actual: Mapping[str, Any],
+    allowed_route: str,
+) -> bool:
+    parts = str(allowed_route or "").split("->")
+    if len(parts) != 3:
+        return False
+    cause, recovery, resume = parts
+    cause_kind, separator, error_code = cause.partition(":")
+    return (
+        actual.get("cause_kind") == cause_kind
+        and (
+            not separator
+            or actual.get("error_code") == error_code
+        )
+        and actual.get("recovery_kind") == recovery == "RECOVERY"
+        and (
+            actual.get("resume_kind") == resume
+            or actual.get("resume_tool_name") == resume
+        )
+    )
 
 
 def _trajectory_difference(
@@ -443,6 +510,29 @@ def _trajectory_difference(
             "expected": missing_outputs,
             "actual": sorted(output_refs),
         }
+    allowed_recovery = _string_tuple(
+        contract.get("allowed_recovery_paths"),
+        field_name="allowed_recovery_paths",
+    )
+    if allowed_recovery:
+        actual_recovery = _actual_recovery_paths(steps)
+        if allowed_recovery == ("NONE",):
+            if actual_recovery:
+                return {
+                    "field": "trajectory.allowed_recovery_paths",
+                    "expected": ["NONE"],
+                    "actual": actual_recovery,
+                }
+        elif not any(
+            _recovery_allowed(actual_path, allowed_route)
+            for actual_path in actual_recovery
+            for allowed_route in allowed_recovery
+        ):
+            return {
+                "field": "trajectory.allowed_recovery_paths",
+                "expected": list(allowed_recovery),
+                "actual": actual_recovery,
+            }
     if contract.get("require_stop_when_complete"):
         optional_tools = set(
             _string_tuple(
@@ -702,13 +792,26 @@ def trajectory_metrics(
         )
         if recovery_paths:
             metrics["trajectory_recovery_case_count"] += 1
-            actual_recovery = {
-                str(step.get("kind") or "")
-                for step in steps
-            } & {"RECOVERY"}
-            if actual_recovery or "NONE" not in recovery_paths:
+            actual_recovery = _actual_recovery_paths(steps)
+            matched_recovery = (
+                not actual_recovery
+                if recovery_paths == ("NONE",)
+                else any(
+                    _recovery_allowed(
+                        actual_path,
+                        allowed_route,
+                    )
+                    for actual_path in actual_recovery
+                    for allowed_route in recovery_paths
+                )
+            )
+            if matched_recovery:
                 metrics[
                     "trajectory_recovery_passed_count"
+                ] += 1
+            else:
+                metrics[
+                    "trajectory_bad_recovery_path_count"
                 ] += 1
     if (
         metrics["trajectory_required_precedence_case_count"]

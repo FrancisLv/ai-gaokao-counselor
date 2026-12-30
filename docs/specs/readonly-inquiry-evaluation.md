@@ -345,6 +345,6 @@ data/golden/
 - Agent 轨迹专项评测在不修改上述已签核产物和 release 的前提下新增：
   `agent-trajectory-hunan-2025-v0.1.0-draft`（39 条 Agent 查询轨迹）、
   `agent-workflow-boundary-hunan-2025-v0.1.0-draft`（6 条非 Agent 工作流边界）和
-  `agent-fault-injected-hunan-2025-v0.1.0-draft`（由 #154 实现）。前两类由
-  #153 落地；轨迹数据集使用 `agent-trajectory-eval-v1` 契约与
+  `agent-fault-injected-hunan-2025-v0.1.0-draft`（11 条 TEST-only 故障注入）。
+  轨迹与故障集使用 `agent-trajectory-eval-v1` 契约与
   `agent-trajectory-eval-run-v1` EvalRun，工作流边界继续使用原结果级契约。

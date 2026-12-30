@@ -19988,3 +19988,31 @@ v0.1.1 派生 39 条 Agent 查询轨迹数据集和 6 条非 Agent 工作流边�
 - Agent 轨迹契约桩产物硬门禁 `PASS`、39/39 通过；
 - `make readonly-inquiry-datasets` 与 `make agent-trajectory-datasets --check`
   均通过；脚本只读评测测试 20 项通过。
+
+## 596. 实现 Agent 轨迹故障注入与恢复边界评测（#154）
+
+**日期与范围**：2026-12-30。实现 #151 的第 3 个实施 ticket：新增 11 条独立
+`agent-fault-injected-hunan-2025-v0.1.0-draft` 和 TEST-only 故障 harness。
+不新增生产接口、生产表或可触发故障开关。
+
+### 故障数据与恢复
+
+- 独立覆盖重复调用、非法工具、非法参数、规划超时、回答 Schema 错误、政策检索
+  不可用、工具执行异常、预算耗尽、stale parent、HITL 恢复和跨范围拒绝；
+- 恢复路径使用结构化 `cause_kind/error_code -> RECOVERY -> resume_kind` 断言，
+  `recovery_of` 必须指向实际原因步骤；
+- `FAULT_INJECTED` 使用独立指标分母与 provenance，`release_gate` 不把其当作真实
+  模型质量；未签核数据集只能为 `BLOCKED_PENDING_SIGNOFF`；
+- `build_agent_trajectory` 现在从 `PLAN_REJECTED / TOOL_FAILED /
+  CLARIFICATION_REQUIRED / FAILURE` 生成恢复关系；
+- 任何 worker 在工具调用中途崩溃后的去重仍不在 v1 范围内。
+
+### 验证
+
+- 故障注入数据集 11/11 加载并通过独立恢复断言；
+- 真实 `ReportExplanationAgent` 重复计划回归生成
+  `PLAN_REJECTED → RECOVERY`；
+- 真实 `PolicyAnswerAgent` 检索不可用回归生成
+  `TOOL_FAILED → RECOVERY → ANSWER_COMPOSED`；
+- 故障 harness `hard_gate=PASS`；未签核数据 `release_gate=BLOCKED_PENDING_SIGNOFF`，
+  签核副本 `release_gate=PASS` 且 `authoritative_quality=false`。

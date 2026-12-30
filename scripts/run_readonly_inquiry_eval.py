@@ -30,6 +30,9 @@ from eval.readonly_inquiry_eval import (  # noqa: E402
     parse_readonly_inquiry_outcome,
     verify_readonly_inquiry_eval_run,
 )
+from eval.agent_trajectory_eval import (  # noqa: E402
+    AGENT_FAULT_INJECTED_DATASET,
+)
 
 
 DEFAULT_DATASET = (
@@ -51,6 +54,7 @@ SOURCE_FILES = (
     "services/orchestrator/app/run_lifecycle/report_explain_agent.py",
     "services/orchestrator/app/run_lifecycle/service.py",
     "services/orchestrator/eval/eval_run.py",
+    "services/orchestrator/eval/agent_trajectory_faults.py",
     "services/orchestrator/eval/agent_trajectory_eval.py",
     "services/orchestrator/eval/readonly_inquiry_eval.py",
 )
@@ -79,6 +83,14 @@ def parse_args(argv: list[str] | None = None):
         "--outcomes",
         type=Path,
         help="已授权执行器导出的逐例 REAL_MODEL outcomes JSONL",
+    )
+    source.add_argument(
+        "--fault-injected",
+        action="store_true",
+        help=(
+            "运行 TEST-only 故障注入 harness；不代表真实模型"
+            "回答质量"
+        ),
     )
     parser.add_argument(
         "--environment",
@@ -262,14 +274,43 @@ def main(argv: list[str] | None = None) -> int:
         dataset = load_readonly_inquiry_eval_dataset(
             args.dataset
         )
-        execution_mode = (
-            "CONTRACT_STUB" if args.fixture else "REAL_MODEL"
-        )
-        outcomes = (
-            build_contract_stub_outcomes(dataset)
-            if args.fixture
-            else load_outcomes(args.outcomes, dataset)
-        )
+        if (
+            dataset.manifest.get("dataset_version")
+            == AGENT_FAULT_INJECTED_DATASET
+            and not args.fault_injected
+        ):
+            raise ValueError(
+                "fault-injected dataset requires "
+                "--fault-injected"
+            )
+        if args.fault_injected:
+            if (
+                dataset.manifest.get("dataset_version")
+                != AGENT_FAULT_INJECTED_DATASET
+            ):
+                raise ValueError(
+                    "--fault-injected only accepts the "
+                    "fault-injected dataset"
+                )
+            from eval.agent_trajectory_faults import (
+                build_fault_injected_outcomes,
+            )
+
+            execution_mode = "FAULT_INJECTED"
+            outcomes = build_fault_injected_outcomes(
+                dataset
+            )
+        else:
+            execution_mode = (
+                "CONTRACT_STUB"
+                if args.fixture
+                else "REAL_MODEL"
+            )
+            outcomes = (
+                build_contract_stub_outcomes(dataset)
+                if args.fixture
+                else load_outcomes(args.outcomes, dataset)
+            )
         generated_at = (
             datetime.now(timezone.utc)
             .replace(microsecond=0)

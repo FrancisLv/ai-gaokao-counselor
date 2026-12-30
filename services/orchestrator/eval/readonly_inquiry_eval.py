@@ -18,6 +18,7 @@ from eval.eval_run import (
     finalize_eval_run,
 )
 from eval.agent_trajectory_eval import (
+    AGENT_FAULT_INJECTED_DATASET,
     AGENT_TRAJECTORY_DATASET,
     AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
     AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION,
@@ -134,6 +135,14 @@ _STAGE_SPECS = {
         "category_counts": {"boundary": 6},
         "phase": 3,
     },
+    AGENT_FAULT_INJECTED_DATASET: {
+        "case_count": 11,
+        "category_counts": {"boundary": 11},
+        "evaluation_contract_version": (
+            AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+        ),
+        "phase": 3,
+    },
 }
 
 _OWNER_STATUSES = frozenset(
@@ -193,7 +202,7 @@ _POLICY_FIXTURE_STATUSES = frozenset(
     {"FOUND", "NO_EVIDENCE", "UNAVAILABLE"}
 )
 _EXECUTION_MODES = frozenset(
-    {"CONTRACT_STUB", "REAL_MODEL"}
+    {"CONTRACT_STUB", "REAL_MODEL", "FAULT_INJECTED"}
 )
 _REFUSAL_STATUSES = frozenset(
     {
@@ -1686,7 +1695,8 @@ def evaluate_readonly_inquiry_cases(
 ) -> ReadonlyInquiryEvaluationReport:
     if execution_mode not in _EXECUTION_MODES:
         raise ValueError(
-            "execution_mode must be CONTRACT_STUB or REAL_MODEL"
+            "execution_mode must be CONTRACT_STUB, "
+            "REAL_MODEL or FAULT_INJECTED"
         )
     case_ids = {str(case["case_id"]) for case in dataset.cases}
     extra_ids = sorted(set(outcomes) - case_ids)
@@ -2106,6 +2116,12 @@ def _release_gate_status(
 ) -> str:
     if hard_gate_status != "PASS":
         return "FAIL"
+    if execution_mode == "FAULT_INJECTED":
+        return (
+            "PASS"
+            if dataset.is_authoritative_quality
+            else "BLOCKED_PENDING_SIGNOFF"
+        )
     if execution_mode != "REAL_MODEL":
         return "BLOCKED_CONTRACT_ONLY"
     if int(metrics.get("protocol_mode_mismatch_count", 0)) > 0:
@@ -2446,6 +2462,11 @@ def _limitations(
         limitations.append(
             "CONTRACT_STUB 只验证契约、指标和失败关闭，"
             "不代表真实模型语义质量、延迟或费用。"
+        )
+    elif execution_mode == "FAULT_INJECTED":
+        limitations.append(
+            "FAULT_INJECTED 只证明恢复与失败关闭，"
+            "不代表真实模型回答质量。"
         )
     if release_gate_status == "BLOCKED_PENDING_SIGNOFF":
         limitations.append(

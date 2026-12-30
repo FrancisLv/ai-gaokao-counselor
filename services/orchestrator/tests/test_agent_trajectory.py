@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -428,6 +430,109 @@ class AgentTrajectoryTests(unittest.TestCase):
             ],
             0,
         )
+
+    def test_fault_injected_dataset_has_separate_signed_gate(self):
+        from eval.agent_trajectory_eval import (
+            AGENT_FAULT_INJECTED_DATASET,
+        )
+        from eval.agent_trajectory_faults import (
+            build_fault_injected_outcomes,
+        )
+        from eval.readonly_inquiry_eval import (
+            build_readonly_inquiry_eval_run,
+            evaluate_readonly_inquiry_cases,
+            load_readonly_inquiry_eval_dataset,
+            verify_readonly_inquiry_eval_run,
+        )
+
+        root = Path(__file__).resolve().parents[3]
+        dataset_dir = (
+            root / "data" / "golden"
+            / AGENT_FAULT_INJECTED_DATASET
+        )
+        dataset = load_readonly_inquiry_eval_dataset(
+            dataset_dir
+        )
+        outcomes = build_fault_injected_outcomes(dataset)
+        report = evaluate_readonly_inquiry_cases(
+            dataset,
+            outcomes,
+            execution_mode="FAULT_INJECTED",
+        )
+
+        self.assertEqual(report.hard_gate_status, "PASS")
+        self.assertEqual(
+            report.release_gate_status,
+            "BLOCKED_PENDING_SIGNOFF",
+        )
+        self.assertEqual(len(dataset.cases), 11)
+        self.assertEqual(
+            report.metrics["trajectory_recovery_case_count"],
+            11,
+        )
+        self.assertEqual(
+            report.metrics["trajectory_recovery_passed_count"],
+            11,
+        )
+        self.assertEqual(
+            report.metrics["trajectory_bad_recovery_path_count"],
+            0,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            signed_dir = (
+                Path(directory) / AGENT_FAULT_INJECTED_DATASET
+            )
+            shutil.copytree(dataset_dir, signed_dir)
+            manifest_path = signed_dir / "manifest.json"
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8")
+            )
+            manifest["owner_status"] = "SIGNED_OFF"
+            manifest["signed_off_at"] = (
+                "2026-12-30T12:30:00+08:00"
+            )
+            manifest_path.write_text(
+                json.dumps(
+                    manifest,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            signed = load_readonly_inquiry_eval_dataset(
+                signed_dir
+            )
+            signed_report = evaluate_readonly_inquiry_cases(
+                signed,
+                outcomes,
+                execution_mode="FAULT_INJECTED",
+            )
+            self.assertEqual(
+                signed_report.release_gate_status,
+                "PASS",
+            )
+            payload = build_readonly_inquiry_eval_run(
+                signed,
+                signed_report,
+                run_identity={
+                    "environment": "test",
+                    "git_sha": "a" * 40,
+                    "hardware_profile": "test-platform",
+                    "python_version": "3.11",
+                    "release_id": signed.manifest["release_id"],
+                    "source_tree_sha256": "b" * 64,
+                    "worktree_dirty": False,
+                    **signed.manifest["contract_identity"],
+                },
+                generated_at="2026-12-30T12:30:00+08:00",
+            )
+            self.assertFalse(
+                payload["authoritative_quality"]
+            )
+            verify_readonly_inquiry_eval_run(payload)
 
 
 if __name__ == "__main__":

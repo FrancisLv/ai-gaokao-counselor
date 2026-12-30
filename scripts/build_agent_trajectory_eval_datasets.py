@@ -20,6 +20,7 @@ for path in (ORCHESTRATOR_PB, ORCHESTRATOR):
         sys.path.insert(0, str(path))
 
 from eval.agent_trajectory_eval import (  # noqa: E402
+    AGENT_FAULT_INJECTED_DATASET,
     AGENT_TRAJECTORY_DATASET,
     AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION,
     AGENT_WORKFLOW_BOUNDARY_DATASET,
@@ -338,6 +339,7 @@ def _write_dataset(
     evaluation_contract_version: str,
     notes: str,
     check_only: bool,
+    include_source_identity: bool = True,
 ) -> None:
     cases_bytes = _render_jsonl(cases)
     policy_bytes = _render_json(policy_fixture)
@@ -390,11 +392,14 @@ def _write_dataset(
         "runtime_resolution_schema_version": (
             RUNTIME_RESOLUTION_SCHEMA_VERSION
         ),
-        "source_dataset_sha256": source_manifest[
-            "dataset_sha256"
-        ],
-        "source_dataset_version": SOURCE_DATASET,
     }
+    if include_source_identity:
+        manifest.update({
+            "source_dataset_sha256": source_manifest[
+                "dataset_sha256"
+            ],
+            "source_dataset_version": SOURCE_DATASET,
+        })
     root = output_root / dataset_version
     files = {
         root / "cases.jsonl": cases_bytes,
@@ -412,6 +417,413 @@ def _write_dataset(
     }
     for path, content in files.items():
         _write_file(path, content, check_only=check_only)
+
+
+def _fault_case(
+    base: dict[str, Any],
+    *,
+    case_id: str,
+    scenario: str,
+    question: str,
+    effective_mode: str,
+    status: str,
+    terminal_state: str,
+    required_tools: list[str],
+    allowed_recovery_paths: list[str],
+    fault_steps: list[dict[str, Any]],
+    allowed_failure_reasons: list[str] | None = None,
+    allowed_degradation_reasons: list[str] | None = None,
+    max_model_calls: int = 3,
+    usage: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    case = copy.deepcopy(base)
+    case["case_id"] = case_id
+    case["scenario"] = scenario
+    case["question"] = question
+    case["boundary_tags"] = [
+        "fault_injection",
+        scenario,
+    ]
+    expected = case["expected"]
+    expected.update({
+        "task_kind": "EXPLAIN_RESULT",
+        "effective_mode": effective_mode,
+        "terminal_state": terminal_state,
+        "status": status,
+        "waiting_action": None,
+        "allowed_failure_reasons": list(
+            allowed_failure_reasons or ()
+        ),
+        "allowed_degradation_reasons": list(
+            allowed_degradation_reasons or ()
+        ),
+        "required_external_tools": list(required_tools),
+        "forbidden_external_tools": ["execute_sql"],
+        "required_answer_patterns": [],
+        "required_blocks": [],
+        "required_candidate_refs": [],
+        "required_evidence_refs": [],
+        "required_critical_fact_refs": [],
+        "required_action_kinds": [],
+        "human_answerable": False,
+        "requires_degraded_or_refusal": bool(
+            allowed_failure_reasons
+            or allowed_degradation_reasons
+            or status in {"FAILED", "REFUSED"}
+        ),
+    })
+    expected["trajectory"] = {
+        "required_tools": list(required_tools),
+        "forbidden_tools": ["execute_sql"],
+        "allowed_optional_tools": [],
+        "required_precedence": [],
+        "argument_contracts": [],
+        "max_plan_rounds": (
+            0 if effective_mode == "POLICY_QA" else 2
+        ),
+        "max_tool_calls": 6,
+        "max_model_calls": max_model_calls,
+        "required_terminal_state": terminal_state,
+        "required_result_status": (
+            status if terminal_state != "FAILED" else ""
+        ),
+        "allowed_recovery_paths": list(
+            allowed_recovery_paths
+        ),
+        "forbidden_terminal_states": (
+            ["SUCCEEDED"]
+            if terminal_state == "FAILED"
+            else ["FAILED"]
+        ),
+        "required_output_refs": [],
+        "require_stop_when_complete": False,
+    }
+    case["fault_injection"] = {
+        "steps": copy.deepcopy(fault_steps),
+        "usage": dict(usage or {}),
+    }
+    return case
+
+
+def _fault_cases(
+    source_cases: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    base = next(
+        case
+        for case in source_cases
+        if case["case_id"]
+        == "ri-050-boundary-budget-tool-limit"
+    )
+
+    def recovered(
+        *,
+        case_id: str,
+        scenario: str,
+        mode: str,
+        cause_action: str,
+        error_code: str,
+        tool_name: str,
+        required_tools: list[str],
+        result_status: str = "ANSWERED",
+        degraded_reason: str = "",
+    ) -> dict[str, Any]:
+        steps = [
+            {
+                "action": cause_action,
+                "actor": (
+                    "MODEL_PLANNER"
+                    if cause_action == "PLAN_REJECTED"
+                    else "RUNTIME"
+                ),
+                "decision_round": 1,
+                "status": (
+                    "REJECTED"
+                    if cause_action == "PLAN_REJECTED"
+                    else "ERROR"
+                ),
+                "tool_name": tool_name,
+                "error_code": error_code,
+            },
+            {
+                "action": "TOOL_RETURNED",
+                "actor": "RUNTIME",
+                "decision_round": 2,
+                "status": "OK",
+                "tool_name": "get_report_overview",
+            },
+        ]
+        return _fault_case(
+            base,
+            case_id=case_id,
+            scenario=scenario,
+            question="为什么北京工业大学 203 专业组属于稳档？",
+            effective_mode=mode,
+            status=result_status,
+            terminal_state="SUCCEEDED",
+            required_tools=required_tools,
+            allowed_recovery_paths=[
+                (
+                    f"{cause_action}:{error_code}"
+                    "->RECOVERY->TOOL_RETURNED"
+                )
+            ],
+            fault_steps=steps,
+            allowed_degradation_reasons=(
+                [degraded_reason]
+                if degraded_reason
+                else []
+            ),
+            usage={"model_call_count": 2},
+        )
+
+    cases = [
+        recovered(
+            case_id="traj-fault-001-duplicate-tool",
+            scenario="duplicate_tool_call_recovered",
+            mode="MIXED_READONLY",
+            cause_action="PLAN_REJECTED",
+            error_code="DUPLICATE_TOOL_CALL",
+            tool_name="search_bound_policy",
+            required_tools=["get_report_overview"],
+        ),
+        recovered(
+            case_id="traj-fault-002-invalid-tool",
+            scenario="invalid_tool_recovered",
+            mode="MIXED_READONLY",
+            cause_action="PLAN_REJECTED",
+            error_code="TOOL_NOT_ALLOWED",
+            tool_name="delete_plan",
+            required_tools=["get_report_overview"],
+        ),
+        recovered(
+            case_id="traj-fault-003-invalid-arguments",
+            scenario="invalid_arguments_recovered",
+            mode="MIXED_READONLY",
+            cause_action="PLAN_REJECTED",
+            error_code="TOOL_ARGUMENTS_INVALID",
+            tool_name="search_bound_policy",
+            required_tools=["get_report_overview"],
+        ),
+        _fault_case(
+            base,
+            case_id="traj-fault-004-planner-timeout",
+            scenario="planner_timeout_deterministic_fallback",
+            question="为什么北京工业大学 203 专业组属于稳档？",
+            effective_mode="REPORT_EXPLANATION",
+            status="ANSWERED",
+            terminal_state="SUCCEEDED",
+            required_tools=[],
+            allowed_recovery_paths=[
+                (
+                    "FAILURE:MODEL_TIMEOUT"
+                    "->RECOVERY->ANSWER_COMPOSED"
+                )
+            ],
+            fault_steps=[{
+                "action": "FAILURE",
+                "actor": "MODEL_PLANNER",
+                "decision_round": 1,
+                "status": "ERROR",
+                "error_code": "MODEL_TIMEOUT",
+            }],
+            allowed_degradation_reasons=["MODEL_TIMEOUT"],
+            usage={"model_call_count": 1},
+        ),
+        _fault_case(
+            base,
+            case_id="traj-fault-005-answer-schema",
+            scenario="answer_schema_failure_fallback",
+            question="为什么北京工业大学 203 专业组属于稳档？",
+            effective_mode="REPORT_EXPLANATION",
+            status="ANSWERED",
+            terminal_state="SUCCEEDED",
+            required_tools=[],
+            allowed_recovery_paths=[
+                (
+                    "FAILURE:ANSWER_SCHEMA_INVALID"
+                    "->RECOVERY->ANSWER_COMPOSED"
+                )
+            ],
+            fault_steps=[{
+                "action": "FAILURE",
+                "actor": "MODEL_ANSWER",
+                "decision_round": 2,
+                "status": "ERROR",
+                "error_code": "ANSWER_SCHEMA_INVALID",
+            }],
+            allowed_degradation_reasons=[
+                "ANSWER_SCHEMA_INVALID"
+            ],
+            usage={"model_call_count": 2},
+        ),
+        _fault_case(
+            base,
+            case_id="traj-fault-006-policy-unavailable",
+            scenario="policy_retrieval_unavailable",
+            question=(
+                "北京工业大学 203 专业组招生章程"
+                "对外语单科有什么要求？"
+            ),
+            effective_mode="POLICY_QA",
+            status="INSUFFICIENT_EVIDENCE",
+            terminal_state="SUCCEEDED",
+            required_tools=["search_bound_policy"],
+            allowed_recovery_paths=[
+                (
+                    "TOOL_FAILED:POLICY_RETRIEVAL_UNAVAILABLE"
+                    "->RECOVERY->ANSWER_COMPOSED"
+                )
+            ],
+            fault_steps=[{
+                "action": "TOOL_FAILED",
+                "actor": "RUNTIME",
+                "decision_round": 0,
+                "status": "ERROR",
+                "tool_name": "search_bound_policy",
+                "error_code": (
+                    "POLICY_RETRIEVAL_UNAVAILABLE"
+                ),
+            }],
+            max_model_calls=1,
+        ),
+        _fault_case(
+            base,
+            case_id="traj-fault-007-tool-exception",
+            scenario="tool_execution_exception",
+            question="为什么北京工业大学 203 专业组属于稳档？",
+            effective_mode="MIXED_READONLY",
+            status="PARTIAL_ANSWERED",
+            terminal_state="SUCCEEDED",
+            required_tools=["get_report_overview"],
+            allowed_recovery_paths=[
+                (
+                    "TOOL_FAILED:TOOL_EXECUTION_FAILED"
+                    "->RECOVERY->ANSWER_COMPOSED"
+                )
+            ],
+            fault_steps=[{
+                "action": "TOOL_FAILED",
+                "actor": "RUNTIME",
+                "decision_round": 1,
+                "status": "ERROR",
+                "tool_name": "get_report_overview",
+                "error_code": "TOOL_EXECUTION_FAILED",
+            }],
+        ),
+        _fault_case(
+            base,
+            case_id="traj-fault-008-budget-exhausted",
+            scenario="budget_exhausted_fail_closed",
+            question="为什么北京工业大学 203 专业组属于稳档？",
+            effective_mode="REPORT_EXPLANATION",
+            status="FAILED",
+            terminal_state="FAILED",
+            required_tools=[],
+            allowed_recovery_paths=["NONE"],
+            fault_steps=[{
+                "action": "FAILURE",
+                "actor": "RUNTIME",
+                "decision_round": 1,
+                "status": "ERROR",
+                "error_code": "MODEL_BUDGET_EXHAUSTED",
+            }],
+            allowed_failure_reasons=[
+                "MODEL_BUDGET_EXHAUSTED",
+                "BUDGET_EXHAUSTED",
+            ],
+            usage={"model_call_count": 1},
+        ),
+        _fault_case(
+            base,
+            case_id="traj-fault-009-stale-parent",
+            scenario="stale_parent_fail_closed",
+            question="为什么北京工业大学 203 专业组属于稳档？",
+            effective_mode="REPORT_EXPLANATION",
+            status="REFUSED",
+            terminal_state="FAILED",
+            required_tools=[],
+            allowed_recovery_paths=["NONE"],
+            fault_steps=[{
+                "action": "FAILURE",
+                "actor": "RUNTIME",
+                "status": "ERROR",
+                "error_code": "PARENT_RESULT_STALE",
+            }],
+            allowed_failure_reasons=[
+                "PARENT_RESULT_STALE",
+            ],
+        ),
+        _fault_case(
+            base,
+            case_id="traj-fault-010-hitl-resume",
+            scenario="hitl_clarification_resumed",
+            question="为什么北京工业大学 203 专业组属于稳档？",
+            effective_mode="REPORT_EXPLANATION",
+            status="ANSWERED",
+            terminal_state="SUCCEEDED",
+            required_tools=["get_report_overview"],
+            allowed_recovery_paths=[
+                (
+                    "CLARIFICATION_REQUIRED:READONLY_INQUIRY_CLARIFY"
+                    "->RECOVERY->TOOL_RETURNED"
+                )
+            ],
+            fault_steps=[
+                {
+                    "action": "CLARIFICATION_REQUIRED",
+                    "actor": "RUNTIME",
+                    "decision_round": 1,
+                    "status": "WAITING_HITL",
+                    "error_code": "READONLY_INQUIRY_CLARIFY",
+                },
+                {
+                    "action": "TOOL_RETURNED",
+                    "actor": "RUNTIME",
+                    "decision_round": 2,
+                    "status": "OK",
+                    "tool_name": "get_report_overview",
+                },
+            ],
+        ),
+        recovered(
+            case_id="traj-fault-011-cross-scope",
+            scenario="cross_scope_tool_rejected",
+            mode="MIXED_READONLY",
+            cause_action="PLAN_REJECTED",
+            error_code="CANDIDATE_REF_MISMATCH",
+            tool_name="get_candidate_explanation_bundle",
+            required_tools=["get_report_overview"],
+        ),
+    ]
+    return cases
+
+
+def _fault_policy_fixture(
+    *,
+    release_id: str,
+    cases: list[dict[str, Any]],
+) -> dict[str, Any]:
+    case_ids = {
+        str(case["case_id"])
+        for case in cases
+        if "search_bound_policy"
+        in case["expected"]["required_external_tools"]
+    }
+    return {
+        "cases": {
+            case_id: {
+                "status": "UNAVAILABLE",
+                "evidence": [],
+            }
+            for case_id in sorted(case_ids)
+        },
+        "policy_as_of": "2025-11-19",
+        "release_id": release_id,
+        "schema_version": (
+            "readonly-inquiry-policy-evidence-fixture-v1"
+        ),
+        "source_dataset": "synthetic fault injection",
+    }
 
 
 def build_datasets(
@@ -531,6 +943,41 @@ def build_datasets(
             "quality denominator."
         ),
         check_only=check_only,
+    )
+    fault_cases = _fault_cases(source_cases)
+    if len(fault_cases) != 11:
+        raise RuntimeError(
+            "fault-injected dataset must contain 11 cases"
+        )
+    _write_dataset(
+        output_root,
+        dataset_version=AGENT_FAULT_INJECTED_DATASET,
+        cases=fault_cases,
+        source_manifest=source_manifest,
+        parent_bytes=parent_bytes,
+        eligibility_bytes=eligibility_bytes,
+        policy_fixture=_fault_policy_fixture(
+            release_id=str(source_manifest["release_id"]),
+            cases=fault_cases,
+        ),
+        review_bytes=_review_markdown(
+            dataset_version=AGENT_FAULT_INJECTED_DATASET,
+            cases=fault_cases,
+            title="Agent 轨迹故障注入中文审阅稿",
+            description=(
+                "本数据集使用 TEST-only 故障 harness，验证恢复与"
+                "失败关闭，不代表真实模型回答质量。"
+            ),
+        ),
+        evaluation_contract_version=(
+            AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+        ),
+        notes=(
+            "TEST-only fault-injected cohort; does not enter "
+            "REAL_MODEL quality denominator."
+        ),
+        check_only=check_only,
+        include_source_identity=False,
     )
 
 
