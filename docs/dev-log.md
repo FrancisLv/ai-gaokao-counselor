@@ -19876,3 +19876,5 @@ make versioned-release-activate-readonly \
   run 并成功完成新解释；
 - `make py-check py-test` 通过（834 项，50 项测试库用例按环境跳过）；
 - 资格核验与会话解释并发保护 PostgreSQL 回归 20 项通过。
+- 已确认验收库没有 `QUEUED`/`RUNNING` 任务后重启 orchestrator；`9100` 端口
+  恢复监听。
