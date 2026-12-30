@@ -40,6 +40,43 @@ _UNIVERSITY_MENTION_PATTERN = re.compile(
     r"[\u4e00-\u9fffA-Za-z]{2,30}(?:大学|学院)"
 )
 
+_PROFILE_FIELD_LABELS = {
+    "aptitude.drawing_foundation": "绘画基础",
+    "foreign_language": "外语语种",
+    "physical_exam.color_discrimination": "颜色识别能力",
+    "physical_exam.color_vision": "色觉",
+    "physical_exam.corrected_vision_left_tenths": "左眼矫正视力",
+    "physical_exam.corrected_vision_right_tenths": "右眼矫正视力",
+    "physical_exam.hearing": "两耳听力",
+    "physical_exam.height_cm": "身高",
+    "physical_exam.speech": "口吃情况",
+    "physical_exam.uncorrected_vision_left_tenths": "左眼裸眼视力",
+    "physical_exam.uncorrected_vision_right_tenths": "右眼裸眼视力",
+}
+_PROFILE_VALUE_LABELS = {
+    "aptitude.drawing_foundation": {
+        "CONFIRMED": "具备",
+        "NOT_CONFIRMED": "不具备",
+    },
+    "physical_exam.color_discrimination": {
+        "NORMAL": "可准确识别",
+        "IMPAIRED": "有颜色识别障碍",
+    },
+    "physical_exam.color_vision": {
+        "NORMAL": "正常",
+        "COLOR_WEAK": "色弱",
+        "COLOR_BLIND": "色盲",
+    },
+    "physical_exam.hearing": {
+        "NORMAL": "正常",
+        "IMPAIRED": "有障碍",
+    },
+    "physical_exam.speech": {
+        "NORMAL": "无口吃",
+        "STUTTER": "有口吃",
+    },
+}
+
 
 def normalize_major_group(value: Any) -> str:
     text = "".join(str(value or "").strip().split())
@@ -70,6 +107,170 @@ def qualification_status_label(status: Any) -> str:
         str(status or "").strip().upper(),
         "无法核验",
     )
+
+
+def qualification_failure_details(
+    profile_fields: Mapping[str, Any],
+    rules_by_key: Mapping[str, Mapping[str, Any]],
+    rule_keys: Sequence[str],
+) -> list[str]:
+    """把确定性规则失败转换为用户能理解的要求与实际值对比。"""
+    details: list[str] = []
+    seen_keys: set[str] = set()
+    for raw_key in rule_keys:
+        key = str(raw_key or "").strip()
+        if (
+            not key
+            or key in seen_keys
+            or key.startswith("manual-exclusion:")
+        ):
+            continue
+        seen_keys.add(key)
+        rule = rules_by_key.get(key)
+        if not isinstance(rule, Mapping):
+            continue
+        detail = _qualification_failure_detail(
+            profile_fields,
+            rule,
+        )
+        if detail and detail not in details:
+            details.append(detail)
+        if len(details) >= 3:
+            break
+    return details
+
+
+def _qualification_failure_detail(
+    profile_fields: Mapping[str, Any],
+    rule: Mapping[str, Any],
+) -> str:
+    expression = rule.get("expression")
+    if not isinstance(expression, Mapping):
+        return ""
+    if str(expression.get("op") or "").upper() != "NOT":
+        return ""
+    required = expression.get("child")
+    if not isinstance(required, Mapping):
+        return ""
+    field_key = str(required.get("field") or "").strip()
+    if not field_key:
+        return ""
+    actual = _profile_field_value(profile_fields, field_key)
+    if actual is None:
+        return ""
+    operator = str(required.get("op") or "").upper()
+    label = _profile_field_label(field_key)
+    actual_text = _profile_value_text(field_key, actual)
+    if operator in {"GTE", "LTE"}:
+        expected = required.get("value")
+        actual_number = _numeric_value(actual)
+        expected_number = _numeric_value(expected)
+        if actual_number is None or expected_number is None:
+            return ""
+        expected_text = _profile_value_text(field_key, expected)
+        if operator == "GTE" and actual_number < expected_number:
+            return (
+                f"{label}为{actual_text}，"
+                f"低于该专业组要求的最低{expected_text}"
+            )
+        if operator == "LTE" and actual_number > expected_number:
+            return (
+                f"{label}为{actual_text}，"
+                f"高于该专业组要求的最高{expected_text}"
+            )
+        return ""
+    if operator in {"EQ", "NEQ"}:
+        expected = required.get("value")
+        if expected is None:
+            return ""
+        matches = _normalized_scalar(actual) == _normalized_scalar(
+            expected
+        )
+        if operator == "EQ" and not matches:
+            expected_text = _profile_value_text(field_key, expected)
+            return (
+                f"{label}为{actual_text}，"
+                f"不符合该专业组要求的{expected_text}"
+            )
+        if operator == "NEQ" and matches:
+            return (
+                f"{label}为{actual_text}，"
+                "不符合该专业组对该项的限制"
+            )
+        return ""
+    if operator == "IN":
+        values = required.get("values")
+        if not isinstance(values, Sequence) or isinstance(
+            values,
+            (str, bytes, bytearray),
+        ):
+            return ""
+        allowed = [
+            _normalized_scalar(item) for item in values
+        ]
+        if _normalized_scalar(actual) not in allowed:
+            allowed_text = "、".join(
+                _profile_value_text(field_key, item)
+                for item in values
+            )
+            return (
+                f"{label}为{actual_text}，"
+                f"不在该专业组允许的范围内（{allowed_text}）"
+            )
+    return ""
+
+
+def _profile_field_label(field_key: str) -> str:
+    if field_key.startswith("single_subject_scores."):
+        subject = field_key.removeprefix(
+            "single_subject_scores."
+        ).strip()
+        if subject:
+            return f"{subject}单科成绩"
+    return _PROFILE_FIELD_LABELS.get(field_key, "相关信息")
+
+
+def _profile_field_value(
+    profile_fields: Mapping[str, Any],
+    field_key: str,
+) -> Any:
+    field = profile_fields.get(field_key)
+    if not isinstance(field, Mapping):
+        return None
+    if str(field.get("state") or "").upper() not in {
+        "PROVIDED",
+        "DEFAULT",
+        "DERIVED",
+    }:
+        return None
+    return field.get("value")
+
+
+def _profile_value_text(field_key: str, value: Any) -> str:
+    normalized = str(value or "").strip()
+    mapped = _PROFILE_VALUE_LABELS.get(field_key, {}).get(
+        normalized
+    )
+    if mapped:
+        return mapped
+    if field_key.startswith("single_subject_scores."):
+        return f"{normalized}分"
+    if field_key == "physical_exam.height_cm":
+        return f"{normalized}厘米"
+    return normalized
+
+
+def _numeric_value(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalized_scalar(value: Any) -> str:
+    return str(value).strip()
 
 
 def pending_target_matches(
@@ -996,7 +1197,12 @@ def _qualification_reason_details(
     if status == QUALIFICATION_STATUS_PASS_PARTIAL:
         return ["部分专业不满足硬性资格要求"]
     if status == QUALIFICATION_STATUS_FAIL:
-        return ["按当前填写信息，不满足该专业组的硬性资格要求"]
+        details = _string_list(
+            group.get("failure_details")
+        )
+        return details or [
+            "按当前填写信息，不满足该专业组的硬性资格要求"
+        ]
     if status == QUALIFICATION_STATUS_UNKNOWN:
         return ["仍有资格信息未填写或无法确认"]
     return ["缺少可用的规则或招生计划数据，无法核验"]

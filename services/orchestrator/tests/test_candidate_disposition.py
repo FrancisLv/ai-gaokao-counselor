@@ -1,7 +1,10 @@
 """候选处置记录与资格核验投影回归。"""
 from __future__ import annotations
 
+import asyncio
 import unittest
+
+from api.algo.v1 import algo_pb2
 
 from app.run_lifecycle.candidate_disposition import (
     QUALIFICATION_STATUS_FAIL,
@@ -12,6 +15,7 @@ from app.run_lifecycle.candidate_disposition import (
     formal_qualification_results,
     missing_recommendation_projection,
     new_report_fallback_projection,
+    qualification_failure_details,
     qualification_guidance_projection,
     qualification_status_label,
     target_from_missing_question,
@@ -481,6 +485,165 @@ class CandidateDispositionTests(unittest.TestCase):
             ),
             ("OPEN_QUALIFICATION", "1001", "203"),
         )
+
+    def test_single_subject_failure_detail_uses_actual_and_required_scores(
+        self,
+    ):
+        details = qualification_failure_details(
+            {
+                "single_subject_scores.外语": {
+                    "state": "PROVIDED",
+                    "value": 100,
+                }
+            },
+            {
+                "dublin_college_foreign_language_min": {
+                    "rule_type": "SINGLE_SUBJECT_MIN",
+                    "reason_code": "FOREIGN_LANGUAGE_SCORE_MIN",
+                    "expression": {
+                        "op": "NOT",
+                        "child": {
+                            "op": "GTE",
+                            "field": "single_subject_scores.外语",
+                            "value": 110,
+                        },
+                    },
+                }
+            },
+            ("dublin_college_foreign_language_min",),
+        )
+
+        self.assertEqual(
+            details,
+            ["外语单科成绩为100分，低于该专业组要求的最低110分"],
+        )
+
+    def test_eligibility_failure_keeps_specific_reason_in_projection(self):
+        reason = "外语单科成绩为100分，低于该专业组要求的最低110分"
+        dispositions = build_candidate_dispositions(
+            algorithm_dispositions=[
+                {
+                    "candidate": _candidate(
+                        "1111",
+                        "北京工业大学",
+                        "（203）",
+                    ),
+                    "stage": "CANDIDATE_POOL",
+                },
+            ],
+            eligibility_groups=[
+                {
+                    "group_key": "1111|（203）",
+                    "status": QUALIFICATION_STATUS_FAIL,
+                    "failure_details": [reason],
+                },
+            ],
+            recommended_ranks={},
+            pending_target=None,
+            scope={
+                "application_year": 2025,
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+            },
+        )
+        projection = missing_recommendation_projection(
+            "为什么没有北京工业大学203专业组？",
+            dispositions,
+        )
+
+        self.assertEqual(
+            dispositions[0]["qualification_reason_details"],
+            [reason],
+        )
+        self.assertIn(reason, projection["answer"])
+
+    def test_service_maps_published_rule_to_specific_failure_detail(self):
+        from app.run_lifecycle.service import RunLifecycle
+
+        class FakeResult:
+            async def fetchall(self):
+                return [
+                    {
+                        "rule_key": (
+                            "dublin_college_foreign_language_min"
+                        ),
+                        "version": 9,
+                        "rule_type": "SINGLE_SUBJECT_MIN",
+                        "expression": {
+                            "op": "NOT",
+                            "child": {
+                                "op": "GTE",
+                                "field": "single_subject_scores.外语",
+                                "value": 110,
+                            },
+                        },
+                        "reason_code": "FOREIGN_LANGUAGE_SCORE_MIN",
+                    }
+                ]
+
+        class FakeConnection:
+            def __init__(self):
+                self.query = ""
+                self.params = None
+
+            async def execute(self, query, params):
+                self.query = query
+                self.params = params
+                return FakeResult()
+
+        connection = FakeConnection()
+        eligibility = algo_pb2.EvaluateEligibilityReply(
+            groups=[
+                algo_pb2.GroupEligibility(
+                    group_key="1111|（203）",
+                    status=(
+                        algo_pb2.GroupEligibilityStatus
+                        .GROUP_ELIGIBILITY_STATUS_FAIL
+                    ),
+                    majors=[
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=(
+                                algo_pb2.MajorEligibilityStatus
+                                .MAJOR_ELIGIBILITY_STATUS_FAIL
+                            ),
+                            failure_rule_keys=[
+                                "dublin_college_foreign_language_min"
+                            ],
+                        )
+                    ],
+                )
+            ]
+        )
+
+        groups = asyncio.run(
+            RunLifecycle._eligibility_disposition_groups(
+                connection,
+                release_id="rel-vp-test",
+                eligibility=eligibility,
+                profile_fields={
+                    "single_subject_scores.外语": {
+                        "state": "PROVIDED",
+                        "value": 100,
+                    }
+                },
+            )
+        )
+
+        self.assertEqual(
+            groups[0]["failure_details"],
+            ["外语单科成绩为100分，低于该专业组要求的最低110分"],
+        )
+        self.assertIn(
+            "dublin_college_foreign_language_min",
+            connection.params[1],
+        )
+        self.assertIn(
+            "review_status = 'PUBLISHED'",
+            connection.query,
+        )
+        self.assertIn("revoked_at IS NULL", connection.query)
 
 
 if __name__ == "__main__":

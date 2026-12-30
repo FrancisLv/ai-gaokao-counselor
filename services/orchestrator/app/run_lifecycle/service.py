@@ -154,6 +154,7 @@ from app.run_lifecycle.candidate_disposition import (
     missing_recommendation_projection,
     new_report_fallback_projection,
     normalize_major_group,
+    qualification_failure_details,
     qualification_guidance_projection,
     qualification_status_label,
     resolve_disposition_question,
@@ -8740,8 +8741,11 @@ class RunLifecycle:
                 ),
             )
             eligibility_group_payloads = (
-                self._eligibility_disposition_groups(
-                    eligibility
+                await self._eligibility_disposition_groups(
+                    conn,
+                    release_id=release_id,
+                    eligibility=eligibility,
+                    profile_fields=revision["fields"],
                 )
             )
             eligible_identities = set(
@@ -9535,14 +9539,93 @@ class RunLifecycle:
         return None
 
     @staticmethod
-    def _eligibility_disposition_groups(
+    async def _eligibility_disposition_groups(
+        conn,
+        *,
+        release_id: str,
         eligibility,
+        profile_fields: Mapping[str, Any],
     ) -> list[dict[str, Any]]:
         def status_name(enum_type, prefix, value):
             return enum_type.Name(value).removeprefix(prefix)
 
-        return [
-            {
+        failure_rule_keys = sorted({
+            str(rule_key).strip()
+            for group in eligibility.groups
+            for major in group.majors
+            for rule_key in major.failure_rule_keys
+            if str(rule_key).strip()
+            and not str(rule_key).startswith(
+                "manual-exclusion:"
+            )
+        })
+        rules_by_key: dict[str, dict[str, Any]] = {}
+        ambiguous_keys: set[str] = set()
+        if failure_rule_keys:
+            rows = await (
+                await conn.execute(
+                    """
+                    SELECT rule_key, version, rule_type,
+                           expression, reason_code
+                    FROM rule_version
+                    WHERE release_id = %s
+                      AND rule_key = ANY(%s)
+                      AND review_status = 'PUBLISHED'
+                      AND revoked_at IS NULL
+                    ORDER BY rule_key, version DESC
+                    """,
+                    (release_id, failure_rule_keys),
+                )
+            ).fetchall()
+            signatures: dict[str, tuple[str, str]] = {}
+            for row in rows:
+                key = str(row["rule_key"] or "").strip()
+                if not key:
+                    continue
+                expression = row["expression"]
+                if isinstance(expression, str):
+                    try:
+                        expression = json.loads(expression)
+                    except json.JSONDecodeError:
+                        continue
+                if not isinstance(expression, Mapping):
+                    continue
+                signature = (
+                    json.dumps(
+                        expression,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                    str(row["reason_code"] or ""),
+                )
+                if key in rules_by_key:
+                    if signatures[key] != signature:
+                        ambiguous_keys.add(key)
+                    continue
+                rules_by_key[key] = {
+                    "rule_type": str(row["rule_type"] or ""),
+                    "expression": expression,
+                    "reason_code": str(
+                        row["reason_code"] or ""
+                    ),
+                }
+                signatures[key] = signature
+            for key in ambiguous_keys:
+                rules_by_key.pop(key, None)
+
+        groups = []
+        for group in eligibility.groups:
+            failure_details = qualification_failure_details(
+                profile_fields,
+                rules_by_key,
+                [
+                    str(rule_key)
+                    for major in group.majors
+                    for rule_key in major.failure_rule_keys
+                ],
+            )
+            groups.append({
                 "group_key": group.group_key,
                 "status": status_name(
                     algo_pb2.GroupEligibilityStatus,
@@ -9557,12 +9640,21 @@ class RunLifecycle:
                             "MAJOR_ELIGIBILITY_STATUS_",
                             major.status,
                         ),
+                        "failure_rule_keys": list(
+                            major.failure_rule_keys
+                        ),
+                        "unknown_reasons": list(
+                            major.unknown_reasons
+                        ),
+                        "missing_fields": list(
+                            major.missing_fields
+                        ),
                     }
                     for major in group.majors
                 ],
-            }
-            for group in eligibility.groups
-        ]
+                "failure_details": failure_details,
+            })
+        return groups
 
     @staticmethod
     def _recommended_rank_map(optimized) -> dict[tuple[str, str], int]:
