@@ -447,6 +447,61 @@ class PolicyAnswerAgent:
             tool_trace=(trace,),
         )
 
+    async def answer_durable(
+        self,
+        *,
+        dsn: str,
+        execution,
+        lease,
+        result_version: UUID | None = None,
+        run_id: UUID,
+        principal_id: str,
+        session_id: UUID,
+        release_id: str,
+        query_text: str,
+        resolution: ReadonlyInquiryResolution,
+        school_name: str = "",
+        applicable_as_of: date | None = None,
+        conversation_context: Mapping[str, Any] | None = None,
+        report_explain_contract_version: str = (
+            CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
+        ),
+    ) -> PolicyAnswerOutcome:
+        """新 DURABLE run 的三节点持久化入口。"""
+        from app.run_lifecycle.policy_answer_durable import (
+            run_durable_policy_answer,
+        )
+
+        durable_result_version = (
+            result_version
+            if result_version is not None
+            else execution.result_version
+        )
+        if durable_result_version != execution.result_version:
+            raise ValueError(
+                "durable result_version must match execution"
+            )
+        return await run_durable_policy_answer(
+            dsn=dsn,
+            execution=execution,
+            lease=lease,
+            model=self._model,
+            policy_retriever=self._policy_retriever,
+            result_version=durable_result_version,
+            run_id=run_id,
+            principal_id=principal_id,
+            session_id=session_id,
+            release_id=release_id,
+            query_text=query_text,
+            resolution=resolution,
+            school_name=school_name,
+            applicable_as_of=applicable_as_of,
+            conversation_context=conversation_context,
+            report_explain_contract_version=(
+                report_explain_contract_version
+            ),
+        )
+
 
 def _policy_answer_from_rendered(
     *,

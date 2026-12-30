@@ -43,6 +43,7 @@ from app.run_lifecycle.agent_execution import (
     agent_call_in_progress_delay_ms,
     agent_execution_input_sha256,
     agent_execution_input_payload,
+    agent_execution_mode_for_task,
     agent_graph_name_for_task,
     sha256_json_value,
     validate_agent_execution_identity,
@@ -1161,9 +1162,9 @@ class RunLifecycle:
                 initial_state_version = 2 if readonly_clarification else 1
                 run_id = uuid4()
                 agent_execution_mode = (
-                    AGENT_EXECUTION_MODE_DURABLE
-                    if actual_task_kind == "EXPLAIN_RESULT"
-                    else None
+                    agent_execution_mode_for_task(
+                        actual_task_kind
+                    )
                 )
                 await conn.execute(
                     """
@@ -7519,27 +7520,77 @@ class RunLifecycle:
             release_id=row["release_id"],
             school_id=resolution.resolved_school_id,
         )
-        result_version = uuid4()
-        try:
-            outcome = await PolicyAnswerAgent(
-                self._report_explanation_model,
-                policy_retriever=self._policy_retriever,
-            ).answer(
-                result_version=result_version,
-                run_id=row["run_id"],
-                principal_id=row["principal_id"],
-                session_id=row["session_id"],
-                release_id=row["release_id"],
-                query_text=policy_input.query_text,
-                resolution=resolution,
-                school_name=school_name,
-                applicable_as_of=None,
-                conversation_context=None,
-                report_explain_contract_version=(
-                    release_runtime.report_explain_contract_version
+        durable_execution = row.get("agent_execution")
+        durable_agent = (
+            row.get("agent_execution_mode")
+            == AGENT_EXECUTION_MODE_DURABLE
+        )
+        if durable_agent and not isinstance(
+            durable_execution,
+            AgentExecutionRecord,
+        ):
+            await self._park_claim(
+                conn,
+                row,
+                target_state="FAILED",
+                stage="RETRIEVING",
+                terminal_reason=AGENT_CHECKPOINT_MISSING,
+                error_message=(
+                    "durable policy execution record is missing"
                 ),
             )
+            return
+        durable_lease = (
+            RunLeaseFence(
+                self._worker_owner,
+                int(row["lease_epoch"]),
+            )
+            if durable_agent
+            else None
+        )
+        result_version = (
+            durable_execution.result_version
+            if durable_agent
+            else uuid4()
+        )
+        agent = PolicyAnswerAgent(
+            self._report_explanation_model,
+            policy_retriever=self._policy_retriever,
+        )
+        try:
+            answer_kwargs = {
+                "result_version": result_version,
+                "run_id": row["run_id"],
+                "principal_id": row["principal_id"],
+                "session_id": row["session_id"],
+                "release_id": row["release_id"],
+                "query_text": policy_input.query_text,
+                "resolution": resolution,
+                "school_name": school_name,
+                "applicable_as_of": None,
+                "conversation_context": None,
+                "report_explain_contract_version": (
+                    release_runtime.report_explain_contract_version
+                ),
+            }
+            if durable_agent:
+                assert durable_execution is not None
+                assert durable_lease is not None
+                outcome = await agent.answer_durable(
+                    dsn=self._dsn,
+                    execution=durable_execution,
+                    lease=durable_lease,
+                    **answer_kwargs,
+                )
+            else:
+                outcome = await agent.answer(
+                    **answer_kwargs,
+                )
+        except AgentCallInProgress:
+            raise
         except RunLifecycleError as exc:
+            if durable_agent:
+                raise
             await self._park_claim(
                 conn,
                 row,
@@ -7568,7 +7619,26 @@ class RunLifecycle:
             state_version=row["state_version"],
             principal_id=row["principal_id"],
             traces=outcome.tool_trace,
+            dedupe=durable_agent,
         )
+        if durable_agent:
+            assert durable_execution is not None
+            assert durable_lease is not None
+            await self._agent_executions.mark_completed(
+                conn,
+                agent_execution_id=(
+                    durable_execution.agent_execution_id
+                ),
+                result_sha256=sha256_json_value(
+                    outcome.payload,
+                    label="policy answer result",
+                ),
+                lease=durable_lease,
+            )
+            await self._agent_checkpoint_committed_hook(
+                row["run_id"],
+                durable_execution,
+            )
         await self._publish_policy_answer(
             conn,
             row=row,
@@ -7734,11 +7804,30 @@ class RunLifecycle:
         state_version: int,
         principal_id: str,
         traces: tuple[ReportToolTrace, ...] = (),
+        dedupe: bool = False,
     ) -> None:
         if not traces:
             return
         async with conn.transaction():
             for step_no, trace in enumerate(traces, start=1):
+                if dedupe:
+                    existing = await (
+                        await conn.execute(
+                            """
+                            SELECT 1
+                            FROM run_event
+                            WHERE run_id = %s
+                              AND event_type = 'PROGRESS'
+                              AND payload ->> 'kind'
+                                  = 'report_explain_tool_trace'
+                              AND payload ->> 'step_no' = %s
+                            LIMIT 1
+                            """,
+                            (run_id, str(step_no)),
+                        )
+                    ).fetchone()
+                    if existing is not None:
+                        continue
                 await append_event(
                     conn,
                     run_id=run_id,
@@ -7969,11 +8058,18 @@ class RunLifecycle:
             current = await (
                 await conn.execute(
                     """
-                    SELECT state, state_version, lease_owner, lease_epoch,
-                           release_id, data_revision_set_id,
-                           cancel_requested_at, expires_at
+                    SELECT run.state, run.state_version,
+                           run.lease_owner, run.lease_epoch,
+                           run.release_id,
+                           run.data_revision_set_id,
+                           run.cancel_requested_at,
+                           run.expires_at,
+                           release.status AS release_status,
+                           release.revoked_at AS release_revoked_at
                     FROM run
-                    WHERE run_id = %s
+                    JOIN release
+                      ON release.release_id = run.release_id
+                    WHERE run.run_id = %s
                     FOR UPDATE
                     """,
                     (row["run_id"],),
@@ -7988,6 +8084,14 @@ class RunLifecycle:
                 or current["cancel_requested_at"] is not None
             ):
                 raise RunLifecycleError("RUN_STATE_CONFLICT")
+            if (
+                current["release_status"] not in {
+                    "PUBLISHED",
+                    "STAGING",
+                }
+                or current["release_revoked_at"] is not None
+            ):
+                raise RunLifecycleError("RELEASE_REVOKED")
             next_version = current["state_version"] + 1
             if handoff_kind == "HANDOFF_REVISE_PLAN":
                 handoff_id, handoff_expires_at = (
@@ -10947,7 +11051,47 @@ class RunLifecycle:
             if row is None:
                 return
             if row["task_kind"] == "POLICY_QA":
-                await self._process_policy_qa(conn, row)
+                try:
+                    execution = row.get("agent_execution")
+                    if execution is not None:
+                        lease = RunLeaseFence(
+                            self._worker_owner,
+                            int(row["lease_epoch"]),
+                        )
+                        async with self._agent_heartbeat(
+                            run_id=row["run_id"],
+                            lease=lease,
+                        ):
+                            await self._process_policy_qa(
+                                conn,
+                                row,
+                            )
+                    else:
+                        await self._process_policy_qa(
+                            conn,
+                            row,
+                        )
+                except AgentCallInProgress:
+                    await self._defer_agent_call_in_progress(
+                        conn,
+                        row,
+                    )
+                    return
+                except RunLifecycleError as exc:
+                    if exc.reason == "RUN_STATE_CONFLICT":
+                        if await self._stop_if_cancelled(
+                            conn,
+                            row,
+                        ):
+                            return
+                    await self._park_claim(
+                        conn,
+                        row,
+                        target_state="FAILED",
+                        stage="RETRIEVING",
+                        terminal_reason=exc.reason,
+                        error_message=str(exc),
+                    )
                 return
             if row["task_kind"] == "EXPLAIN_RESULT":
                 if not await self._enforce_global_health_gate(

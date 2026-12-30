@@ -20503,3 +20503,48 @@ checkpoint 图；历史 `agent_execution_mode IS NULL` 路径保持原实现。�
   `test_policy_search_is_bound_and_renders_evidence_cards` 的“两轮规划”断言同样
   失败（当前基线与 DURABLE 路径均为 1 轮规划），不属于本轮回归，本轮未改写
   该既有行为。
+
+## 609. 迁移 PolicyAnswerAgent 到持久化图（#161）
+
+**日期与范围**：2026-12-30。将新建 DURABLE `POLICY_QA` run 迁入
+`prepare -> compose_answer -> finalize` 官方 checkpoint 图，并复用统一执行
+身份、工具账本、LLM 幂等、heartbeat 和业务发布 fencing。旧
+`agent_execution_mode IS NULL` run 继续走原 `PolicyAnswerAgent.answer`。
+
+### 实现
+
+- 新增 `app/run_lifecycle/policy_answer_durable.py`：
+  - `prepare` 在服务端校验 policy mode、学校、范围与执行 lease，并执行唯一一次
+    绑定招生章程检索；
+  - 检索调用登记到 `run_tool_operation`，结果、状态、降级原因和脱敏 trace
+    一并持久化；恢复时直接复用 `SUCCEEDED / REJECTED / FAILED` 终态；
+  - 无证据、范围不匹配或工具不可用时不调用模型，保持
+    `INSUFFICIENT_EVIDENCE`、基础边界和资格引导语义；
+  - 有证据时最多调用一次回答模型，`logical_call_id` 以
+    `agent_execution_id` 为根；`CALL_IN_PROGRESS` 以独立异常交给 lease
+    退避，`RECONCILIATION_REQUIRED / PARTIAL_UNKNOWN` 只走既有确定性兜底；
+  - `finalize` 将结果规范化为纯 JSON，最终 checkpoint 已提交后恢复只返回冻结
+    结果并重放业务发布，不重新检索或调用模型。
+- 接入 RunLifecycle：
+  - 新建 `POLICY_QA` 与 `EXPLAIN_RESULT` 一样写入
+    `agent_execution_mode='DURABLE'`；
+  - Agent 执行期间启动 heartbeat，`CALL_IN_PROGRESS` 由 worker 释放 lease 并
+    设置退避；
+  - execution 创建时固化的 `result_version` 同时用于 checkpoint 结果和
+    `run_result`，最终 `run_result` 只写一次；
+  - 工具 trace 按 `step_no` 去重，发布前再次校验 lease、取消与 release 状态；
+  - 最终 checkpoint 发布前保留故障注入接缝，便于验证只重放发布。
+
+### 验证
+
+- 新增 10 项 PostgreSQL 持久化政策问答测试：
+  - 最终 checkpoint 不重复检索和回答；
+  - 检索提交后、回答模型返回后崩溃恢复；
+  - 无证据零模型调用，跨学校证据失败关闭；
+  - `CALL_IN_PROGRESS` 服务级退避及 `RECONCILIATION_REQUIRED` 不重试；
+  - 旧 lease、取消、release 撤销、缺失/不兼容 checkpoint；
+  - RunLifecycle 写入 DURABLE、稳定 `result_version` 和发布前崩溃恢复。
+- `test_readonly_inquiry_handoff` 14 项通过；
+- `test_readonly_inquiry_eval_failure_regressions` 27 项通过；
+- 既有政策/混合解释关键集成场景 5 项通过；
+- 不执行真实模型调用，不修改 active release。
