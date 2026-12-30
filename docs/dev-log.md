@@ -20222,3 +20222,33 @@ release 创建 STAGING 副本并完成 39 条 Agent 轨迹真实模型评测；�
 - 当前 active release 仍为 `rel_vp_235c2554254305a01f673ece`（`PUBLISHED`），
   目标 `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；等待 Francis 逐条
   审阅真实回答后再生成最终基线和人工签核。
+
+## 603. 完成 Agent 轨迹 v0.1.1 人工审阅与基线签核（#155）
+
+**日期与范围**：2026-12-30。Francis 确认 39 条真实回答审阅通过后，固化人工结论、
+生成最终 EvalRun 与基线签核；不重新调用模型，不修改 active release。
+
+### 人工审阅与最终门禁
+
+- 31/31 可人工判定样本标记 `human_reviewed=true` 且回答质量通过；
+- 4 条带操作引导的样本同步标记人工动作清晰度通过；
+- 人工审阅后的 outcomes：
+  `data/eval/agent-trajectory-20261230-pilot-r3/outcomes-human-reviewed.jsonl`；
+- 最终 EvalRun：
+  `eval_b09f9cb0671a03e3a4493054b3a15b4d5f47b070e5a7d948590a0fb1ce5e7208`，
+  已持久化到验收库；`hard_gate=PASS`、`release_gate=PASS`、
+  `authoritative_quality=true`，39/39 通过，人工有用率 1.0；
+- 代码身份：`0ce0435a165e9a070a84b56a9b7132981b8ae8a8`，
+  `worktree_dirty=false`；
+- 基线签核：
+  `data/eval/agent-trajectory-20261230-pilot-r3/agent-trajectory-baseline-signoff.json`，
+  schema `agent-trajectory-baseline-signoff-v1`，签核人 Francis，签核时间
+  `2026-12-30T16:34:07+08:00`，`signoff_sha256` 为
+  `346d2a001fa610ca7fec39827cd01fc2d9e18585c61cfed2dd899a5015128a25`。
+
+### 收口
+
+- 基线签核通过独立哈希校验，EvalRun 可从验收库回读；
+- #155 的数据集签核、真实模型评测、人工审阅与基线签核条件全部满足；
+- active release 仍为 `rel_vp_235c2554254305a01f673ece`，目标
+  `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`，未执行激活。
