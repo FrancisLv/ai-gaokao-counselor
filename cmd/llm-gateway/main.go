@@ -24,6 +24,7 @@ import (
 
 	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
 	"github.com/choucisan/ai-gaokao-counselor/internal/llmgw"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
 )
 
 type bootstrap struct {
@@ -47,6 +48,17 @@ type bootstrap struct {
 }
 
 func main() {
+	shutdown, obsErr := obs.Init(
+		context.Background(),
+		"svc-llm-gateway",
+		os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+	)
+	if obsErr != nil {
+		log.Printf("OpenTelemetry disabled: %v", obsErr)
+	} else {
+		defer obs.Shutdown(shutdown)
+	}
+
 	configPath := flag.String("conf", "configs/llm-gateway.yaml", "服务配置文件路径")
 	grpcAddr := flag.String("grpc-addr", "", "覆盖 gRPC 监听地址")
 	evaluationReleaseID := flag.String("evaluation-release-id", "", "显式授权的 STAGING 评测 release")
@@ -87,7 +99,11 @@ func main() {
 	if parsed, err := time.ParseDuration(config.Server.GRPC.Timeout); err == nil && parsed > 0 {
 		timeout = parsed
 	}
-	gs := grpc.NewServer(grpc.Address(addr), grpc.Timeout(timeout))
+	gs := grpc.NewServer(
+		grpc.Address(addr),
+		grpc.Timeout(timeout),
+		grpc.Options(obs.GRPCServerOption()),
+	)
 	var provider llmgw.Provider
 	switch config.LLM.Provider.Mode {
 	case "fail_closed":

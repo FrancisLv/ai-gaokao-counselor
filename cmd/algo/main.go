@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"os"
 	"time"
@@ -21,9 +22,21 @@ import (
 	algov1 "github.com/choucisan/ai-gaokao-counselor/api/algo/v1"
 	"github.com/choucisan/ai-gaokao-counselor/conf"
 	"github.com/choucisan/ai-gaokao-counselor/internal/algo/service"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
 )
 
 func main() {
+	shutdown, obsErr := obs.Init(
+		context.Background(),
+		"svc-algo",
+		os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+	)
+	if obsErr != nil {
+		log.Errorf("OpenTelemetry disabled: %v", obsErr)
+	} else {
+		defer obs.Shutdown(shutdown)
+	}
+
 	confPath := flag.String("conf", "configs/algo.yaml", "服务配置文件路径")
 	flag.Parse()
 	// 加载配置：只读本服务自己的 algo.yaml（⚠️ 不能用 file.NewSource("configs/")——
@@ -79,6 +92,7 @@ func newApp(bc *conf.Bootstrap, svc *service.Service, logger log.Logger) *kratos
 		grpc.Address(addr),
 		grpc.Timeout(timeout),
 		grpc.Logger(logger),
+		grpc.Options(obs.GRPCServerOption()),
 	)
 	algov1.RegisterAlgoServer(gs, svc) // svc 实现既有四 RPC + EvaluateEligibility
 

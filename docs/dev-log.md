@@ -20675,3 +20675,53 @@ checkpoint 图；历史 `agent_execution_mode IS NULL` 路径保持原实现。�
 - ADR 已采纳；实施契约经 Francis 审阅确认，状态更新为“设计已确认，待实施”。
 - 尚未引入 OpenTelemetry/Langfuse 依赖，尚未新增指标或部署观测栈；
 - 当前 active release 和用户可见行为未改变。
+
+## 613. 实现基础 OpenTelemetry、W3C 传播与异步 run Trace 身份
+
+**日期与范围**：2026-12-30。实施 `#164`，为 Go/Python 服务接入厂商中立的
+OpenTelemetry 基础能力、跨 HTTP/gRPC 的 W3C 上下文传播，以及异步 run 的持久
+Trace 身份；不新增业务 Span/Metrics、Dashboard 或本地观测栈，不修改 active
+release。
+
+### 实现
+
+- 新增 Go/Python OTel API、SDK 与 OTLP gRPC exporter 依赖。Gateway、Algo、
+  LLM Gateway 和 Orchestrator 在配置 endpoint 时启用 Trace/Metrics 导出；
+  endpoint 为空或 `OTEL_SDK_DISABLED=true` 时保持业务可用的 no-op，并仍安装
+  W3C Trace Context + Baggage 传播器。
+- Gateway HTTP 使用 Kratos tracing middleware；Gateway → Orchestrator、
+  Orchestrator → Algo/LLM Gateway 的 gRPC 客户端与服务端使用
+  OpenTelemetry stats handler/interceptor。Python 客户端只从当前业务上下文
+  创建子 Span，再注入出站 metadata，避免空 metadata 上下文覆盖当前父 Span；
+  非 Trace/Baggage 的二进制 metadata 保持原类型不被改写。
+- 新增迁移 `160_run_otel_trace_context.sql`，为 `run` 增加
+  `otel_trace_id`、`otel_root_span_id`、`otel_last_attempt_span_id`、
+  `otel_trace_sampled`。约束要求 ID 为合法且非全零的小写十六进制，字段
+  完整性成组约束；历史 run 保持全 NULL。
+- `SubmitRun` 固化当前入站 Span 的 trace/root/sampled 身份，无 provider 时
+  生成仅供关联的稳定随机身份。所有 worker 执行入口统一建立 `run.process`
+  Span；claim 后以 lease owner/epoch fencing 写入最近 attempt Span ID，
+  旧 lease 的迟到写入不会覆盖新 attempt。
+- worker 接管继续使用同一 `trace_id` 和根 Span 作为父上下文，并增加指向上一次
+  attempt 的 Span Link，不构造跨中断长 Span。Span 不自动记录业务异常堆栈，
+  避免 Python 异常事件泄漏原始错误文本。
+- Go/Python 均遵循 `OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_SERVICE_NAME`、
+  `OTEL_TRACES_SAMPLER`、`OTEL_TRACES_SAMPLER_ARG` 和
+  `OTEL_SDK_DISABLED`；关闭时在限定超时内 flush provider。
+- 发现并修复 Python OTel 1.46 的 `TraceFlags` 构造问题：直接把整型
+  `TraceFlags.SAMPLED` 传给 `SpanContext` 会保留为 `int`，worker 创建子 Span
+  时访问 `.sampled` 崩溃；现构造真实 `TraceFlags` 实例并增加回归断言。
+
+### 验证
+
+- Go 定向测试覆盖 HTTP W3C 提取、缺失/非法 `traceparent`、gRPC client/server
+  同 Trace、SDK disabled 行为；
+- Python 定向测试覆盖内存 exporter、active Span 捕获、fallback、Span Link、
+  标准采样环境、gRPC client/server 传播及缺失/非法入站 context；
+- 真实 PostgreSQL 测试覆盖 submit 固化、attempt Span 落库、恢复 Span Link、
+  旧 lease epoch 不覆盖当前 attempt；
+- `make build && make check test` 全部通过；
+- `make py-check py-test` 通过，838 项运行、51 项按设计因未设置数据库 DSN
+  跳过；
+- 真实 PostgreSQL 生命周期组合回归 50 项通过，覆盖
+  `test_run_observability`、submit、lease、profile 与全量迁移。

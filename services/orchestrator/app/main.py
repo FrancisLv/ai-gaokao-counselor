@@ -26,14 +26,31 @@ async def _serve() -> None:
         GrpcReportExplanationModel,
     )
     from app.run_lifecycle.worker import RunLifecycleWorker
+    from app.observability import (
+        client_interceptors,
+        init_observability,
+        server_interceptors,
+    )
     from app.server import OrchestratorServicer
     from api.orchestrator.v1 import orchestrator_pb2_grpc
 
     addr = os.getenv("ORCHESTRATOR_ADDR", "[::]:9100")
     dsn = os.getenv("ORCHESTRATOR_DSN") or os.getenv("DATABASE_URL")
-    algo_client = (
-        GrpcAlgoClient(address=os.getenv("ALGO_ADDR", "localhost:9002"))
+    observability = init_observability(
+        os.getenv("OTEL_SERVICE_NAME", "svc-orchestrator"),
+        endpoint=os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+    )
+    algo_channel = (
+        grpc.aio.insecure_channel(
+            os.getenv("ALGO_ADDR", "localhost:9002"),
+            interceptors=client_interceptors(),
+        )
         if dsn
+        else None
+    )
+    algo_client = (
+        GrpcAlgoClient(channel=algo_channel)
+        if algo_channel is not None
         else None
     )
     llm_gateway_addr = os.getenv("LLM_GATEWAY_ADDR")
@@ -43,7 +60,10 @@ async def _serve() -> None:
     if supported_application_year <= 0:
         raise ValueError("SUPPORTED_APPLICATION_YEAR 必须为正整数")
     llm_gateway_channel = (
-        grpc.aio.insecure_channel(llm_gateway_addr)
+        grpc.aio.insecure_channel(
+            llm_gateway_addr,
+            interceptors=client_interceptors(),
+        )
         if llm_gateway_addr
         else None
     )
@@ -100,7 +120,9 @@ async def _serve() -> None:
         if dsn
         else None
     )
-    server = grpc.aio.server()
+    server = grpc.aio.server(
+        interceptors=server_interceptors()
+    )
     orchestrator_pb2_grpc.add_OrchestratorServicer_to_server(
         OrchestratorServicer(lifecycle=lifecycle, deletion=deletion),
         server,
@@ -119,8 +141,11 @@ async def _serve() -> None:
             await lifecycle.close()
         if algo_client is not None:
             await algo_client.Close()
+        if algo_channel is not None:
+            await algo_channel.close()
         if llm_gateway_channel is not None:
             await llm_gateway_channel.close()
+        await observability.shutdown()
 
 
 class _GatewayDeletionAuthority:

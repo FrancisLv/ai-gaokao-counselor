@@ -1,0 +1,664 @@
+"""运行时可观测性：OpenTelemetry 初始化、W3C 传播与 gRPC 边界。
+
+本模块只依赖 OpenTelemetry API/SDK，不接入 Langfuse 或其他厂商 SDK。
+Trace 仅记录安全的运行属性，不记录 Prompt、用户原文或模型回答。
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import logging
+import math
+import os
+import secrets
+from typing import Any
+
+import grpc
+from opentelemetry import metrics, propagate, trace
+from opentelemetry.baggage.propagation import W3CBaggagePropagator
+from opentelemetry.context import Context
+from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import (
+    OTLPMetricExporter,
+)
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
+    OTLPSpanExporter,
+)
+from opentelemetry.propagators.composite import CompositePropagator
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import (
+    PeriodicExportingMetricReader,
+)
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.sampling import (
+    ALWAYS_OFF,
+    ALWAYS_ON,
+    ParentBased,
+    TraceIdRatioBased,
+)
+from opentelemetry.trace import (
+    Link,
+    NonRecordingSpan,
+    SpanContext,
+    SpanKind,
+    Status,
+    StatusCode,
+    TraceFlags,
+)
+from opentelemetry.trace.propagation.tracecontext import (
+    TraceContextTextMapPropagator,
+)
+
+log = logging.getLogger(__name__)
+
+_CURRENT_RUN_ATTEMPT: ContextVar[
+    tuple[str, str] | None
+] = ContextVar("run_attempt_trace", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class StoredTraceContext:
+    trace_id: str
+    span_id: str
+    sampled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ObservabilityRuntime:
+    tracer_provider: TracerProvider | None
+    meter_provider: MeterProvider | None
+
+    async def shutdown(self) -> None:
+        for provider in (
+            self.tracer_provider,
+            self.meter_provider,
+        ):
+            if provider is None:
+                continue
+            try:
+                provider.shutdown()
+            except Exception:
+                log.warning(
+                    "OpenTelemetry provider shutdown failed",
+                    exc_info=True,
+                )
+
+
+def _propagator() -> CompositePropagator:
+    return CompositePropagator((
+        TraceContextTextMapPropagator(),
+        W3CBaggagePropagator(),
+    ))
+
+
+def _disabled() -> bool:
+    return (
+        os.getenv("OTEL_SDK_DISABLED", "false")
+        .strip()
+        .lower()
+        == "true"
+    )
+
+
+def _endpoint_uses_tls(endpoint: str) -> bool:
+    return endpoint.lower().startswith(
+        ("https://", "grpcs://", "tls://")
+    )
+
+
+def _sampler_from_env():
+    """按标准 OTel 环境变量配置采样，非法比例安全回落到 1.0。"""
+    name = os.getenv("OTEL_TRACES_SAMPLER", "").strip().lower()
+    raw_ratio = os.getenv("OTEL_TRACES_SAMPLER_ARG", "").strip()
+    ratio = 1.0
+    if raw_ratio:
+        try:
+            parsed = float(raw_ratio)
+        except ValueError:
+            parsed = None
+        if parsed is not None and math.isfinite(parsed):
+            ratio = min(1.0, max(0.0, parsed))
+    if name == "always_on":
+        return ALWAYS_ON
+    if name == "always_off":
+        return ALWAYS_OFF
+    if name == "traceidratio":
+        return TraceIdRatioBased(ratio)
+    if name == "parentbased_traceidratio":
+        return ParentBased(TraceIdRatioBased(ratio))
+    if name == "parentbased_always_off":
+        return ParentBased(ALWAYS_OFF)
+    return ParentBased(ALWAYS_ON)
+
+
+def init_observability(
+    service_name: str,
+    *,
+    endpoint: str | None = None,
+    span_exporter=None,
+    metric_reader=None,
+) -> ObservabilityRuntime:
+    """初始化全局 OTel provider；未配置 endpoint 时保持 no-op。
+
+    `span_exporter` / `metric_reader` 是测试 seam，允许使用内存 exporter
+    验证 Span 与传播，不依赖真实 Collector。
+    """
+    propagate.set_global_textmap(_propagator())
+    if _disabled():
+        return ObservabilityRuntime(None, None)
+
+    configured_endpoint = str(
+        endpoint
+        if endpoint is not None
+        else os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+    ).strip()
+    if not configured_endpoint and span_exporter is None:
+        return ObservabilityRuntime(None, None)
+
+    resource = Resource.create(
+        {"service.name": service_name.strip() or "svc-orchestrator"}
+    )
+    trace_provider = TracerProvider(
+        resource=resource,
+        sampler=_sampler_from_env(),
+    )
+    if span_exporter is not None:
+        trace_provider.add_span_processor(
+            BatchSpanProcessor(
+                span_exporter,
+                max_queue_size=2048,
+                schedule_delay_millis=1000,
+                max_export_batch_size=512,
+                export_timeout_millis=5000,
+            )
+        )
+    elif configured_endpoint:
+        trace_provider.add_span_processor(
+            BatchSpanProcessor(
+                OTLPSpanExporter(
+                    endpoint=configured_endpoint,
+                    insecure=not _endpoint_uses_tls(
+                        configured_endpoint
+                    ),
+                    timeout=5,
+                ),
+                max_queue_size=2048,
+                schedule_delay_millis=1000,
+                max_export_batch_size=512,
+                export_timeout_millis=5000,
+            )
+        )
+
+    meter_provider: MeterProvider | None = None
+    if metric_reader is not None:
+        meter_provider = MeterProvider(
+            resource=resource,
+            metric_readers=(metric_reader,),
+        )
+    elif configured_endpoint:
+        meter_provider = MeterProvider(
+            resource=resource,
+            metric_readers=(
+                PeriodicExportingMetricReader(
+                    OTLPMetricExporter(
+                        endpoint=configured_endpoint,
+                        insecure=not _endpoint_uses_tls(
+                            configured_endpoint
+                        ),
+                        timeout=5,
+                    ),
+                    export_interval_millis=15000,
+                    export_timeout_millis=5000,
+                ),
+            ),
+        )
+
+    trace.set_tracer_provider(trace_provider)
+    if meter_provider is not None:
+        metrics.set_meter_provider(meter_provider)
+    return ObservabilityRuntime(
+        trace_provider,
+        meter_provider,
+    )
+
+
+def capture_run_trace_context() -> StoredTraceContext:
+    """为新建 run 固化可跨异步 worker 传递的最小 trace context。"""
+    current = trace.get_current_span().get_span_context()
+    if current.is_valid:
+        return StoredTraceContext(
+            trace_id=f"{current.trace_id:032x}",
+            span_id=f"{current.span_id:016x}",
+            sampled=current.trace_flags.sampled,
+        )
+    # 本地直接调用或 OTel 未接入时仍为 run 保留稳定的关联身份。
+    return StoredTraceContext(
+        trace_id=secrets.token_hex(16),
+        span_id=secrets.token_hex(8),
+        sampled=False,
+    )
+
+
+def _remote_span_context(
+    trace_id: str,
+    span_id: str,
+    *,
+    sampled: bool = False,
+) -> SpanContext:
+    context = SpanContext(
+        trace_id=int(trace_id, 16),
+        span_id=int(span_id, 16),
+        is_remote=True,
+        trace_flags=TraceFlags(
+            TraceFlags.SAMPLED
+            if sampled
+            else TraceFlags.DEFAULT
+        ),
+    )
+    if not context.is_valid:
+        raise ValueError("invalid remote OTel span context")
+    return context
+
+
+def run_trace_parent_context(
+    row: Mapping[str, Any],
+) -> Context | None:
+    """从已持久化 run 恢复 worker 的远端父上下文。"""
+    trace_id = str(row.get("otel_trace_id") or "").strip()
+    span_id = str(row.get("otel_root_span_id") or "").strip()
+    if not trace_id or not span_id:
+        return None
+    try:
+        span_context = _remote_span_context(
+            trace_id,
+            span_id,
+            sampled=bool(row.get("otel_trace_sampled")),
+        )
+    except (TypeError, ValueError):
+        return None
+    return trace.set_span_in_context(
+        NonRecordingSpan(span_context)
+    )
+
+
+def run_attempt_links(
+    row: Mapping[str, Any],
+) -> tuple[Link, ...]:
+    """为恢复 attempt 建立指向上一 worker attempt 的 Span Link。"""
+    trace_id = str(row.get("otel_trace_id") or "").strip()
+    previous = str(
+        row.get("otel_last_attempt_span_id") or ""
+    ).strip()
+    root = str(row.get("otel_root_span_id") or "").strip()
+    if not trace_id or not previous or previous == root:
+        return ()
+    try:
+        context = _remote_span_context(
+            trace_id,
+            previous,
+            sampled=bool(row.get("otel_trace_sampled")),
+        )
+    except (TypeError, ValueError):
+        return ()
+    return (Link(context),)
+
+
+@asynccontextmanager
+async def run_attempt_span(row: Mapping[str, Any]):
+    """为单次 worker attempt 建立同一逻辑 Trace 下的执行 Span。"""
+    run_id = str(row.get("run_id") or "").strip()
+    attributes = {
+        "run_id": run_id,
+        "task_kind": str(row.get("task_kind") or ""),
+        "stage": str(row.get("stage") or ""),
+    }
+    tracer = trace.get_tracer("svc-orchestrator")
+    parent_context = run_trace_parent_context(row)
+    with tracer.start_as_current_span(
+        "run.process",
+        context=parent_context,
+        kind=SpanKind.INTERNAL,
+        links=run_attempt_links(row),
+        attributes=attributes,
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        span_id = (
+            f"{span.get_span_context().span_id:016x}"
+            if span.get_span_context().is_valid
+            else ""
+        )
+        token = _CURRENT_RUN_ATTEMPT.set(
+            (run_id, span_id) if span_id else None
+        )
+        try:
+            yield span
+        finally:
+            _CURRENT_RUN_ATTEMPT.reset(token)
+
+
+def current_run_attempt_span_id(
+    run_id: str,
+) -> str | None:
+    current = _CURRENT_RUN_ATTEMPT.get()
+    if current is None or current[0] != str(run_id):
+        return None
+    return current[1] or None
+
+
+def _metadata_carrier(
+    metadata: Sequence[tuple[str, str]] | None,
+) -> dict[str, str]:
+    carrier: dict[str, str] = {}
+    for key, value in metadata or ():
+        normalized = str(key).lower()
+        if normalized.endswith("-bin"):
+            continue
+        carrier.setdefault(normalized, str(value))
+    return carrier
+
+
+def _rpc_attributes(method: Any) -> tuple[str, dict[str, str]]:
+    full_method = (
+        method.decode("utf-8", errors="replace")
+        if isinstance(method, bytes)
+        else str(method or "")
+    )
+    normalized = full_method.lstrip("/")
+    service, _, rpc_method = normalized.partition("/")
+    span_name = normalized or "grpc"
+    return span_name, {
+        "rpc.system": "grpc",
+        "rpc.service": service,
+        "rpc.method": rpc_method or normalized,
+    }
+
+
+def _grpc_status_name(value: Any) -> str:
+    code = getattr(value, "code", None)
+    if callable(code):
+        try:
+            value = code()
+        except Exception:
+            value = None
+    if isinstance(value, grpc.StatusCode):
+        return value.name
+    if isinstance(value, str) and value:
+        return value
+    return "UNKNOWN"
+
+
+def _mark_error(
+    span: trace.Span,
+    exc: BaseException,
+    *,
+    context: Any = None,
+) -> None:
+    code = _grpc_status_name(exc)
+    if code == "UNKNOWN" and context is not None:
+        code = _grpc_status_name(context)
+    span.set_attribute("rpc.grpc.status_code", code)
+    span.set_status(Status(StatusCode.ERROR, code))
+
+
+class _ServerInterceptor(grpc.aio.ServerInterceptor):
+    def __init__(
+        self,
+        *,
+        tracer: trace.Tracer | None = None,
+        propagator: propagate.TextMapPropagator | None = None,
+    ) -> None:
+        self._tracer = tracer or trace.get_tracer(__name__)
+        self._propagator = (
+            propagator or _propagator()
+        )
+
+    async def intercept_service(
+        self,
+        continuation,
+        handler_call_details,
+    ):
+        handler = await continuation(handler_call_details)
+        if handler is None:
+            return None
+        span_name, attributes = _rpc_attributes(
+            handler_call_details.method
+        )
+        parent_context = self._propagator.extract(
+            _metadata_carrier(
+                handler_call_details.invocation_metadata
+            )
+        )
+
+        def start_span():
+            return self._tracer.start_as_current_span(
+                span_name,
+                context=parent_context,
+                kind=SpanKind.SERVER,
+                attributes=attributes,
+                record_exception=False,
+                set_status_on_exception=False,
+            )
+
+        if (
+            not handler.request_streaming
+            and not handler.response_streaming
+        ):
+            original = handler.unary_unary
+
+            async def unary_unary(request, context):
+                with start_span() as span:
+                    try:
+                        response = await original(
+                            request,
+                            context,
+                        )
+                    except BaseException as exc:
+                        _mark_error(
+                            span,
+                            exc,
+                            context=context,
+                        )
+                        raise
+                    span.set_status(
+                        Status(StatusCode.OK)
+                    )
+                    return response
+
+            return grpc.unary_unary_rpc_method_handler(
+                unary_unary,
+                request_deserializer=(
+                    handler.request_deserializer
+                ),
+                response_serializer=(
+                    handler.response_serializer
+                ),
+            )
+        if (
+            not handler.request_streaming
+            and handler.response_streaming
+        ):
+            original = handler.unary_stream
+
+            async def unary_stream(request, context):
+                with start_span() as span:
+                    try:
+                        async for response in original(
+                            request,
+                            context,
+                        ):
+                            yield response
+                    except BaseException as exc:
+                        _mark_error(
+                            span,
+                            exc,
+                            context=context,
+                        )
+                        raise
+                    span.set_status(
+                        Status(StatusCode.OK)
+                    )
+
+            return grpc.unary_stream_rpc_method_handler(
+                unary_stream,
+                request_deserializer=(
+                    handler.request_deserializer
+                ),
+                response_serializer=(
+                    handler.response_serializer
+                ),
+            )
+        if (
+            handler.request_streaming
+            and not handler.response_streaming
+        ):
+            original = handler.stream_unary
+
+            async def stream_unary(request_iterator, context):
+                with start_span() as span:
+                    try:
+                        response = await original(
+                            request_iterator,
+                            context,
+                        )
+                    except BaseException as exc:
+                        _mark_error(
+                            span,
+                            exc,
+                            context=context,
+                        )
+                        raise
+                    span.set_status(
+                        Status(StatusCode.OK)
+                    )
+                    return response
+
+            return grpc.stream_unary_rpc_method_handler(
+                stream_unary,
+                request_deserializer=(
+                    handler.request_deserializer
+                ),
+                response_serializer=(
+                    handler.response_serializer
+                ),
+            )
+        original = handler.stream_stream
+
+        async def stream_stream(
+            request_iterator,
+            context,
+        ):
+            with start_span() as span:
+                try:
+                    async for response in original(
+                        request_iterator,
+                        context,
+                    ):
+                        yield response
+                except BaseException as exc:
+                    _mark_error(
+                        span,
+                        exc,
+                        context=context,
+                    )
+                    raise
+                span.set_status(Status(StatusCode.OK))
+
+        return grpc.stream_stream_rpc_method_handler(
+            stream_stream,
+            request_deserializer=(
+                handler.request_deserializer
+            ),
+            response_serializer=(
+                handler.response_serializer
+            ),
+        )
+
+
+class _ClientInterceptor(
+    grpc.aio.UnaryUnaryClientInterceptor
+):
+    def __init__(
+        self,
+        *,
+        tracer: trace.Tracer | None = None,
+        propagator: propagate.TextMapPropagator | None = None,
+    ) -> None:
+        self._tracer = tracer or trace.get_tracer(__name__)
+        self._propagator = (
+            propagator or _propagator()
+        )
+
+    async def intercept_unary_unary(
+        self,
+        continuation,
+        client_call_details,
+        request,
+    ):
+        span_name, attributes = _rpc_attributes(
+            client_call_details.method
+        )
+        # gRPC 客户端 Span 必须继承当前业务上下文。出站 metadata 中的
+        # traceparent 由下面统一注入，不能用它反向覆盖当前 Span 的父关系。
+        with self._tracer.start_as_current_span(
+            span_name,
+            kind=SpanKind.CLIENT,
+            attributes=attributes,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            encoded: dict[str, str] = {}
+            self._propagator.inject(
+                encoded,
+                context=trace.set_span_in_context(
+                    span,
+                ),
+            )
+            metadata = [
+                (key, value)
+                for key, value in (
+                    client_call_details.metadata or ()
+                )
+                if str(key).lower()
+                not in {key.lower() for key in encoded}
+            ]
+            metadata.extend(encoded.items())
+            details = client_call_details._replace(
+                metadata=tuple(metadata)
+            )
+            try:
+                response = await continuation(details, request)
+            except BaseException as exc:
+                _mark_error(span, exc)
+                raise
+            span.set_status(Status(StatusCode.OK))
+            return response
+
+
+def server_interceptors(
+    *,
+    tracer: trace.Tracer | None = None,
+    propagator: propagate.TextMapPropagator | None = None,
+) -> tuple[grpc.aio.ServerInterceptor, ...]:
+    return (
+        _ServerInterceptor(
+            tracer=tracer,
+            propagator=propagator,
+        ),
+    )
+
+
+def client_interceptors(
+    *,
+    tracer: trace.Tracer | None = None,
+    propagator: propagate.TextMapPropagator | None = None,
+) -> tuple[grpc.aio.UnaryUnaryClientInterceptor, ...]:
+    return (
+        _ClientInterceptor(
+            tracer=tracer,
+            propagator=propagator,
+        ),
+    )

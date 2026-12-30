@@ -254,6 +254,11 @@ from app.run_lifecycle.report_explain_agent import (
     question_refers_to_previous_report_context,
     question_requires_policy_evidence,
 )
+from app.observability import (
+    capture_run_trace_context,
+    current_run_attempt_span_id,
+    run_attempt_span,
+)
 from evidence import (
     DerivedEvidenceRecomputer,
     EntailmentVerifier,
@@ -675,6 +680,40 @@ class RunLifecycle:
 
     async def _after_claim_hook(self, run_id: UUID, lease_epoch: int) -> None:
         """测试 adapter 可覆写的执行点；生产默认无副作用。"""
+
+    async def _record_run_attempt_span(
+        self,
+        conn,
+        row: Mapping[str, Any],
+        span_id: str | None,
+    ) -> None:
+        """只更新遥测身份；不改变 state_version，也不阻塞业务。"""
+        if not span_id:
+            return
+        try:
+            await conn.execute(
+                """
+                UPDATE run
+                SET otel_last_attempt_span_id = %s
+                WHERE run_id = %s
+                  AND state = 'RUNNING'
+                  AND lease_owner = %s
+                  AND lease_epoch = %s
+                  AND otel_trace_id IS NOT NULL
+                  AND otel_root_span_id IS NOT NULL
+                """,
+                (
+                    span_id,
+                    row["run_id"],
+                    self._worker_owner,
+                    int(row["lease_epoch"]),
+                ),
+            )
+        except Exception:
+            logger.warning(
+                "run attempt trace update failed",
+                exc_info=True,
+            )
 
     def _checkpoint_persisted_hook(self, run_id: UUID) -> None:
         """测试 adapter 可覆写的崩溃注入点。"""
@@ -1166,6 +1205,7 @@ class RunLifecycle:
                         actual_task_kind
                     )
                 )
+                run_trace = capture_run_trace_context()
                 await conn.execute(
                     """
                     INSERT INTO run (
@@ -1173,11 +1213,14 @@ class RunLifecycle:
                         task_kind, task_input,
                         state, stage, state_version, release_id,
                         data_revision_set_id, runtime_resolution,
-                        agent_execution_mode
+                        agent_execution_mode,
+                        otel_trace_id, otel_root_span_id,
+                        otel_trace_sampled
                     )
                     VALUES (
                         %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s, %s
+                        %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s
                     )
                     """,
                     (
@@ -1194,6 +1237,9 @@ class RunLifecycle:
                         data_revision_set_id,
                         Jsonb(runtime_resolution),
                         agent_execution_mode,
+                        run_trace.trace_id,
+                        run_trace.span_id,
+                        run_trace.sampled,
                     ),
                 )
                 initial_user_message = command.user_message.strip()
@@ -5695,7 +5741,10 @@ class RunLifecycle:
             runnable = await (
                 await conn.execute(
                     f"""
-                    SELECT run_id
+                    SELECT run_id, task_kind, stage,
+                           otel_trace_id, otel_root_span_id,
+                           otel_last_attempt_span_id,
+                           otel_trace_sampled
                     FROM run
                     WHERE ((
                         state = 'QUEUED'
@@ -5733,7 +5782,10 @@ class RunLifecycle:
             await conn.close()
 
         for row in runnable:
-            await self._process_profile_run(row["run_id"])
+            async with run_attempt_span(row):
+                await self._process_profile_run_in_attempt(
+                    row["run_id"]
+                )
         for row in expired_hitl:
             await self._expire_due_hitl(
                 principal_id=row["principal_id"],
@@ -6848,6 +6900,9 @@ class RunLifecycle:
                            data_revision_set_id,
                            runtime_resolution,
                            agent_execution_mode,
+                           otel_trace_id, otel_root_span_id,
+                           otel_last_attempt_span_id,
+                           otel_trace_sampled,
                            lease_expires_at, active_execution_remaining_ms,
                            active_execution_started_at,
                            cancel_requested_at, created_at
@@ -6925,6 +6980,9 @@ class RunLifecycle:
                               data_revision_set_id,
                               runtime_resolution,
                               agent_execution_mode,
+                              otel_trace_id, otel_root_span_id,
+                              otel_last_attempt_span_id,
+                              otel_trace_sampled,
                               lease_expires_at, active_execution_remaining_ms,
                               active_execution_started_at, created_at
                     """,
@@ -7386,6 +7444,9 @@ class RunLifecycle:
                               data_revision_set_id,
                               runtime_resolution,
                               agent_execution_mode,
+                              otel_trace_id, otel_root_span_id,
+                              otel_last_attempt_span_id,
+                              otel_trace_sampled,
                               lease_owner, lease_epoch,
                               lease_expires_at,
                               active_execution_remaining_ms,
@@ -11038,12 +11099,44 @@ class RunLifecycle:
             )
 
     async def _process_profile_run(self, run_id: UUID) -> None:
+        """为所有执行入口建立 attempt Span，并复用已固化的 Trace 身份。"""
+        conn = await self._connect()
+        try:
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT run_id, task_kind, stage,
+                           otel_trace_id, otel_root_span_id,
+                           otel_last_attempt_span_id,
+                           otel_trace_sampled
+                    FROM run
+                    WHERE run_id = %s
+                    """,
+                    (run_id,),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        if row is None:
+            return
+        async with run_attempt_span(row):
+            await self._process_profile_run_in_attempt(run_id)
+
+    async def _process_profile_run_in_attempt(
+        self,
+        run_id: UUID,
+    ) -> None:
         await self._ensure_profile_runtime()
         conn = await self._connect(autocommit=True)
         try:
             row = await self._claim_run(conn, run_id)
             if row is None:
                 return
+            await self._record_run_attempt_span(
+                conn,
+                row,
+                current_run_attempt_span_id(str(run_id)),
+            )
             await self._after_claim_hook(run_id, row["lease_epoch"])
             if await self._stop_if_cancelled(conn, row):
                 return

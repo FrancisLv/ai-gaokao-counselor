@@ -21,12 +21,25 @@ import (
 	gatewayv1 "github.com/choucisan/ai-gaokao-counselor/api/gateway/v1"
 	orchestratorv1 "github.com/choucisan/ai-gaokao-counselor/api/orchestrator/v1"
 	"github.com/choucisan/ai-gaokao-counselor/internal/gateway"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/middleware"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
 )
 
 // 正式报告同时携带候选、专业、证据与校验详情，可能超过 gRPC 默认 4 MiB。
 const maxOrchestratorResponseBytes = 16 << 20
 
 func main() {
+	shutdown, err := obs.Init(
+		context.Background(),
+		"svc-gateway",
+		os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+	)
+	if err != nil {
+		log.Printf("OpenTelemetry disabled: %v", err)
+	} else {
+		defer obs.Shutdown(shutdown)
+	}
+
 	orchestratorAddr := os.Getenv("ORCHESTRATOR_ENDPOINT")
 	if orchestratorAddr == "" {
 		orchestratorAddr = "localhost:9100"
@@ -123,6 +136,7 @@ func main() {
 	hs := http.NewServer(
 		http.Address(gatewayAddr),
 		http.Timeout(60*time.Second),
+		http.Middleware(middleware.Default()...),
 	)
 	orchestratorClient := orchestratorv1.NewOrchestratorClient(conn)
 	var service *gateway.Service
@@ -205,6 +219,7 @@ func newOrchestratorClient(
 ) (*grpc.ClientConn, error) {
 	dialOptions := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		obs.GRPCClientOption(),
 		grpc.WithDefaultCallOptions(
 			grpc.MaxCallRecvMsgSize(maxOrchestratorResponseBytes),
 		),
