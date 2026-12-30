@@ -20915,3 +20915,34 @@ Gateway HTTP tracing 隐私边界与本地 Compose 入口问题；不修改 acti
   Grafana 自动加载文件夹 `AI Reliability` 下的 20 面板 Dashboard；
 - 前端 `http://127.0.0.1:5173/` 与 Gateway
   `http://127.0.0.1:18002/v1/admin/auth/mode` 均返回 HTTP 200。
+
+## 618. 补齐验收库遗漏的 DURABLE Agent 迁移
+
+**日期与范围**：2026-12-30。修复人工验收时志愿生成返回
+`column "agent_execution_mode" of relation "run" does not exist` 的数据库
+schema 漂移；不修改 active release，不触发模型调用。
+
+### 根因与修复
+
+- 直接复现最小失败：在验收库
+  `ai_gaokao_spec135_acceptance_20261225` 执行
+  `SELECT agent_execution_mode FROM run LIMIT 1`，得到与用户一致的
+  `UndefinedColumn`。
+- 只读核对确认：
+  - `run_formal_gate_artifact`（158）已经在位；
+  - `run_agent_execution`、`run_tool_operation` 与
+    `run.agent_execution_mode`（159）整组缺失；
+  - Orchestrator 进程 DSN 指向该验收库，`current_schema()` 为 `public`，
+    排除连错库和错误 schema。
+- 仅追加执行已发布的
+  `migrations/159_durable_agent_execution.sql`，没有修改历史迁移或 active
+  release。
+- 重启 Orchestrator 以清除旧连接池；重新执行原始失败查询成功，并确认
+  `SubmitRun` 插入涉及的 16 个 `run` 字段全部存在。
+
+### 验证
+
+- `test_migration_upgrades_a_pre_durable_agent_schema` 通过；
+- `run_agent_execution`、`run_tool_operation`、
+  `run_formal_gate_artifact` 与 `run` 均可解析；
+- Orchestrator 已重新监听 `9100`，前端 `5173` 保持 HTTP 200。
