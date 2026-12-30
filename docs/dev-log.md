@@ -20354,3 +20354,48 @@ checkpoint、工具操作幂等、worker 中断恢复和旧 run 兼容设计。�
 
 代码实现与迁移尚未开始；后续应按契约拆分数据库/基础设施、两类 Agent 迁移、
 轨迹与故障注入测试任务。
+
+## 606. 实现持久化 Agent 执行身份与工具操作账本（#158）
+
+**日期与范围**：2026-12-30。完成 #157 拆分后的第一项基础设施：Agent 执行
+身份、JSON state codec、工具注册表和工具幂等账本。本轮不迁移实际 Agent 图，
+不创建真实 checkpoint，不修改 active release。
+
+### 实现
+
+- 新增只向前迁移 `migrations/159_durable_agent_execution.sql`：
+  - `run.agent_execution_mode` 仅允许历史 `NULL` 或新 `DURABLE`；
+  - `run_agent_execution` 保存稳定执行 ID、图/状态版本、输入摘要、
+    `result_version`、独立 checkpoint thread、执行状态和恢复计数；
+  - 部分唯一索引保证同一 `run_id + graph_name` 最多一条 `ACTIVE`；
+  - `run_tool_operation` 保存操作键、节点位置、工具版本、效果类别、
+    request hash、终态结果和 lease epoch；
+  - schema 约束禁止终态覆盖、非法效果类别、非 JSON 对象结果和状态字段不一致。
+- 新增 `app/run_lifecycle/agent_execution.py`：
+  - `agent-state-v1` 纯 JSON 编解码，拒绝 tuple、对象、非字符串键和 NaN；
+  - 稳定执行身份、`agent:{agent_execution_id}` thread 和输入摘要；
+  - 服务端工具注册表，默认四个现有工具均为 `READ_ONLY`；
+  - 未知工具、经注册的 `NON_IDEMPOTENT_WRITE` 和执行前未声明合法效果类别的工具
+    均拒绝；
+  - 工具操作键与独立 request hash；
+  - 工具结果规范化、摘要和注册大小上限。
+- 新增 `app/run_lifecycle/agent_execution_store.py`：
+  - ACTIVE 执行创建/恢复与版本、输入身份校验；
+  - `IN_PROGRESS / SUCCEEDED / REJECTED / FAILED` 工具操作仓库；
+  - 同键同请求复用，同键不同请求返回 `TOOL_OPERATION_CONFLICT`；
+  - 只读 `IN_PROGRESS` 可由新 lease 重试，写工具遗留状态失败关闭为
+    `TOOL_OPERATION_PENDING_RECONCILIATION`；
+  - 执行与工具写入均检查当前 run lease、取消标志与 release 可撤销状态。
+
+### 验证
+
+- 新增纯契约测试 5 项：JSON state 安全、身份/版本、操作键与 request hash、
+  默认工具注册和结果大小；
+- 新增 PostgreSQL 集成测试 6 项：fresh schema、已有 schema 升级、ACTIVE 唯一约束、
+  执行身份重放/冲突、终态 lease fencing、工具操作复用/重试/写工具对账；
+- `make py-check py-test` 通过；
+- 隔离测试库的迁移回归 8/8 通过；
+- 新增模块编译与导入检查通过。
+
+本轮未修改 `POLICY_QA` / `EXPLAIN_RESULT` 的实际执行路径；该切换由后续 #159～
+#161 完成。

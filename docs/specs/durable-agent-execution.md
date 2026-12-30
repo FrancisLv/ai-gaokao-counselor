@@ -377,9 +377,14 @@ lease 换人。
 | `AGENT_CHECKPOINT_MISSING` | 已有工具操作或执行进度，但 checkpoint 缺失/损坏 |
 | `AGENT_CHECKPOINT_INCOMPATIBLE` | graph/state 版本与当前执行不兼容 |
 | `AGENT_EXECUTION_IDENTITY_MISMATCH` | 输入摘要、release、父结果或身份不一致 |
+| `AGENT_EXECUTION_MODE_INVALID` | 非 `DURABLE` run 试图进入持久化 Agent 路径 |
+| `AGENT_EXECUTION_FENCED` | 内部 fencing 拒绝旧 lease、取消或非运行状态写入 |
+| `AGENT_STATE_INVALID` | state/工具参数不是合法 JSON 或超出结构边界 |
 | `TOOL_OPERATION_CONFLICT` | 同 operation ID 被绑定到不同请求 |
 | `TOOL_OPERATION_PENDING_RECONCILIATION` | 写工具遗留不确定的执行状态 |
+| `TOOL_OPERATION_MISSING` | 未登记开始状态就提交工具终态 |
 | `TOOL_REGISTRATION_INVALID` | 工具未注册、缺版本或效果类别不允许 |
+| `TOOL_RESULT_INVALID` | 工具结果类型、结构或大小不符合注册契约 |
 | `EXECUTION_TIMEOUT` | 主动执行预算或恢复等待最终超限 |
 | `CANCELLED_BY_USER` | 用户取消优先 |
 | `RELEASE_REVOKED` | 绑定 release 被撤销 |
