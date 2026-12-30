@@ -266,6 +266,9 @@
 | state_version | run 对外可见状态的乐观并发版本，每次合法状态变化递增 | 不等于 LangGraph checkpoint 编号 |
 | result_version | run 通过全部门禁后发布的不可变结果版本 | — |
 | event_seq | run 内持久业务事件的单调递增序号，用于补发和去重 | SSE 心跳不占序号 |
+| Agent 轨迹（agent trajectory） | 从权威运行事件、结果和调用账本重建的脱敏、不可变语义执行快照，用于评测、基线 diff 与发布门禁 | 不是在线**运行 Trace**；不保存 Prompt、思维链或敏感原文，不替代**运行 Trace** 的实时排障职责 |
+| 运行 Trace（run trace） | 通过 OpenTelemetry 采集、用于在线排障和运行分析的分布式执行链路 | 不是**Agent 轨迹**；不作为发布签核或权威质量结论，短保留且可按环境采样 |
+| Trace 上下文（trace context） | 跨 HTTP/gRPC 传播并由异步 **run** 持久化的 W3C traceparent/tracestate 关联信息 | 不等同于 `common.v1.Trace` 中的业务关联字段；不得伪造为 `run_id` |
 | terminal_reason | run 进入 FAILED/EXPIRED 等终态时的稳定业务原因 | 不把原因只写在日志 |
 | 招生数据范围 | 当前有效招生数据按省份、报考年、科类和批次形成的最小独立更新范围 | 不是学校范围，也不是招生计划专业组 |
 | 当前有效招生数据 | 每个招生数据范围中当前唯一有效的招生计划、历史录取、分数位次和院校专业组谱系 | 不是历史快照集合；旧版本行不参与查询 |
@@ -437,3 +440,4 @@
 | [0113](docs/adr/0113-parent-child-clause-context-v3.md) | 同一父级结构下的编号子项形成完整条款上下文 v3，模型与确定性解析共享上下文并完成显式继承闭合 |
 | [0116](docs/adr/0116-v1-scope-exclusion-audit.md) | V1 从混合规则移除的专业使用独立结构化记录持久化和展示，不改写规则自身排除语义 |
 | [0135](docs/adr/0135-durable-agent-execution-and-tool-idempotency.md) | Agent 执行使用官方 checkpoint、工具操作账本与 lease-fenced 恢复，不提供通用 exactly-once 承诺 |
+| [0136](docs/adr/0136-opentelemetry-runtime-observability.md) | 运行时可观测性采用 OpenTelemetry 作为厂商中立契约，Langfuse 仅作可选 OTLP 后端 |

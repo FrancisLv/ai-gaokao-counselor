@@ -1,0 +1,305 @@
+# Runtime Observability Contract
+
+| 项 | 内容 |
+| --- | --- |
+| 版本 | v0.1 |
+| 状态 | 设计已确认；待实施 |
+| 上游 | [PRD v1.3](../prd.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md) |
+| 关联 | [Run Lifecycle Contract](./run-lifecycle.md)、[Durable Agent Execution Contract](./durable-agent-execution.md)、[Controlled Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Security and Retention Contract](./security-retention-contract.md) |
+
+## 1. 目标与边界
+
+本契约给 `gateway → orchestrator → { algo, llm-gateway } → publish`
+增加可复现的在线可观测性：
+
+- 一个请求的 HTTP/gRPC 调用、run 生命周期、Agent 节点、工具、模型调用/provider
+  attempt 和发布事务进入同一逻辑 Trace；
+- Prometheus 暴露稳定、低基数的运行指标；
+- 本地可通过 Collector、Jaeger、Prometheus 和 Grafana 查看 Trace 与 Dashboard；
+- worker 接管、旧 lease 拒绝、模型降级和待对账可以从观测面定位；
+- 观测失败不影响业务状态、费用、发布或用户结果。
+
+不在 v1 范围内：
+
+- 独立日志平台或日志全文检索；
+- 把 Prompt、模型回答、健康原文或完整政策正文写入 Trace；
+- 用运行时 Trace 替代不可变 `agent-trajectory-v1`、EvalRun 或发布签核；
+- 全站 APM、浏览器 RUM、自动告警值班或商业 SLA；
+- 把 Langfuse 作为必选运行时依赖。
+
+## 2. 术语与身份
+
+### 2.1 运行 Trace 与 Agent 轨迹
+
+- **运行 Trace（run trace）**：OpenTelemetry 生成的分布式执行链路，用于在线
+  排障、延迟分析、费用/失败定位和演示。允许按环境采样，后端保留期独立于业务
+  结果保留期。
+- **Agent 轨迹（agent trajectory）**：评测器从权威事件和账本重建的
+  `agent-trajectory-v1` 不可变语义快照，用于断言、基线 diff 和发布门禁。
+
+两者通过 `trace_id` 关联，但运行 Trace 不是质量签核依据；Agent 轨迹也不承担
+收集数据库/队列/网络 Span 的职责。
+
+### 2.2 Trace 上下文
+
+- 使用 W3C Trace Context：`traceparent`、`tracestate`；
+- `trace_id` 是 32 位小写十六进制，Span ID 是 16 位小写十六进制；
+- `common.v1.Trace` 保留业务语义，不把其中的 `trace_id/session_id` 直接定义
+  为 OTel parent；
+- 用户问题、Prompt、模型回答、健康明细和工具原始参数都不属于 Trace 身份。
+
+### 2.3 异步 run 身份
+
+`run_id` 与 OTel `trace_id` 是不同概念：
+
+```text
+trace_id
+  └─ run_id
+       └─ lease_epoch / worker attempt
+            └─ agent_execution_id（适用时）
+```
+
+为了让 `SubmitRun` 返回后异步 worker 仍处于同一 Trace，run 创建时必须固化最小
+OTel 上下文：
+
+```text
+run.otel_trace_id                 CHAR(32) NULL
+run.otel_root_span_id             CHAR(16) NULL
+run.otel_last_attempt_span_id     CHAR(16) NULL
+run.otel_trace_sampled            BOOLEAN NULL
+```
+
+- 历史 run 保持 `NULL`；新 run 在创建时从入站 W3C context 取得，缺失时由
+  orchestrator 创建根 Span；
+- worker attempt 以 `otel_root_span_id` 为远端父上下文，并把本次 attempt span
+  写入 `otel_last_attempt_span_id`；
+- 接管 worker 以相同 `trace_id` 创建新 attempt，并以 Span Link 指向上一
+  attempt；
+- 这些字段只更新观测元数据，不改变 `state_version`、业务结果或公开 API；
+- `otel_last_attempt_span_id` 的写入必须受当前 lease owner/epoch fencing
+  保护，旧 worker 不能覆盖；
+- 持久化失败不得让当前 run 失败，但必须影响本次 Trace 的完整性并可按配置记录。
+
+## 3. 上下文传播
+
+### 3.1 服务边界
+
+- Gateway 入站 HTTP 提取 W3C context；没有时创建根 Span；
+- Gateway 到 Orchestrator、Orchestrator 到 Algo/LLM Gateway 的 gRPC 客户端
+  自动注入 W3C context；
+- Go gRPC server 与 Python gRPC server 提取上下文并创建 server Span；
+- 同步请求中所有子调用自然继承当前 Span；
+- 异步 run 中从持久化字段重建远端父上下文；
+- 出站 provider 调用不得把未经脱敏的请求正文写入 trace attribute；
+- `common.v1.Trace` 继续透传业务关联，不产生第二套 OTel parent 逻辑。
+
+### 3.2 传播失败
+
+- 缺失入站 context 时创建新 trace，不拒绝业务请求；
+- 无效 `traceparent` 被忽略并创建新 trace；
+- 服务间传播失败时保留本地 Span，不改变业务错误；
+- 不使用应用级 `run_id` 伪造 W3C `traceparent`。
+
+## 4. Span 契约
+
+### 4.1 必埋点
+
+| 边界 | Span | 说明 |
+| --- | --- | --- |
+| Gateway HTTP | `http.server.request` | 入站请求、route、status、耗时 |
+| Gateway → Orchestrator | `rpc.client` / `rpc.server` | RPC method、状态和耗时 |
+| Orchestrator | `run.submit` | 创建 run、receipt 和初始事件 |
+| Orchestrator | `run.claim` | 获取租约；记录 lease epoch、是否接管 |
+| Orchestrator | `run.process` | 一次 worker 处理区间 |
+| Orchestrator | `run.recover` | 真实 worker 接管；以 Span Link 关联上一 attempt |
+| Orchestrator | `run.publish` | `run_result`、消息、handoff 和 run 终态事务 |
+| 受控 Agent | `agent.node` | `prepare/plan/execute_tools/compose_answer/finalize` |
+| 受控 Agent | `agent.tool` | 工具名、状态、耗时；参数只记录脱敏摘要 |
+| 受控 Agent | `agent.model_call` | 角色、逻辑调用 ID 摘要、状态、耗时 |
+| Algo | `algo.rpc` | RPC method、状态和耗时 |
+| LLM Gateway | `llm.logical_call` | 逻辑调用、缓存/重放、预算和状态 |
+| LLM Gateway | `llm.provider_attempt` | provider/model、attempt 序号、状态、耗时 |
+| LLM Provider | `llm.provider.request` | 仅保存模型与安全的 usage/状态，不保存原文 |
+
+### 4.2 Span 状态与属性
+
+- Span 成功只使用 `OK`；失败使用 `ERROR` 并写稳定错误码；
+- 错误文本只记录稳定原因，不记录堆栈、SQL 或 provider 原文；
+- 允许属性：
+  - `run_id`、`session_id`（仅 Trace，不作为指标 label）；
+  - `task_kind`、`stage`、`graph_name`、`node_name`；
+  - `lease_epoch`、`resume_count`、`recovery_reason`；
+  - `tool_name`、`tool_effect_class`、`tool_status`；
+  - `candidate_ref`、`evidence_id`；
+  - `model_role`、`model_id`、`provider`、`attempt_no`；
+  - `input_tokens`、`output_tokens`、`cost_micro_usd`；
+  - `degraded`、`degradation_reason`、`stable_error_code`；
+- 禁止属性：
+  - Prompt、系统消息、用户原文、模型完整回答；
+  - 健康、体检、色觉等原始画像内容；
+  - 完整招生章程正文、完整工具结果；
+  - API key、DSN、token、Cookie、签名；
+  - checkpoint ID、checkpoint thread、lease owner。
+
+工具参数必须复用 `agent-trajectory-v1` 的脱敏与摘要函数，禁止为 OTel 另写
+一套更宽松的参数记录规则。
+
+## 5. Metrics 契约
+
+### 5.1 指标清单
+
+| 指标 | 类型 | 标签 | 说明 |
+| --- | --- | --- | --- |
+| `run_submitted_total` | Counter | `task_kind` | 受理 run 数 |
+| `run_terminal_total` | Counter | `task_kind,state,terminal_reason` | 终态分布 |
+| `run_queue_wait_seconds` | Histogram | `task_kind` | QUEUED 到首次 claim |
+| `run_active_execution_seconds` | Histogram | `task_kind,state` | 活跃执行耗时，不含 HITL |
+| `agent_node_duration_seconds` | Histogram | `graph_name,node_name,status` | Agent 节点耗时 |
+| `agent_tool_calls_total` | Counter | `tool_name,effect_class,status` | 工具调用与终态 |
+| `agent_model_calls_total` | Counter | `model_role,model_id,status` | Agent 模型逻辑调用 |
+| `agent_recovery_total` | Counter | `graph_name,reason` | 真实 worker 接管 |
+| `llm_provider_attempts_total` | Counter | `model_role,model_id,provider,status` | 供应商 attempt |
+| `llm_provider_cost_micro_usd_total` | Counter | `model_role,model_id,provider` | 已结算费用 |
+| `llm_budget_rejections_total` | Counter | `reason` | 预算拒绝和耗尽 |
+| `llm_reconciliation_pending` | Gauge | `reason` | 待对账数量 |
+| `eligibility_gate_results_total` | Counter | `task_kind,status` | 资格门禁结果 |
+
+### 5.2 基数与更新规则
+
+- 指标标签只接受封闭枚举；未知值归一为 `unknown` 或 `other`；
+- 禁止在指标 label 中使用：
+  - `run_id`、`session_id`、`principal_id`、`agent_execution_id`；
+  - `result_version`、`parent_result_version`；
+  - 原始错误消息、query、Prompt、模型名自由文本或文件路径；
+- 费用只在 LLM Gateway 完成结算时累加一次；预算预占、缓存 replay 和重试不得
+  重复计入；
+- attempt、工具、恢复指标按实际发生次数累加；
+- 指标更新不能等待数据库或 Collector，必须有超时和有界内存；
+- Histogram bucket 使用秒；执行时间至少覆盖 0.1 到 600 秒并包含无穷大桶。
+
+## 6. Dashboard 契约
+
+首版 Grafana Dashboard 至少包含：
+
+1. 最近 1 小时/24 小时 run 总数、成功率和失败原因；
+2. 队列等待和主动执行 P50/P95/P99；
+3. 模型调用、provider attempt、超时、预算拒绝和待对账；
+4. token 与费用趋势；
+5. 工具调用次数、失败率与效果类别；
+6. worker 接管/恢复次数；
+7. 资格 `UNKNOWN`、规则门禁拒绝和非法输出拦截；
+8. 最近失败/慢请求列表，可通过 `trace_id` 打开 Jaeger Trace。
+
+Dashboard 中的派生成功率、P95 和费用优先由 PromQL 计算，不新增业务结果字段。
+
+## 7. 隐私、采样与保留
+
+- 本地和演示环境默认 100% Trace 采样；
+- 其他环境通过标准 `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`
+  配置；代码不硬编码生产比例；
+- Metrics 不做样本采样，按指标聚合；
+- Collector、Jaeger、Prometheus、Grafana 均按部署环境显式配置；
+- Trace 中的 `run_id/session_id` 是内部关联属性，不进入用户响应；
+- 账户删除和保留清理不依赖外部观测后端；观测后端不得成为用户数据恢复源；
+- 日志、Trace、Metrics 和 `agent-trajectory-v1` 各自遵守同一数据分类与脱敏
+  规则；
+- 启用 Langfuse 时使用单独的 Collector Exporter 和最小权限凭据，默认关闭；
+  Langfuse 中也不得出现被本契约禁止的正文或敏感字段。
+
+## 8. 导出与不可用行为
+
+- 使用 OTLP 推送到 Collector，服务端不直接依赖 Jaeger、Prometheus 或 Langfuse；
+- Batch Span Processor 必须有有界队列、导出超时和优雅关闭；
+- Collector 不可达、TLS 失败或导出超时时：
+  - 记录本地脱敏错误日志；
+  - 丢弃或按配置重试 telemetry，不阻塞请求；
+  - 不改变 run 状态、费用、工具结果、发布事务或用户响应；
+- 应用关闭时在限定时间内 flush，但不得无限期等待 Collector；
+- 单元测试默认禁用真实 OTLP 导出，使用内存 exporter；真实后端只在集成验收时
+  启动。
+
+## 9. 部署拓扑
+
+v1 使用以下本地拓扑：
+
+```text
+Gateway / Orchestrator / Algo / LLM Gateway
+                  │ OTLP
+                  ▼
+          otel-collector
+           ├── traces  → Jaeger
+           └── metrics → Prometheus → Grafana
+
+可选、默认关闭：
+          └── traces  → Langfuse OTLP endpoint
+```
+
+要求：
+
+- 固定 Collector/Jaeger/Prometheus/Grafana 镜像版本，不使用 `latest`；
+- 通过 `deploy/docker-compose.yml` 和观测 overlay 或 profile 启动，不破坏现有
+  单服务启动方式；
+- `OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_SERVICE_NAME`、
+  `OTEL_TRACES_SAMPLER`、`OTEL_SDK_DISABLED` 由环境配置；
+- Jaeger all-in-one 作为首版 Trace 查看后端；切换 Tempo 时只改 Collector
+  exporter；
+- Langfuse 使用独立可选 profile/配置，不是默认启动或 release 验收依赖。
+
+## 10. 验证与验收
+
+### 10.1 自动化
+
+- Go 与 Python 使用内存 exporter 验证：
+  - W3C `traceparent` 提取/注入；
+  - gRPC server/client 同一 trace；
+  - HTTP 无效/缺失 context 安全降级；
+  - 优雅关闭 flush；
+- 真实 PostgreSQL + 官方 `AsyncPostgresSaver` 恢复测试验证：
+  - claim、执行、接管使用同一逻辑 trace；
+  - 接管 Span 包含指向上一 attempt 的 Link；
+  - 旧 lease epoch 不覆盖 `otel_last_attempt_span_id`；
+- 指标测试验证：
+  - 所有 label 来自封闭枚举；
+  - 无 `run_id/session_id/principal_id` 标签；
+  - 费用只在结算时累加一次；
+  - Collector 不可用不改变业务结果；
+- 隐私测试扫描所有 span attributes、attributes 事件和日志，确认不含 Prompt、
+  回答、健康原文、完整政策正文、密钥或内部 checkpoint/lease 身份；
+- Dashboard JSON 可被 Grafana provisioning 校验；关键 PromQL 在固定指标输入
+  下输出预期结果。
+
+### 10.2 端到端验收
+
+在隔离 PostgreSQL 和确定性模型/retriever 替身下发起一次
+`EXPLAIN_RESULT` 或 `POLICY_QA`，必须能从同一个 `trace_id` 看到：
+
+```text
+Gateway HTTP
+→ Orchestrator SubmitRun / claim
+→ 受控 Agent prepare / plan / tools / compose / finalize
+→ LLM Gateway logical call / provider attempt
+→ run publish
+```
+
+故障场景至少验证：
+
+- 模型超时或 Schema 失败：Span 为 ERROR，错误码稳定，Dashboard 降级率增加；
+- 预算耗尽：不产生 provider attempt 计数，预算拒绝计数增加；
+- `CALL_IN_PROGRESS`：没有额外恢复事件；后续领取仍可关联原逻辑 Trace；
+- worker 崩溃后接管：出现 `run.recover`，Span Link 指向上一 attempt；
+- 取消/release 撤销优先：发布 Span 不存在，终态指标归入 CANCELLED/RELEASE_REVOKED；
+- Collector 停止：run 仍成功/失败于原业务结果，业务不报观测错误。
+
+验收不要求真实付费模型调用，也不修改 active release。
+
+## 11. 实施拆分
+
+1. **OTel 基础与传播**
+   - Go/Python Provider、W3C propagation、gRPC/HTTP instrumentation、run 字段
+     和 Collector。
+2. **核心 Span 与 Metrics**
+   - RunLifecycle、Agent、Algo、LLMGW、provider attempt、publish。
+3. **本地观测栈与 Dashboard**
+   - Jaeger、Prometheus、Grafana、provisioning、Dashboard JSON。
+4. **隐私、故障回归与 Runbook**
+   - 脱敏测试、Collector 不可用、恢复 Span Link、演示步骤和 Langfuse 可选配置。

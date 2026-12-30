@@ -20640,3 +20640,38 @@ checkpoint 图；历史 `agent_execution_mode IS NULL` 路径保持原实现。�
   `test_duplicate_plan_records_recovery_relation` 继续通过。
 - 完整 `test_run_lifecycle_conversation` 回归 82 项通过，包含原失败用例且未
   修改其两轮规划断言。
+
+## 612. 明确运行时可观测性方案与实施契约
+
+**日期与范围**：2026-12-30。为下一项面试补强需求完成设计文档，不修改业务代码、
+数据库结构、部署配置或 active release。
+
+### 决策与契约
+
+- 新增 ADR-0136：
+  - OpenTelemetry 是 Go/Python 运行时 Trace 与 Metrics 的厂商中立契约；
+  - HTTP/gRPC 使用 W3C `traceparent / tracestate`，现有 `common.v1.Trace`
+    保留业务关联语义；
+  - 异步 run 固化最小 OTel trace context，worker 接管通过 Span Link 关联上一
+    attempt，不伪造未中断长 Span；
+  - 运行时 Trace 仅用于在线排障，不可变 `agent-trajectory-v1` 继续负责评测和
+    发布门禁；
+  - 首版本地后端采用 Collector + Jaeger all-in-one + Prometheus + Grafana；
+  - Langfuse 仅作为 Collector 的可选 OTLP Exporter，默认关闭，不进入业务代码
+    或发布门禁。
+- 新增 `docs/specs/runtime-observability.md`：
+  - 定义 run 的最小 Trace 身份字段和跨异步 worker 恢复语义；
+  - 定义 `http.server.request`、`run.claim/process/recover/publish`、
+    `agent.node/tool/model_call`、`algo.rpc`、`llm.logical_call/provider_attempt`
+    等必埋点；
+  - 定义运行指标、低基数标签、Dashboard 面板、采样、隐私和 Collector 故障隔离；
+  - 定义本地拓扑、内存 exporter 与 PostgreSQL 恢复测试、端到端验收场景；
+  - 按基础传播、核心埋点、本地观测栈、隐私/故障回归拆为四个待实施任务。
+- 更新术语表，明确区分“Agent 轨迹”“运行 Trace”和“Trace 上下文”；同步规格索引
+  与 Run Lifecycle 关联链接。
+
+### 当前状态
+
+- ADR 已采纳；实施契约经 Francis 审阅确认，状态更新为“设计已确认，待实施”。
+- 尚未引入 OpenTelemetry/Langfuse 依赖，尚未新增指标或部署观测栈；
+- 当前 active release 和用户可见行为未改变。

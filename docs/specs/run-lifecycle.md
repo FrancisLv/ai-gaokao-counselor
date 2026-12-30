@@ -5,7 +5,7 @@
 | 版本 | v1.1 |
 | 状态 | 已确认；作为 M2 实现基线；持久化 Agent 执行扩展待实施 |
 | 上游 | [PRD v1.3 §5.2、§6.2、§8.2、§13](../prd.md)、[GLOSSARY.md](../../GLOSSARY.md) |
-| 关联 | [ADR-0002](../adr/0002-langgraph-official-postgres-saver.md)、[ADR-0135](../adr/0135-durable-agent-execution-and-tool-idempotency.md)、[Profile Contract](./profile-contract.md)、[Durable Agent Execution Contract](./durable-agent-execution.md) |
+| 关联 | [ADR-0002](../adr/0002-langgraph-official-postgres-saver.md)、[ADR-0135](../adr/0135-durable-agent-execution-and-tool-idempotency.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md)、[Profile Contract](./profile-contract.md)、[Durable Agent Execution Contract](./durable-agent-execution.md)、[Runtime Observability Contract](./runtime-observability.md) |
 
 ## 1. Module
 
