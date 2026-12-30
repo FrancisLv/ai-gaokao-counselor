@@ -20016,3 +20016,31 @@ v0.1.1 派生 39 条 Agent 查询轨迹数据集和 6 条非 Agent 工作流边�
   `TOOL_FAILED → RECOVERY → ANSWER_COMPOSED`；
 - 故障 harness `hard_gate=PASS`；未签核数据 `release_gate=BLOCKED_PENDING_SIGNOFF`，
   签核副本 `release_gate=PASS` 且 `authoritative_quality=false`。
+
+## 597. 接入 Agent 轨迹真实模型执行、审阅稿与基线签核能力（#155）
+
+**日期与范围**：2026-12-30。实现 #155 的代码能力，不执行真实付费模型调用，
+不修改 active release。真实评测仍需 Francis 单独确认数据集签核、费用上限、
+provider attempts 和 token 上限。
+
+### 实现
+
+- `run_readonly_inquiry_real_eval.py` 在处理含 `expected.trajectory` 的样本时，
+  从该 run 的 `run_event` 和账本重建 `agent-trajectory-v1`，校验双摘要后写入
+  outcome；
+- 轨迹 usage 接入模型逻辑调用、provider attempts、token、费用和延迟；
+- `run_readonly_inquiry_eval.py` 增加 `--review-output`，生成不包含 Prompt、
+  思维链或敏感原文的中文人工审阅稿；
+- 增加 `--baseline-signoff-output`、`--reviewer`、`--reviewed-at`：只有已签核
+  数据集、`REAL_MODEL`、`hard_gate=PASS`、`release_gate=PASS`、
+  `authoritative_quality=true` 且全部可回答样本完成人工审阅时，才能生成并校验
+  基线签核文件；
+- 基线签核不执行 `PUBLISH` 或 `ACTIVATE`。
+
+### 验证
+
+- 真实执行器从 `run_event` + 账本重建轨迹回归通过；
+- 未完成人工审阅时基线签核失败关闭；完整审阅后签核文件可独立校验；
+- 中文审阅稿生成回归通过；
+- `make py-check py-test` 通过（835 项，50 项测试库用例按环境跳过）；
+- 脚本只读评测/真实执行器回归 21 项通过。

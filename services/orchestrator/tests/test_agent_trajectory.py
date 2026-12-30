@@ -331,6 +331,17 @@ class AgentTrajectoryTests(unittest.TestCase):
         )
 
         outcomes = build_contract_stub_outcomes(agent)
+        from eval.agent_trajectory_eval import (
+            render_trajectory_review_markdown,
+        )
+
+        review = render_trajectory_review_markdown(
+            agent,
+            outcomes,
+        ).decode("utf-8")
+        self.assertIn("Agent 轨迹评测中文人工审阅稿", review)
+        self.assertIn(agent.cases[0]["case_id"], review)
+        self.assertIn("语义摘要", review)
         report = evaluate_readonly_inquiry_cases(
             agent,
             outcomes,
@@ -533,6 +544,171 @@ class AgentTrajectoryTests(unittest.TestCase):
                 payload["authoritative_quality"]
             )
             verify_readonly_inquiry_eval_run(payload)
+
+    def test_real_model_baseline_signoff_requires_complete_review(self):
+        from dataclasses import replace
+
+        from eval.agent_trajectory_eval import (
+            AGENT_TRAJECTORY_DATASET,
+            build_agent_trajectory_baseline_signoff,
+            verify_agent_trajectory_baseline_signoff,
+        )
+        from eval.readonly_inquiry_eval import (
+            build_readonly_inquiry_eval_run,
+            evaluate_readonly_inquiry_cases,
+            load_readonly_inquiry_eval_dataset,
+            verify_readonly_inquiry_eval_run,
+        )
+        import test_readonly_inquiry_eval as eval_support
+
+        root = Path(__file__).resolve().parents[3]
+        source_dir = (
+            root / "data" / "golden"
+            / AGENT_TRAJECTORY_DATASET
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            shutil.copytree(
+                root
+                / "data"
+                / "golden"
+                / "readonly-inquiry-hunan-2025-v0.1.1",
+                Path(directory)
+                / "readonly-inquiry-hunan-2025-v0.1.1",
+            )
+            signed_dir = (
+                Path(directory) / AGENT_TRAJECTORY_DATASET
+            )
+            shutil.copytree(source_dir, signed_dir)
+            manifest_path = signed_dir / "manifest.json"
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8")
+            )
+            manifest["owner_status"] = "SIGNED_OFF"
+            manifest["signed_off_at"] = (
+                "2026-12-30T13:00:00+08:00"
+            )
+            manifest_path.write_text(
+                json.dumps(
+                    manifest,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            dataset = load_readonly_inquiry_eval_dataset(
+                signed_dir
+            )
+            outcomes = eval_support._real_outcomes(dataset)
+            report = evaluate_readonly_inquiry_cases(
+                dataset,
+                outcomes,
+                execution_mode="REAL_MODEL",
+                cost_authorization={
+                    "cost_limit_micro_usd": 10000,
+                    "confirmed_by": "Francis",
+                    "confirmed_at": (
+                        "2026-12-30T13:00:00+08:00"
+                    ),
+                },
+            )
+            self.assertEqual(report.release_gate_status, "PASS")
+            eval_run = build_readonly_inquiry_eval_run(
+                dataset,
+                report,
+                run_identity={
+                    "environment": "test",
+                    "git_sha": "a" * 40,
+                    "hardware_profile": "test-platform",
+                    "python_version": "3.11",
+                    "release_id": dataset.manifest[
+                        "release_id"
+                    ],
+                    "source_tree_sha256": "b" * 64,
+                    "worktree_dirty": False,
+                    **dataset.manifest["contract_identity"],
+                },
+                generated_at="2026-12-30T13:00:00+08:00",
+                cost_authorization={
+                    "cost_limit_micro_usd": 10000,
+                    "confirmed_by": "Francis",
+                    "confirmed_at": (
+                        "2026-12-30T13:00:00+08:00"
+                    ),
+                },
+            )
+            verify_readonly_inquiry_eval_run(eval_run)
+            signoff = build_agent_trajectory_baseline_signoff(
+                eval_run,
+                reviewer="Francis",
+                reviewed_at=(
+                    "2026-12-30T13:05:00+08:00"
+                ),
+            )
+            verify_agent_trajectory_baseline_signoff(
+                signoff,
+                eval_run=eval_run,
+            )
+            self.assertTrue(
+                eval_run["authoritative_quality"]
+            )
+
+            incomplete = dict(outcomes)
+            first_id = next(
+                case_id
+                for case_id, outcome in outcomes.items()
+                if outcome.human_answer_quality_pass is True
+            )
+            incomplete[first_id] = replace(
+                outcomes[first_id],
+                human_reviewed=False,
+                human_answer_quality_pass=None,
+            )
+            incomplete_report = evaluate_readonly_inquiry_cases(
+                dataset,
+                incomplete,
+                execution_mode="REAL_MODEL",
+                cost_authorization={
+                    "cost_limit_micro_usd": 10000,
+                    "confirmed_by": "Francis",
+                    "confirmed_at": (
+                        "2026-12-30T13:00:00+08:00"
+                    ),
+                },
+            )
+            incomplete_run = build_readonly_inquiry_eval_run(
+                dataset,
+                incomplete_report,
+                run_identity={
+                    "environment": "test",
+                    "git_sha": "a" * 40,
+                    "hardware_profile": "test-platform",
+                    "python_version": "3.11",
+                    "release_id": dataset.manifest[
+                        "release_id"
+                    ],
+                    "source_tree_sha256": "b" * 64,
+                    "worktree_dirty": False,
+                    **dataset.manifest["contract_identity"],
+                },
+                generated_at="2026-12-30T13:05:00+08:00",
+                cost_authorization={
+                    "cost_limit_micro_usd": 10000,
+                    "confirmed_by": "Francis",
+                    "confirmed_at": (
+                        "2026-12-30T13:00:00+08:00"
+                    ),
+                },
+            )
+            with self.assertRaises(ValueError):
+                build_agent_trajectory_baseline_signoff(
+                    incomplete_run,
+                    reviewer="Francis",
+                    reviewed_at=(
+                        "2026-12-30T13:05:00+08:00"
+                    ),
+                )
 
 
 if __name__ == "__main__":

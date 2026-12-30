@@ -348,3 +348,7 @@ data/golden/
   `agent-fault-injected-hunan-2025-v0.1.0-draft`（11 条 TEST-only 故障注入）。
   轨迹与故障集使用 `agent-trajectory-eval-v1` 契约与
   `agent-trajectory-eval-run-v1` EvalRun，工作流边界继续使用原结果级契约。
+- 真实执行器已接入轨迹重建：从单 run 的 `run_event` 与 LLM 账本恢复
+  `agent-trajectory-v1` 并随 outcome 输出；同一评测 CLI 可通过
+  `--review-output` 生成中文人工审阅稿，并在全部费用、人工审阅与基线条件
+  满足后通过 `--baseline-signoff-output` 生成签核文件。

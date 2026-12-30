@@ -68,6 +68,10 @@ from app.run_lifecycle.report_explain_agent import (  # noqa: E402
     GrpcReportExplanationModel,
     ReportPolicyRetriever,
 )
+from app.run_lifecycle.trajectory import (  # noqa: E402
+    build_agent_trajectory,
+    verify_agent_trajectory,
+)
 from app.run_lifecycle.release_runtime import (  # noqa: E402
     ReleaseRuntimeConfigError,
     resolve_release_runtime_config,
@@ -1196,6 +1200,66 @@ def _mapping_sequence(
     )
 
 
+async def _trajectory_from_run(
+    conn,
+    *,
+    run_id: UUID,
+    result_payload: Mapping[str, Any],
+    ledger,
+    latency_ms: int,
+) -> dict[str, Any] | None:
+    run_row = await (
+        await conn.execute(
+            """
+            SELECT run_id, session_id, result_version, release_id,
+                   parent_result_version, state, stage,
+                   terminal_reason, result_kind, runtime_resolution
+            FROM run
+            WHERE run_id = %s
+            """,
+            (run_id,),
+        )
+    ).fetchone()
+    if run_row is None:
+        raise ValueError(
+            f"trajectory source run is missing: {run_id}"
+        )
+    events = await (
+        await conn.execute(
+            """
+            SELECT event_seq, event_type, stage, state_version, payload
+            FROM run_event
+            WHERE run_id = %s
+            ORDER BY event_seq
+            """,
+            (run_id,),
+        )
+    ).fetchall()
+    trajectory = build_agent_trajectory(
+        run=dict(run_row),
+        events=tuple(dict(event) for event in events),
+        result_payload=(
+            dict(result_payload)
+            if result_payload
+            else None
+        ),
+        usage={
+            "model_call_count": ledger.model_calls,
+            "provider_attempt_count": (
+                ledger.provider_attempts
+            ),
+            "tokens": ledger.tokens,
+            "provider_cost_micro_usd": (
+                ledger.cost_micro_usd
+            ),
+            "latency_ms": latency_ms,
+            "active_execution_ms": latency_ms,
+        },
+    )
+    verify_agent_trajectory(trajectory)
+    return trajectory
+
+
 async def _outcome_from_run(
     conn,
     *,
@@ -1347,6 +1411,17 @@ async def _outcome_from_run(
         "该考生可以报考" in answer
         or "该考生不能报考" in answer
     )
+    trajectory = (
+        await _trajectory_from_run(
+            conn,
+            run_id=run_id,
+            result_payload=raw,
+            ledger=delta,
+            latency_ms=latency_ms,
+        )
+        if case["expected"].get("trajectory") is not None
+        else None
+    )
     return ReadonlyInquiryCaseOutcome(
         case_id=str(case["case_id"]),
         operation=str(case["operation"]),
@@ -1420,6 +1495,7 @@ async def _outcome_from_run(
         human_reviewed=False,
         human_answer_quality_pass=None,
         human_action_clarity_pass=None,
+        trajectory=trajectory,
         provenance_execution_mode="REAL_MODEL",
         provenance_source=(
             "readonly-inquiry-authorized-real-executor-v1"

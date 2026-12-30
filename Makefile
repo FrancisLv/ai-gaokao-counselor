@@ -253,6 +253,7 @@ readonly-inquiry-eval-real: api-py ## 评测只读查询真实 outcomes；需 OU
 		--cost-limit-micro-usd "$(if $(COST_LIMIT_MICRO_USD),$(COST_LIMIT_MICRO_USD),0)" \
 		--cost-confirmed-by "$(COST_CONFIRMED_BY)" \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/readonly-inquiry-real-baseline.json)" \
+		$(if $(REVIEW_OUTPUT),--review-output "$(REVIEW_OUTPUT)",) \
 		$(if $(DSN),--dsn "$(DSN)",)
 
 agent-trajectory-datasets: ## 校验 Agent 轨迹与工作流边界不可变数据集
@@ -262,7 +263,8 @@ agent-trajectory-eval: api-py ## Agent 轨迹 39 条离线契约评测；不代�
 	$(PY) scripts/run_readonly_inquiry_eval.py \
 		--dataset data/golden/agent-trajectory-hunan-2025-v0.1.0-draft \
 		--fixture \
-		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/agent-trajectory-contract-baseline.json)"
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/agent-trajectory-contract-baseline.json)" \
+		$(if $(REVIEW_OUTPUT),--review-output "$(REVIEW_OUTPUT)",)
 
 agent-fault-injected-eval: api-py ## Agent 轨迹 TEST-only 故障注入与恢复评测
 	$(PY) scripts/run_readonly_inquiry_eval.py \

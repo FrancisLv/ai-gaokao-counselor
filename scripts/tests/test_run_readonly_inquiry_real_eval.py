@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -59,6 +60,32 @@ class _LookupResult:
 
     def fetchone(self):
         return self._row
+
+
+class _TrajectoryCursor:
+    def __init__(self, *, row=None, rows=()):
+        self._row = row
+        self._rows = tuple(rows)
+
+    async def fetchone(self):
+        return self._row
+
+    async def fetchall(self):
+        return self._rows
+
+
+class _TrajectoryConnection:
+    def __init__(self, run_row, events):
+        self._run_row = run_row
+        self._events = events
+
+    async def execute(self, query, params):
+        normalized = " ".join(query.split())
+        if "FROM run_event" in normalized:
+            return _TrajectoryCursor(rows=self._events)
+        if "FROM run" in normalized:
+            return _TrajectoryCursor(row=self._run_row)
+        raise AssertionError(f"unexpected query: {normalized}")
 
 
 class _PreflightConnection:
@@ -522,6 +549,87 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
                 "READONLY_HANDOFF_EXPIRED"
             ),
             "READONLY_HANDOFF_EXPIRED",
+        )
+
+    def test_trajectory_is_rebuilt_from_run_events_and_ledger(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportToolTrace,
+        )
+
+        run_id = uuid4()
+        trace = ReportToolTrace(
+            tool_name="get_report_overview",
+            candidate_ref="candidate:5001|（203）",
+            status="OK",
+            duration_ms=7,
+            evidence_ids=(),
+            arguments={"focus": "GENERAL"},
+            decision_round=1,
+        )
+        event = {
+            "event_seq": 1,
+            "event_type": "PROGRESS",
+            "stage": "EXPLAINING",
+            "state_version": 2,
+            "payload": trace.event_payload(
+                principal_id="eval:test",
+                run_id=str(run_id),
+                step_no=1,
+            ),
+        }
+        connection = _TrajectoryConnection(
+            {
+                "run_id": run_id,
+                "session_id": uuid4(),
+                "result_version": uuid4(),
+                "release_id": "rel-test",
+                "parent_result_version": uuid4(),
+                "state": "SUCCEEDED",
+                "stage": "EXPLAINING",
+                "terminal_reason": "",
+                "result_kind": "EXPLAIN_RESULT",
+                "runtime_resolution": {
+                    "effective_mode": "MIXED_READONLY",
+                    "resolver_version": (
+                        "readonly-inquiry-routing-v1"
+                    ),
+                },
+            },
+            (event,),
+        )
+
+        trajectory = RUNNER.asyncio.run(
+            RUNNER._trajectory_from_run(
+                connection,
+                run_id=run_id,
+                result_payload={"status": "ANSWERED"},
+                ledger=SimpleNamespace(
+                    model_calls=1,
+                    provider_attempts=2,
+                    cost_micro_usd=50,
+                    tokens=120,
+                ),
+                latency_ms=900,
+            )
+        )
+
+        self.assertEqual(
+            trajectory["schema_version"],
+            "agent-trajectory-v1",
+        )
+        self.assertEqual(
+            [step["kind"] for step in trajectory["steps"]],
+            [
+                "MODE_RESOLVED",
+                "PLAN_ACCEPTED",
+                "TOOL_RETURNED",
+                "ANSWER_COMPOSED",
+            ],
+        )
+        self.assertEqual(trajectory["usage"]["tokens"], 120)
+        self.assertEqual(
+            trajectory["usage"]["provider_cost_micro_usd"],
+            50,
         )
 
 

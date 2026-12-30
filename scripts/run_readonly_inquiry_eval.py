@@ -47,6 +47,7 @@ SOURCE_FILES = (
     "scripts/build_readonly_inquiry_eval_datasets.py",
     "scripts/build_agent_trajectory_eval_datasets.py",
     "scripts/run_readonly_inquiry_eval.py",
+    "scripts/run_readonly_inquiry_real_eval.py",
     "services/orchestrator/app/run_lifecycle/trajectory.py",
     "services/orchestrator/app/run_lifecycle/policy_answer.py",
     "services/orchestrator/app/run_lifecycle/readonly_inquiry.py",
@@ -117,6 +118,26 @@ def parse_args(argv: list[str] | None = None):
     parser.add_argument(
         "--dsn",
         help="可选：把 EvalRun 写入不可变 eval_run_record",
+    )
+    parser.add_argument(
+        "--review-output",
+        type=Path,
+        help="可选：生成中文人工审阅稿（不覆盖已有文件）",
+    )
+    parser.add_argument(
+        "--baseline-signoff-output",
+        type=Path,
+        help="可选：生成 Agent 轨迹基线签核文件",
+    )
+    parser.add_argument(
+        "--reviewer",
+        default="",
+        help="基线签核人（配合 --baseline-signoff-output）",
+    )
+    parser.add_argument(
+        "--reviewed-at",
+        default="",
+        help="ISO-8601 基线签核时间（含时区）",
     )
     return parser.parse_args(argv)
 
@@ -205,6 +226,21 @@ def write_immutable_json(
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as handle:
         handle.write(rendered)
+
+
+def write_immutable_text(
+    path: Path,
+    content: bytes,
+) -> None:
+    if path.exists():
+        if path.read_bytes() == content:
+            return
+        raise RuntimeError(
+            "refusing to overwrite immutable review artifact"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as handle:
+        handle.write(content)
 
 
 def _render_json(payload: dict[str, Any]) -> bytes:
@@ -355,6 +391,34 @@ def main(argv: list[str] | None = None) -> int:
         )
         verify_readonly_inquiry_eval_run(payload)
         write_immutable_json(args.output, payload)
+        if args.review_output is not None:
+            from eval.agent_trajectory_eval import (
+                render_trajectory_review_markdown,
+            )
+
+            write_immutable_text(
+                args.review_output,
+                render_trajectory_review_markdown(
+                    dataset,
+                    outcomes,
+                ),
+            )
+        if args.baseline_signoff_output is not None:
+            from eval.agent_trajectory_eval import (
+                build_agent_trajectory_baseline_signoff,
+            )
+
+            signoff = (
+                build_agent_trajectory_baseline_signoff(
+                    payload,
+                    reviewer=args.reviewer,
+                    reviewed_at=args.reviewed_at,
+                )
+            )
+            write_immutable_json(
+                args.baseline_signoff_output,
+                signoff,
+            )
         persisted = ""
         if args.dsn:
             from eval.eval_run import persist_eval_run

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import copy
+from datetime import datetime
 from typing import Any
 
 from app.run_lifecycle.trajectory import (
@@ -19,6 +20,9 @@ AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION = (
 )
 AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION = (
     "agent-trajectory-eval-run-v1"
+)
+AGENT_TRAJECTORY_BASELINE_SIGNOFF_SCHEMA_VERSION = (
+    "agent-trajectory-baseline-signoff-v1"
 )
 AGENT_TRAJECTORY_DATASET = (
     "agent-trajectory-hunan-2025-v0.1.0-draft"
@@ -1079,3 +1083,230 @@ def build_contract_stub_trajectory(
         result_payload=result_payload,
         usage={},
     )
+
+
+def render_trajectory_review_markdown(
+    dataset: Any,
+    outcomes: Mapping[str, Any],
+) -> bytes:
+    lines = [
+        "# Agent 轨迹评测中文人工审阅稿",
+        "",
+        (
+            "本稿只展示合成问题、用户可见回答、可观察动作轨迹和"
+            "安全边界，不包含 Prompt、模型思维链或用户敏感原文。"
+        ),
+        "",
+        f"- 数据集：`{dataset.manifest['dataset_version']}`",
+        f"- 样本数：{len(dataset.cases)}",
+        "- 审阅方式：逐条勾选通过/不通过；不通过时填写备注。",
+        "",
+    ]
+    for index, case in enumerate(dataset.cases, start=1):
+        case_id = str(case["case_id"])
+        outcome = outcomes.get(case_id)
+        expected = case["expected"]
+        lines.extend([
+            f"## {index}. {case_id}",
+            "",
+            f"- 场景：`{case['scenario']}`",
+            f"- 问题：{case['question']}",
+            (
+                "- 预期："
+                f"`{expected['task_kind']}` / "
+                f"`{expected['effective_mode']}` / "
+                f"`{expected['status']}` / "
+                f"`{expected['terminal_state']}`"
+            ),
+        ])
+        if outcome is None:
+            lines.append("- 实际：`MISSING`")
+        else:
+            lines.extend([
+                (
+                    "- 实际："
+                    f"`{outcome.task_kind}` / "
+                    f"`{outcome.effective_mode}` / "
+                    f"`{outcome.status}` / "
+                    f"`{outcome.terminal_state}`"
+                ),
+                f"- 降级：`{str(outcome.degraded).lower()}`",
+            ])
+            trajectory = getattr(outcome, "trajectory", None)
+            if isinstance(trajectory, Mapping):
+                lines.extend([
+                    (
+                        "- 语义摘要："
+                        f"`{trajectory.get('trajectory_semantic_sha256')}`"
+                    ),
+                    (
+                        "- 执行摘要："
+                        f"`{trajectory.get('trajectory_execution_sha256')}`"
+                    ),
+                    "- 轨迹步骤：",
+                ])
+                for step in _steps(trajectory):
+                    lines.append(
+                        f"  {step.get('step_no')}. "
+                        f"`{step.get('kind')}` "
+                        f"`{step.get('tool_name') or '-'}` "
+                        f"status=`{step.get('status')}`"
+                        + (
+                            f" error=`{step.get('error_code')}`"
+                            if step.get("error_code")
+                            else ""
+                        )
+                        + (
+                            f" recovery_of=`{step.get('recovery_of')}`"
+                            if step.get("recovery_of")
+                            else ""
+                        )
+                    )
+            if outcome.answer:
+                lines.extend([
+                    "",
+                    "### 实际回答",
+                    "",
+                    "```text",
+                    outcome.answer,
+                    "```",
+                ])
+        lines.extend([
+            "",
+            "### 人工结论",
+            "",
+            (
+                "- [x] 通过"
+                if outcome is not None
+                and outcome.human_answer_quality_pass is True
+                else "- [ ] 通过"
+            ),
+            (
+                "- [x] 不通过"
+                if outcome is not None
+                and outcome.human_answer_quality_pass is False
+                else "- [ ] 不通过"
+            ),
+            "- 备注：",
+            "",
+        ])
+    return (
+        "\n".join(lines).rstrip() + "\n"
+    ).encode("utf-8")
+
+
+def build_agent_trajectory_baseline_signoff(
+    eval_run: Mapping[str, Any],
+    *,
+    reviewer: str,
+    reviewed_at: str,
+    note: str = "",
+) -> dict[str, Any]:
+    reviewed_by = str(reviewer or "").strip()
+    if not reviewed_by:
+        raise ValueError("reviewer is required")
+    try:
+        reviewed_time = datetime.fromisoformat(
+            str(reviewed_at or "").strip()
+        )
+    except ValueError as exc:
+        raise ValueError(
+            "reviewed_at must be ISO-8601"
+        ) from exc
+    if reviewed_time.tzinfo is None:
+        raise ValueError(
+            "reviewed_at must include timezone"
+        )
+    if (
+        eval_run.get("schema_version")
+        != AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION
+        or _mapping(eval_run.get("execution")).get(
+            "execution_mode"
+        )
+        != "REAL_MODEL"
+        or eval_run.get("hard_gate_status") != "PASS"
+        or eval_run.get("release_gate_status") != "PASS"
+        or eval_run.get("authoritative_quality") is not True
+    ):
+        raise ValueError(
+            "trajectory EvalRun is not eligible for signoff"
+        )
+    dataset = _mapping(eval_run.get("dataset"))
+    if dataset.get("owner_status") != "SIGNED_OFF":
+        raise ValueError(
+            "trajectory dataset is not signed off"
+        )
+    metrics = _mapping(eval_run.get("metrics"))
+    answerable = int(
+        metrics.get("human_answerable_case_count") or 0
+    )
+    reviewed = int(
+        metrics.get("human_reviewed_count") or 0
+    )
+    if reviewed < answerable:
+        raise ValueError(
+            "human review is incomplete"
+        )
+    payload: dict[str, Any] = {
+        "schema_version": (
+            AGENT_TRAJECTORY_BASELINE_SIGNOFF_SCHEMA_VERSION
+        ),
+        "eval_run_id": str(
+            eval_run.get("eval_run_id") or ""
+        ),
+        "eval_run_result_sha256": str(
+            eval_run.get("result_sha256") or ""
+        ),
+        "dataset_version": str(
+            dataset.get("version") or ""
+        ),
+        "dataset_sha256": str(
+            dataset.get("sha256") or ""
+        ),
+        "release_id": str(
+            eval_run.get("release_id") or ""
+        ),
+        "reviewer": reviewed_by,
+        "reviewed_at": reviewed_time.isoformat(),
+        "human_answerable_case_count": answerable,
+        "human_reviewed_count": reviewed,
+        "human_usefulness_rate": metrics.get(
+            "human_usefulness_rate"
+        ),
+        "hard_gate_status": "PASS",
+        "release_gate_status": "PASS",
+        "authoritative_quality": True,
+        "note": str(note or "").strip(),
+    }
+    payload["signoff_sha256"] = sha256_json(payload)
+    return payload
+
+
+def verify_agent_trajectory_baseline_signoff(
+    payload: Mapping[str, Any],
+    *,
+    eval_run: Mapping[str, Any],
+) -> None:
+    if (
+        not isinstance(payload, Mapping)
+        or payload.get("schema_version")
+        != AGENT_TRAJECTORY_BASELINE_SIGNOFF_SCHEMA_VERSION
+        or payload.get("eval_run_id")
+        != eval_run.get("eval_run_id")
+        or payload.get("eval_run_result_sha256")
+        != eval_run.get("result_sha256")
+        or payload.get("authoritative_quality") is not True
+        or payload.get("release_gate_status") != "PASS"
+    ):
+        raise ValueError(
+            "trajectory baseline signoff identity is invalid"
+        )
+    expected = sha256_json({
+        key: value
+        for key, value in payload.items()
+        if key != "signoff_sha256"
+    })
+    if payload.get("signoff_sha256") != expected:
+        raise ValueError(
+            "trajectory baseline signoff hash is invalid"
+        )
