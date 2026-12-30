@@ -78,12 +78,17 @@ TOOL_OPERATION_PENDING_RECONCILIATION = (
 )
 TOOL_OPERATION_MISSING = "TOOL_OPERATION_MISSING"
 TOOL_RESULT_INVALID = "TOOL_RESULT_INVALID"
+AGENT_CALL_IN_PROGRESS = "CALL_IN_PROGRESS"
 
 _MAX_JSON_DEPTH = 64
 
 
 class AgentExecutionError(RunLifecycleError):
     """持久化 Agent 执行的稳定失败原因。"""
+
+
+class AgentCallInProgress(RunLifecycleError):
+    """同一逻辑 LLM 调用仍在执行，当前 worker 应释放租约退避。"""
 
 
 def _require(condition: bool, reason: str, message: str) -> None:

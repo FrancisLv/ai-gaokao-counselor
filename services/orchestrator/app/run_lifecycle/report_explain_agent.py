@@ -592,6 +592,7 @@ class ReportPlanRequest:
     report_explain_contract_version: str = (
         CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
     )
+    agent_execution_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,6 +609,7 @@ class ReportAnswerRequest:
     report_explain_contract_version: str = (
         CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
     )
+    agent_execution_id: str = ""
 
 
 class ReportExplanationModel(Protocol):
@@ -1476,8 +1478,16 @@ class GrpcReportExplanationModel:
                 run_id=request.run_id,
                 release_id=request.release_id,
                 logical_call_id=(
-                    f"report-explain:{request.run_id}:plan:"
-                    f"{request.round_no}"
+                    (
+                        "agent-execution:"
+                        f"{request.agent_execution_id}:plan:"
+                        f"{request.round_no}"
+                    )
+                    if request.agent_execution_id
+                    else (
+                        f"report-explain:{request.run_id}:plan:"
+                        f"{request.round_no}"
+                    )
                 ),
                 prompt_template_key=contract.plan_prompt_key,
                 prompt_template_version=contract.plan_prompt_version,
@@ -1551,7 +1561,14 @@ class GrpcReportExplanationModel:
                 run_id=request.run_id,
                 release_id=request.release_id,
                 logical_call_id=(
-                    f"report-explain:{request.run_id}:answer"
+                    (
+                        "agent-execution:"
+                        f"{request.agent_execution_id}:answer"
+                    )
+                    if request.agent_execution_id
+                    else (
+                        f"report-explain:{request.run_id}:answer"
+                    )
                 ),
                 prompt_template_key=contract.answer_prompt_key,
                 prompt_template_version=contract.answer_prompt_version,
@@ -1739,6 +1756,71 @@ class ReportExplanationAgent:
             decision_rounds=outcome.decision_rounds,
             tool_calls_used=outcome.tool_calls_used,
             tool_trace=outcome.tool_trace,
+        )
+
+    async def explain_durable(
+        self,
+        *,
+        dsn: str,
+        execution,
+        lease,
+        result_version: UUID | None = None,
+        parent_result_version: UUID,
+        principal_id: str,
+        session_id: UUID,
+        run_id: UUID,
+        release_id: str,
+        question: str,
+        parent_payload: Mapping[str, Any],
+        scope: Mapping[str, str],
+        eligibility_artifact: Mapping[str, Any] | None = None,
+        applicable_as_of: date | None = None,
+        conversation_context: Mapping[str, Any] | None = None,
+        report_explain_contract_version: str = (
+            CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
+        ),
+        effective_mode: str | None = None,
+        resolved_candidate_ref: str = "",
+        precomputed_payload: Mapping[str, Any] | None = None,
+    ) -> ReportExplanationOutcome:
+        """新 DURABLE run 的唯一入口，复用同一 Agent 工具与渲染语义。"""
+        from app.run_lifecycle.report_explain_durable import (
+            run_durable_report_explanation,
+        )
+
+        durable_result_version = (
+            result_version
+            if result_version is not None
+            else execution.result_version
+        )
+        if durable_result_version != execution.result_version:
+            raise ValueError(
+                "durable result_version must match execution"
+            )
+        return await run_durable_report_explanation(
+            dsn=dsn,
+            execution=execution,
+            lease=lease,
+            model=self._model,
+            policy_retriever=self._policy_retriever,
+            result_version=durable_result_version,
+            parent_result_version=parent_result_version,
+            principal_id=principal_id,
+            session_id=session_id,
+            run_id=run_id,
+            release_id=release_id,
+            question=question,
+            parent_payload=parent_payload,
+            scope=scope,
+            eligibility_artifact=eligibility_artifact,
+            applicable_as_of=applicable_as_of,
+            conversation_context=conversation_context,
+            report_explain_contract_version=(
+                report_explain_contract_version
+            ),
+            effective_mode=effective_mode,
+            resolved_candidate_ref=resolved_candidate_ref,
+            precomputed_payload=precomputed_payload,
         )
 
     async def _explain(
@@ -5658,6 +5740,20 @@ def _grpc_error_reason(exc: grpc.aio.AioRpcError) -> str:
     reason = _grpc_status_reason(exc)
     details = exc.details() or ""
     identity = f"{reason} {details}".upper()
+    if (
+        reason == "CALL_IN_PROGRESS"
+        or "CALL_IN_PROGRESS" in identity
+    ):
+        return "CALL_IN_PROGRESS"
+    if (
+        reason in {
+            "RECONCILIATION_REQUIRED",
+            "PARTIAL_UNKNOWN",
+        }
+        or "RECONCILIATION_REQUIRED" in identity
+        or "PARTIAL_UNKNOWN" in identity
+    ):
+        return "RECONCILIATION_REQUIRED"
     contract_reasons = {
         "ROLE_NOT_ALLOWED",
         "MODEL_NOT_ALLOWED",

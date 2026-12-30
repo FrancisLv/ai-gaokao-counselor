@@ -20443,3 +20443,63 @@ checkpoint、工具操作幂等、worker 中断恢复和旧 run 兼容设计。�
 - 租约、执行身份和 checkpoint 三组 PostgreSQL 回归共 28 项通过；
 - `make py-check py-test` 通过；
 - checkpoint 仅写入隔离测试库，未修改 active release 或用户结果格式。
+
+## 608. 迁移 ReportExplanationAgent 到持久化图（#160）
+
+**日期与范围**：2026-12-30。将新建 DURABLE `EXPLAIN_RESULT` run 接入
+`prepare -> plan -> execute_tools -> compose_answer -> finalize` 官方
+checkpoint 图；历史 `agent_execution_mode IS NULL` 路径保持原实现。本轮不要求
+真实模型调用，不修改 active release。
+
+### 实现
+
+- 新增 `app/run_lifecycle/report_explain_durable.py`：
+  - 五节点图使用纯 JSON `agent-state-v1`，只保存轮次、调用位置、事实 bundle、
+    工具终态引用和候选结果，不复制完整父报告；
+  - `prepare` 完成模式/候选/追问边界校验及绑定政策确定性预检索；
+  - 四个白名单工具统一经过 `run_tool_operation`，终态结果在节点重放时直接复用；
+  - `plan` / `compose_answer` 使用 execution ID 作为模型逻辑调用根，最多保留原有
+    两轮规划、六次工具和一次回答调用边界；
+  - `CALL_IN_PROGRESS` 以独立异常退出图并交由 lease 退避，
+    `RECONCILIATION_REQUIRED / PARTIAL_UNKNOWN` 不再次调用供应商，只进入既有
+    确定性兜底；
+  - 最终 payload 强制 JSON round-trip，避免 tuple 等 Python 对象进入 checkpoint
+    或结果摘要；
+  - 每个节点、工具调用、模型调用和发布重放前校验当前 lease、取消与 release；
+  - 最终 checkpoint 已提交或 execution 已 `COMPLETED` 时直接从 checkpoint 取得
+    结果，只重放业务发布，不重新规划或调用模型。
+- 扩展执行基础设施：
+  - `AgentExecutionRepository` 增加执行中与已完成发布重放分离的 fencing
+    校验，以及工具操作存在性检查；
+  - `_claim_run` 遇到已取消 run 时先走用户取消语义，不再因 `COMPLETED`
+    execution 的 `ACTIVE` 检查错误转为普通失败；
+  - 新增 `_agent_checkpoint_committed_hook` 测试接缝，用于最终 checkpoint 与业务
+    发布之间的故障注入。
+- 接入 RunLifecycle：
+  - 新建 `EXPLAIN_RESULT` 写入 `agent_execution_mode='DURABLE'`；
+  - Agent 执行全程启动 lease heartbeat；
+  - execution 创建时固化的 `result_version` 同时用于图内候选结果和最终
+    `run_result`；
+  - 工具 trace 事件按 `step_no` 去重，恢复或发布重放不重复写事件；
+  - 最终业务事务再次校验 run lease、取消标志和 release 状态。
+- `ReportPlanRequest` / `ReportAnswerRequest` 增加可选
+  `agent_execution_id`；gRPC adapter 仅在 DURABLE 路径生成
+  `agent-execution:{agent_execution_id}:...`，旧调用保持原 logical call ID。
+
+### 验证
+
+- 新增 11 项 PostgreSQL 恢复测试，覆盖：
+  - 最终 checkpoint 不重跑 Plan/Tool/Answer；
+  - 工具提交后、规划模型返回后崩溃仍复用同一操作/逻辑调用；
+  - 确定性政策预检索经过工具账本；
+  - `CALL_IN_PROGRESS` 不降级，`RECONCILIATION_REQUIRED` 不重试；
+  - 旧 lease、取消、release 撤销和最终 checkpoint 后发布前故障；
+  - 缺失/不兼容 checkpoint 失败关闭；
+  - RunLifecycle 写入 DURABLE、execution/published `result_version` 一致。
+- 模型 adapter 6 项、Agent checkpoint 9 项 PostgreSQL 回归通过；
+- 报告解释纯契约 52 项与 17 个受影响的混合/政策集成场景通过；
+- `make py-check py-test` 通过（838 项，51 项因未提供数据库 DSN 按设计跳过）；
+- 在干净基线 `212bede` 复核确认
+  `test_policy_search_is_bound_and_renders_evidence_cards` 的“两轮规划”断言同样
+  失败（当前基线与 DURABLE 路径均为 1 轮规划），不属于本轮回归，本轮未改写
+  该既有行为。

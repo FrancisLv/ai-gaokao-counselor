@@ -633,6 +633,58 @@ class AgentExecutionRepository:
         ).fetchone()
         return _operation_from_row(row) if row is not None else None
 
+    async def assert_active(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        agent_execution_id: UUID,
+        lease: RunLeaseFence,
+    ) -> AgentExecutionRecord:
+        """在节点、模型调用和发布边界重新验证当前 lease 仍有效。"""
+        execution = await self.assert_lease(
+            conn,
+            agent_execution_id=agent_execution_id,
+            lease=lease,
+        )
+        _require_active_execution(execution)
+        return execution
+
+    async def assert_lease(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        agent_execution_id: UUID,
+        lease: RunLeaseFence,
+    ) -> AgentExecutionRecord:
+        """校验 run/release/lease；供已提交最终 checkpoint 的发布重放。"""
+        async with conn.transaction():
+            execution = await _lock_execution_for_lease(
+                conn,
+                agent_execution_id,
+                lease,
+            )
+            return execution
+
+    async def has_tool_operations(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        agent_execution_id: UUID,
+    ) -> bool:
+        row = await (
+            await conn.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM run_tool_operation
+                    WHERE agent_execution_id = %s
+                ) AS present
+                """,
+                (agent_execution_id,),
+            )
+        ).fetchone()
+        return bool(row is not None and row["present"])
+
 
 def _require_executable_request(
     request: ToolOperationRequest,

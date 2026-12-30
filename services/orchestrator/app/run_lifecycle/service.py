@@ -32,16 +32,19 @@ from app.run_lifecycle.agent_checkpoint import (
     agent_lease_heartbeat,
 )
 from app.run_lifecycle.agent_execution import (
+    AGENT_CALL_IN_PROGRESS,
     AGENT_CHECKPOINT_MISSING,
     AGENT_EXECUTION_MODE_DURABLE,
     AGENT_GRAPH_VERSION_V1,
     AGENT_STATE_SCHEMA_VERSION,
+    AgentCallInProgress,
     AgentExecutionError,
     AgentExecutionRecord,
     agent_call_in_progress_delay_ms,
     agent_execution_input_sha256,
     agent_execution_input_payload,
     agent_graph_name_for_task,
+    sha256_json_value,
     validate_agent_execution_identity,
 )
 from app.run_lifecycle.agent_execution_store import (
@@ -675,6 +678,13 @@ class RunLifecycle:
     def _checkpoint_persisted_hook(self, run_id: UUID) -> None:
         """测试 adapter 可覆写的崩溃注入点。"""
 
+    async def _agent_checkpoint_committed_hook(
+        self,
+        run_id: UUID,
+        execution: AgentExecutionRecord,
+    ) -> None:
+        """Agent 最终 checkpoint 已提交、业务发布前的故障注入点。"""
+
     async def _resume_accepted_hook(self, run_id: UUID) -> None:
         """测试 adapter 可覆写的提交后崩溃注入点。"""
 
@@ -1150,17 +1160,23 @@ class RunLifecycle:
                 )
                 initial_state_version = 2 if readonly_clarification else 1
                 run_id = uuid4()
+                agent_execution_mode = (
+                    AGENT_EXECUTION_MODE_DURABLE
+                    if actual_task_kind == "EXPLAIN_RESULT"
+                    else None
+                )
                 await conn.execute(
                     """
                     INSERT INTO run (
                         run_id, session_id, principal_id, parent_result_version,
                         task_kind, task_input,
                         state, stage, state_version, release_id,
-                        data_revision_set_id, runtime_resolution
+                        data_revision_set_id, runtime_resolution,
+                        agent_execution_mode
                     )
                     VALUES (
                         %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s
+                        %s, %s, %s, %s, %s, %s, %s
                     )
                     """,
                     (
@@ -1176,6 +1192,7 @@ class RunLifecycle:
                         release,
                         data_revision_set_id,
                         Jsonb(runtime_resolution),
+                        agent_execution_mode,
                     ),
                 )
                 initial_user_message = command.user_message.strip()
@@ -6831,7 +6848,8 @@ class RunLifecycle:
                            runtime_resolution,
                            agent_execution_mode,
                            lease_expires_at, active_execution_remaining_ms,
-                           active_execution_started_at, created_at
+                           active_execution_started_at,
+                           cancel_requested_at, created_at
                     FROM run
                     WHERE run_id = %s
                     FOR UPDATE
@@ -6931,7 +6949,10 @@ class RunLifecycle:
             )
             agent_execution: AgentExecutionRecord | None = None
             agent_execution_resumed = False
-            if durable_agent:
+            if (
+                durable_agent
+                and row["cancel_requested_at"] is None
+            ):
                 try:
                     graph_name = agent_graph_name_for_task(
                         str(claimed["task_kind"] or "")
@@ -10936,7 +10957,31 @@ class RunLifecycle:
                 ):
                     return
                 try:
-                    await self._process_explain_result(conn, row)
+                    execution = row.get("agent_execution")
+                    if execution is not None:
+                        lease = RunLeaseFence(
+                            self._worker_owner,
+                            int(row["lease_epoch"]),
+                        )
+                        async with self._agent_heartbeat(
+                            run_id=row["run_id"],
+                            lease=lease,
+                        ):
+                            await self._process_explain_result(
+                                conn,
+                                row,
+                            )
+                    else:
+                        await self._process_explain_result(
+                            conn,
+                            row,
+                        )
+                except AgentCallInProgress:
+                    await self._defer_agent_call_in_progress(
+                        conn,
+                        row,
+                    )
+                    return
                 except RunLifecycleError as exc:
                     if exc.reason == "RUN_STATE_CONFLICT":
                         if await self._stop_if_cancelled(conn, row):
@@ -11509,7 +11554,32 @@ class RunLifecycle:
                 before=row["created_at"],
             )
         )
-        result_version = uuid4()
+        durable_execution = row.get("agent_execution")
+        durable_agent = (
+            row.get("agent_execution_mode")
+            == AGENT_EXECUTION_MODE_DURABLE
+        )
+        if durable_agent and not isinstance(
+            durable_execution,
+            AgentExecutionRecord,
+        ):
+            raise RunLifecycleError(
+                AGENT_CHECKPOINT_MISSING,
+                "durable agent execution record is missing",
+            )
+        durable_lease = (
+            RunLeaseFence(
+                self._worker_owner,
+                int(row["lease_epoch"]),
+            )
+            if durable_agent
+            else None
+        )
+        result_version = (
+            durable_execution.result_version
+            if durable_agent
+            else uuid4()
+        )
         parent_payload = dict(parent["payload"] or {})
         candidate_dispositions = parent_payload.pop(
             "candidate_dispositions",
@@ -11641,6 +11711,11 @@ class RunLifecycle:
                     )
                 )
         direct_explain = direct_projection is not None
+        agent = ReportExplanationAgent(
+            self._report_explanation_model,
+            policy_retriever=self._policy_retriever,
+        )
+        outcome = None
         if direct_projection is not None:
             result_payload = (
                 self._direct_disposition_explanation(
@@ -11652,12 +11727,13 @@ class RunLifecycle:
                     effective_mode=explain_effective_mode,
                 )
             )
-        else:
-            try:
-                outcome = await ReportExplanationAgent(
-                    self._report_explanation_model,
-                    policy_retriever=self._policy_retriever,
-                ).explain(
+            if durable_agent:
+                assert durable_execution is not None
+                assert durable_lease is not None
+                outcome = await agent.explain_durable(
+                    dsn=self._dsn,
+                    execution=durable_execution,
+                    lease=durable_lease,
                     result_version=result_version,
                     parent_result_version=(
                         parent_result_version
@@ -11684,67 +11760,139 @@ class RunLifecycle:
                     resolved_candidate_ref=(
                         resolved_candidate_ref
                     ),
-                )
-                await self._record_report_explanation_tool_traces(
-                    conn,
-                    run_id=row["run_id"],
-                    state_version=row["state_version"],
-                    principal_id=row["principal_id"],
-                    traces=outcome.tool_trace,
+                    precomputed_payload=result_payload,
                 )
                 result_payload = outcome.payload
-            except Exception as exc:
-                logger.warning(
-                    "report explanation agent failed: %s",
-                    type(exc).__name__,
+        else:
+            explain_kwargs = {
+                "result_version": result_version,
+                "parent_result_version": parent_result_version,
+                "principal_id": row["principal_id"],
+                "session_id": row["session_id"],
+                "run_id": row["run_id"],
+                "release_id": row["release_id"],
+                "question": question,
+                "parent_payload": parent_payload,
+                "scope": scope,
+                "eligibility_artifact": eligibility_artifact,
+                "applicable_as_of": applicable_as_of,
+                "conversation_context": conversation_context,
+                "report_explain_contract_version": (
+                    release_runtime.report_explain_contract_version
+                ),
+                "effective_mode": explain_effective_mode,
+                "resolved_candidate_ref": resolved_candidate_ref,
+            }
+            if durable_agent:
+                assert durable_execution is not None
+                assert durable_lease is not None
+                outcome = await agent.explain_durable(
+                    dsn=self._dsn,
+                    execution=durable_execution,
+                    lease=durable_lease,
+                    **explain_kwargs,
                 )
-                result_payload = (
-                    build_deterministic_report_explanation(
-                        result_version=result_version,
-                        parent_result_version=(
-                            parent_result_version
-                        ),
-                        question=question,
-                        payload=parent_payload,
-                        degraded=True,
-                        degradation_reason=(
-                            "REPORT_EXPLAIN_INTERNAL_ERROR"
-                        ),
+            else:
+                try:
+                    outcome = await agent.explain(
+                        **explain_kwargs,
                     )
-                )
-                result_payload = (
-                    _project_readonly_explanation_payload(
+                except Exception as exc:
+                    logger.warning(
+                        "report explanation agent failed: %s",
+                        type(exc).__name__,
+                    )
+                    result_payload = (
+                        build_deterministic_report_explanation(
+                            result_version=result_version,
+                            parent_result_version=(
+                                parent_result_version
+                            ),
+                            question=question,
+                            payload=parent_payload,
+                            degraded=True,
+                            degradation_reason=(
+                                "REPORT_EXPLAIN_INTERNAL_ERROR"
+                            ),
+                        )
+                    )
+                    result_payload = (
+                        _project_readonly_explanation_payload(
+                            result_payload,
+                            effective_mode=explain_effective_mode,
+                            parent_payload=parent_payload,
+                            question=question,
+                            result_version=result_version,
+                            parent_result_version=(
+                                parent_result_version
+                            ),
+                            eligibility_artifact=(
+                                eligibility_artifact
+                            ),
+                            resolved_candidate_ref=(
+                                resolved_candidate_ref
+                            ),
+                            report_explain_contract_version=(
+                                release_runtime
+                                .report_explain_contract_version
+                            ),
+                        )
+                    )
+                    result_payload = await apply_supported_followups(
                         result_payload,
-                        effective_mode=explain_effective_mode,
                         parent_payload=parent_payload,
                         question=question,
-                        result_version=result_version,
-                        parent_result_version=(
-                            parent_result_version
+                        conversation_context=(
+                            conversation_context
                         ),
-                        eligibility_artifact=(
-                            eligibility_artifact
-                        ),
-                        resolved_candidate_ref=(
-                            resolved_candidate_ref
-                        ),
-                        report_explain_contract_version=(
-                            release_runtime
-                            .report_explain_contract_version
-                        ),
+                        release_id=row["release_id"],
+                        scope=scope,
+                        policy_retriever=self._policy_retriever,
                     )
+                    outcome = None
+                else:
+                    result_payload = None
+            if outcome is not None:
+                if not durable_agent:
+                    await self._record_report_explanation_tool_traces(
+                        conn,
+                        run_id=row["run_id"],
+                        state_version=row["state_version"],
+                        principal_id=row["principal_id"],
+                        traces=outcome.tool_trace,
+                    )
+                result_payload = outcome.payload
+
+        if durable_agent:
+            assert durable_execution is not None
+            assert durable_lease is not None
+            if outcome is None:
+                raise RunLifecycleError(
+                    "REPORT_EXPLAIN_GRAPH_INVALID"
                 )
-                result_payload = await apply_supported_followups(
-                    result_payload,
-                    parent_payload=parent_payload,
-                    question=question,
-                    conversation_context=(
-                        conversation_context
-                    ),
-                    release_id=row["release_id"],
-                    scope=scope,
-                    policy_retriever=self._policy_retriever,
-                )
+            await self._record_report_explanation_tool_traces(
+                conn,
+                run_id=row["run_id"],
+                state_version=row["state_version"],
+                principal_id=row["principal_id"],
+                traces=outcome.tool_trace,
+                dedupe=True,
+            )
+            await self._agent_executions.mark_completed(
+                conn,
+                agent_execution_id=(
+                    durable_execution.agent_execution_id
+                ),
+                result_sha256=sha256_json_value(
+                    outcome.payload,
+                    label="report explanation result",
+                ),
+                lease=durable_lease,
+            )
+            await self._agent_checkpoint_committed_hook(
+                row["run_id"],
+                durable_execution,
+            )
         result_payload = {
             **result_payload,
             "report_explain_contract_version": (
@@ -11778,10 +11926,15 @@ class RunLifecycle:
             current = await (
                 await conn.execute(
                     """
-                    SELECT state, state_version, lease_owner, lease_epoch,
-                           cancel_requested_at, expires_at
+                    SELECT run.state, run.state_version,
+                           run.lease_owner, run.lease_epoch,
+                           run.cancel_requested_at, run.expires_at,
+                           release.status AS release_status,
+                           release.revoked_at AS release_revoked_at
                     FROM run
-                    WHERE run_id = %s
+                    JOIN release
+                      ON release.release_id = run.release_id
+                    WHERE run.run_id = %s
                     FOR UPDATE
                     """,
                     (row["run_id"],),
@@ -11795,6 +11948,14 @@ class RunLifecycle:
                 or current["cancel_requested_at"] is not None
             ):
                 raise RunLifecycleError("RUN_STATE_CONFLICT")
+            if (
+                current["release_status"] not in {
+                    "PUBLISHED",
+                    "STAGING",
+                }
+                or current["release_revoked_at"] is not None
+            ):
+                raise RunLifecycleError("RELEASE_REVOKED")
             freshness_reason = (
                 await self._report_explanation_parent_freshness(
                     conn,
@@ -11935,11 +12096,30 @@ class RunLifecycle:
         state_version: int,
         principal_id: str,
         traces: tuple[ReportToolTrace, ...] = (),
+        dedupe: bool = False,
     ) -> None:
         if not traces:
             return
         async with conn.transaction():
             for step_no, trace in enumerate(traces, start=1):
+                if dedupe:
+                    existing = await (
+                        await conn.execute(
+                            """
+                            SELECT 1
+                            FROM run_event
+                            WHERE run_id = %s
+                              AND event_type = 'PROGRESS'
+                              AND payload ->> 'kind'
+                                  = 'report_explain_tool_trace'
+                              AND payload ->> 'step_no' = %s
+                            LIMIT 1
+                            """,
+                            (run_id, str(step_no)),
+                        )
+                    ).fetchone()
+                    if existing is not None:
+                        continue
                 await append_event(
                     conn,
                     run_id=run_id,

@@ -370,6 +370,16 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
                 grpc.StatusCode.UNAVAILABLE,
                 "MODEL_UNAVAILABLE",
             ),
+            (
+                "CALL_IN_PROGRESS",
+                grpc.StatusCode.ABORTED,
+                "CALL_IN_PROGRESS",
+            ),
+            (
+                "RECONCILIATION_REQUIRED",
+                grpc.StatusCode.ABORTED,
+                "RECONCILIATION_REQUIRED",
+            ),
         )
         for gateway_reason, status_code, expected in cases:
             with self.subTest(gateway_reason=gateway_reason):
@@ -405,6 +415,54 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
                     raised.exception.reason,
                     expected,
                 )
+
+    def test_durable_logical_call_ids_use_agent_execution_id(self):
+        import asyncio
+
+        channel = FakeChannel([
+            chat_response({
+                "action": "READY_TO_ANSWER",
+                "tool_calls": [],
+            }),
+            chat_response({
+                "status": "ANSWERED",
+                "blocks": [{
+                    "kind": "SUMMARY",
+                    "text": "回答。",
+                }],
+                "limitations": [],
+                "suggested_followups": [],
+            }),
+        ])
+        model = GrpcReportExplanationModel(channel)
+        from dataclasses import replace
+
+        plan_request = replace(
+            self._plan_request(),
+            agent_execution_id="execution-1",
+        )
+        asyncio.run(model.plan(plan_request))
+        answer_request = ReportAnswerRequest(
+            principal_id="principal-1",
+            session_id="session-1",
+            run_id="run-1",
+            release_id="release-1",
+            parent_result_version="parent-1",
+            question="这份方案有哪些风险？",
+            facts_json="[]",
+            conversation_context_json='{"recent_messages":[]}',
+            agent_execution_id="execution-1",
+        )
+        asyncio.run(model.answer(answer_request))
+
+        self.assertEqual(
+            channel.chat.requests[0][0].logical_call_id,
+            "agent-execution:execution-1:plan:1",
+        )
+        self.assertEqual(
+            channel.chat.requests[1][0].logical_call_id,
+            "agent-execution:execution-1:answer",
+        )
 
 
 if __name__ == "__main__":
