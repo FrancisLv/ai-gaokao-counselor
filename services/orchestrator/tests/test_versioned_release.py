@@ -1,6 +1,7 @@
 """版本化发布证据门禁；所有测试证据只写入隔离临时目录。"""
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
@@ -427,6 +428,340 @@ def build_isolated_readonly_release_evidence(
     }
 
 
+def _with_query_references(
+    case: dict,
+    trajectory: dict | None,
+) -> dict | None:
+    if trajectory is None:
+        return None
+    from app.run_lifecycle.trajectory import (
+        _execution_document,
+        _semantic_document,
+        sha256_json,
+        trajectory_query_metadata,
+    )
+    from app.run_lifecycle.trajectory import (
+        verify_agent_trajectory,
+    )
+
+    completed = copy.deepcopy(trajectory)
+    run_id = str(completed["run_id"])
+    for step in completed.get("steps", ()):
+        if step.get("tool_name") != "search_bound_policy":
+            continue
+        summary = dict(step.get("argument_summary") or {})
+        existing_query = dict(summary.get("query") or {})
+        query_origin = str(
+            existing_query.get("query_origin")
+            or "USER_ORIGINAL"
+        )
+        metadata = trajectory_query_metadata(
+            str(case["question"]),
+            query_origin=query_origin,
+            principal_id="eval:test-user",
+            run_id=run_id,
+        )
+        query = {
+            **metadata,
+            **existing_query,
+            "query_origin": query_origin,
+            "query_ref": metadata["query_ref"],
+            "replay_ref": metadata["replay_ref"],
+        }
+        summary["query"] = query
+        step["argument_summary"] = summary
+        step["argument_digest"] = sha256_json(summary)
+        step["argument_ref"] = metadata["query_ref"]
+        step["replay_ref"] = metadata["replay_ref"]
+        step["input_refs"] = (
+            [metadata["query_ref"]]
+            if metadata["query_ref"]
+            else []
+        )
+    completed["trajectory_semantic_sha256"] = sha256_json(
+        _semantic_document(completed)
+    )
+    completed["trajectory_execution_sha256"] = sha256_json(
+        _execution_document(completed)
+    )
+    verify_agent_trajectory(completed)
+    return completed
+
+
+def _agent_real_outcomes(dataset) -> dict:
+    from eval.readonly_inquiry_eval import (
+        build_contract_stub_outcomes,
+    )
+
+    stub = build_contract_stub_outcomes(dataset)
+    outcomes = {}
+    for case in dataset.cases:
+        case_id = case["case_id"]
+        outcome = stub[case_id]
+        expected = case["expected"]
+        provider_backed = bool(
+            expected["human_answerable"]
+            and outcome.status == "ANSWERED"
+        )
+        outcomes[case_id] = replace(
+            outcome,
+            provenance_execution_mode="REAL_MODEL",
+            provenance_source="test-agent-trajectory-runner-v1",
+            provider_backed=provider_backed,
+            provider_attempt_count=1 if provider_backed else 0,
+            model_call_count=1 if provider_backed else 0,
+            provider_cost_micro_usd=100 if provider_backed else 0,
+            latency_ms=100 if provider_backed else 10,
+            queue_ms=5,
+            active_execution_ms=90 if provider_backed else 5,
+            human_reviewed=expected["human_answerable"],
+            human_answer_quality_pass=(
+                True if expected["human_answerable"] else None
+            ),
+            human_action_clarity_pass=(
+                True
+                if expected["required_action_kinds"]
+                else None
+            ),
+            trajectory=_with_query_references(
+                case,
+                outcome.trajectory,
+            ),
+        )
+    return outcomes
+
+
+def _build_real_agent_eval(
+    *,
+    release_id: str,
+    git_sha: str,
+    generated_at: str,
+) -> dict:
+    from eval.agent_trajectory_eval import (
+        AGENT_TRAJECTORY_DATASET,
+        build_agent_trajectory_baseline_signoff,
+    )
+    from eval.readonly_inquiry_eval import (
+        build_readonly_inquiry_eval_run,
+        evaluate_readonly_inquiry_cases,
+        load_readonly_inquiry_eval_dataset,
+        verify_readonly_inquiry_eval_run,
+    )
+
+    dataset = load_readonly_inquiry_eval_dataset(
+        ROOT / "data" / "golden" / AGENT_TRAJECTORY_DATASET
+    )
+    manifest = dict(dataset.manifest)
+    manifest["release_id"] = release_id
+    dataset = replace(dataset, manifest=manifest)
+    authorization = {
+        "confirmed_at": "2026-12-30T15:25:23+08:00",
+        "confirmed_by": "Francis",
+        "cost_limit_micro_usd": 100_000,
+    }
+    report = evaluate_readonly_inquiry_cases(
+        dataset,
+        _agent_real_outcomes(dataset),
+        execution_mode="REAL_MODEL",
+        cost_authorization=authorization,
+    )
+    payload = build_readonly_inquiry_eval_run(
+        dataset,
+        report,
+        run_identity={
+            "git_sha": git_sha,
+            "source_tree_sha256": "e" * 64,
+            "worktree_dirty": False,
+            "release_id": release_id,
+            "environment": "isolated-test",
+            "hardware_profile": "test",
+            "python_version": "3.11",
+            **dataset.manifest["contract_identity"],
+        },
+        generated_at=generated_at,
+        cost_authorization=authorization,
+    )
+    verify_readonly_inquiry_eval_run(payload)
+    return {
+        "payload": payload,
+        "signoff": build_agent_trajectory_baseline_signoff(
+            payload,
+            reviewer="Francis",
+            reviewed_at="2026-12-30T16:34:07+08:00",
+        ),
+    }
+
+
+def _build_fault_injected_eval(
+    *,
+    release_id: str,
+    git_sha: str,
+    generated_at: str,
+) -> dict:
+    from eval.agent_trajectory_eval import (
+        AGENT_FAULT_INJECTED_DATASET,
+    )
+    from eval.agent_trajectory_faults import (
+        build_fault_injected_outcomes,
+    )
+    from eval.readonly_inquiry_eval import (
+        build_readonly_inquiry_eval_run,
+        evaluate_readonly_inquiry_cases,
+        load_readonly_inquiry_eval_dataset,
+        verify_readonly_inquiry_eval_run,
+    )
+
+    dataset = load_readonly_inquiry_eval_dataset(
+        ROOT / "data" / "golden" / AGENT_FAULT_INJECTED_DATASET
+    )
+    manifest = dict(dataset.manifest)
+    manifest["release_id"] = release_id
+    manifest["owner_status"] = "SIGNED_OFF"
+    manifest["signed_off_at"] = "2026-12-30T14:00:00+08:00"
+    dataset = replace(dataset, manifest=manifest)
+    report = evaluate_readonly_inquiry_cases(
+        dataset,
+        build_fault_injected_outcomes(dataset),
+        execution_mode="FAULT_INJECTED",
+    )
+    payload = build_readonly_inquiry_eval_run(
+        dataset,
+        report,
+        run_identity={
+            "git_sha": git_sha,
+            "source_tree_sha256": "e" * 64,
+            "worktree_dirty": False,
+            "release_id": release_id,
+            "environment": "isolated-test",
+            "hardware_profile": "test",
+            "python_version": "3.11",
+            **dataset.manifest["contract_identity"],
+        },
+        generated_at=generated_at,
+        cost_authorization=None,
+    )
+    verify_readonly_inquiry_eval_run(payload)
+    return payload
+
+
+def build_isolated_agent_trajectory_release_evidence(
+    root: Path,
+    *,
+    release_id: str = RELEASE_ID,
+    golden_dir: Path | None = None,
+    agent_git_sha: str = "b" * 40,
+) -> dict[str, Path]:
+    from eval.agent_trajectory_eval import (
+        build_agent_trajectory_baseline_diff,
+    )
+
+    runtime = _runtime()
+    common_root = root / "common"
+    common_root.mkdir(parents=True, exist_ok=True)
+    common = build_isolated_release_evidence(
+        common_root,
+        release_id=release_id,
+        golden_dir=golden_dir,
+        explain_git_sha=agent_git_sha,
+    )
+    current = _build_real_agent_eval(
+        release_id=release_id,
+        git_sha=agent_git_sha,
+        generated_at="2026-12-30T16:00:00+08:00",
+    )
+    baseline_release_id = "rel_vp_" + "c" * 24
+    baseline = _build_real_agent_eval(
+        release_id=baseline_release_id,
+        git_sha="a" * 40,
+        generated_at="2026-12-30T15:00:00+08:00",
+    )
+    fault = _build_fault_injected_eval(
+        release_id=release_id,
+        git_sha=agent_git_sha,
+        generated_at="2026-12-30T16:05:00+08:00",
+    )
+    eval_path = root / "agent-trajectory-real-eval.json"
+    signoff_path = root / "agent-trajectory-signoff.json"
+    fault_path = root / "agent-fault-injected-eval.json"
+    baseline_path = root / "agent-trajectory-baseline-eval.json"
+    baseline_signoff_path = root / "agent-trajectory-baseline-signoff.json"
+    diff_path = root / "agent-trajectory-baseline-diff.json"
+    _write_json(eval_path, current["payload"])
+    _write_json(signoff_path, current["signoff"])
+    _write_json(fault_path, fault)
+    _write_json(baseline_path, baseline["payload"])
+    _write_json(
+        baseline_signoff_path,
+        baseline["signoff"],
+    )
+    diff = build_agent_trajectory_baseline_diff(
+        current["payload"],
+        current["signoff"],
+        baseline["payload"],
+        baseline["signoff"],
+        generated_by="Francis",
+        generated_at="2026-12-30T16:35:00+08:00",
+    )
+    _write_json(diff_path, diff)
+    human_signoff_path = root / "agent-release-signoff.json"
+    _write_json(
+        human_signoff_path,
+        {
+            "schema_version": (
+                "versioned-agent-trajectory-release-signoff-v1"
+            ),
+            "evidence_profile": "AGENT_TRAJECTORY_EVAL",
+            "decision": "APPROVED",
+            "release_id": release_id,
+            "probability_algorithm_version": (
+                runtime.probability_algorithm_version
+            ),
+            "probability_parameter_version": (
+                runtime.probability_parameter_version
+            ),
+            "report_explain_contract_version": (
+                runtime.report_explain_contract_version
+            ),
+            "signed_by": "Francis",
+            "signed_at": "2026-12-30T16:40:00+08:00",
+            "evidence_sha256": {
+                "algorithm_golden": _sha256(
+                    common["algorithm_golden"]
+                    / "manifest.json"
+                ),
+                "distribution_gate": _sha256(
+                    common["distribution_gate"]
+                ),
+                "agent_trajectory_eval": _sha256(
+                    eval_path
+                ),
+                "agent_trajectory_signoff": _sha256(
+                    signoff_path
+                ),
+                "fault_injected_eval": _sha256(
+                    fault_path
+                ),
+                "baseline_eval": _sha256(baseline_path),
+                "baseline_signoff": _sha256(
+                    baseline_signoff_path
+                ),
+                "baseline_diff": _sha256(diff_path),
+            },
+        },
+    )
+    return {
+        "algorithm_golden": common["algorithm_golden"],
+        "distribution_gate": common["distribution_gate"],
+        "agent_trajectory_eval": eval_path,
+        "agent_trajectory_signoff": signoff_path,
+        "fault_injected_eval": fault_path,
+        "baseline_eval": baseline_path,
+        "baseline_signoff": baseline_signoff_path,
+        "baseline_diff": diff_path,
+        "human_signoff": human_signoff_path,
+    }
+
+
 class VersionedReleaseEvidenceTests(unittest.TestCase):
     def test_release_manifest_id_is_content_addressed(self):
         from eval.versioned_release import (
@@ -623,6 +958,302 @@ class VersionedReleaseEvidenceTests(unittest.TestCase):
                 "signoff evidence hashes",
             ):
                 validate_readonly_inquiry_activation_evidence(
+                    release_id=RELEASE_ID,
+                    runtime=runtime,
+                    **evidence,
+                )
+
+    def test_matching_agent_trajectory_evidence_passes_activation_gate(
+        self,
+    ):
+        from eval.versioned_release import (
+            validate_agent_trajectory_activation_evidence,
+        )
+
+        runtime = _runtime()
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = (
+                build_isolated_agent_trajectory_release_evidence(
+                    Path(directory)
+                )
+            )
+            activation = (
+                validate_agent_trajectory_activation_evidence(
+                    release_id=RELEASE_ID,
+                    runtime=runtime,
+                    **evidence,
+                )
+            )
+
+        self.assertEqual(
+            activation.evidence_profile,
+            "AGENT_TRAJECTORY_EVAL",
+        )
+        self.assertEqual(
+            {ref.kind for ref in activation.refs},
+            {
+                "ALGORITHM_GOLDEN",
+                "DISTRIBUTION_GATE",
+                "AGENT_TRAJECTORY_EVAL",
+                "HUMAN_SIGNOFF",
+            },
+        )
+        trajectory = next(
+            ref
+            for ref in activation.refs
+            if ref.kind == "AGENT_TRAJECTORY_EVAL"
+        )
+        self.assertEqual(
+            trajectory.identity["fault_eval"][
+                "execution_mode"
+            ],
+            "FAULT_INJECTED",
+        )
+        self.assertEqual(
+            trajectory.identity["fault_eval"][
+                "recovery_passed_count"
+            ],
+            11,
+        )
+        self.assertEqual(
+            trajectory.identity["baseline_diff"][
+                "case_regressions"
+            ],
+            [],
+        )
+
+    def test_agent_trajectory_activation_fails_closed(self):
+        from app.run_lifecycle.trajectory import (
+            _execution_document,
+            _semantic_document,
+            sha256_json,
+        )
+        from eval.eval_run import finalize_eval_run
+        from eval.versioned_release import (
+            VersionedReleaseEvidenceError,
+            validate_agent_trajectory_activation_evidence,
+        )
+
+        runtime = _runtime()
+
+        def rehashed(payload: dict) -> dict:
+            payload.pop("eval_run_id", None)
+            payload.pop("result_sha256", None)
+            return finalize_eval_run(payload)
+
+        def rehash_trajectory(
+            trajectory: dict,
+        ) -> dict:
+            trajectory["trajectory_semantic_sha256"] = (
+                sha256_json(_semantic_document(trajectory))
+            )
+            trajectory["trajectory_execution_sha256"] = (
+                sha256_json(_execution_document(trajectory))
+            )
+            return trajectory
+
+        def first_search_step(
+            payload: dict,
+        ) -> tuple[dict, dict]:
+            for row in payload["case_results"]:
+                trajectory = row["outcome"]["trajectory"]
+                if not isinstance(trajectory, dict):
+                    continue
+                for step in trajectory["steps"]:
+                    if (
+                        step.get("tool_name")
+                        == "search_bound_policy"
+                    ):
+                        return trajectory, step
+            raise AssertionError(
+                "agent dataset has no search_bound_policy step"
+            )
+
+        def clear_query_references(
+            payload: dict,
+        ) -> dict:
+            trajectory, step = first_search_step(payload)
+            summary = step["argument_summary"]
+            query = summary["query"]
+            query["query_ref"] = ""
+            query["replay_ref"] = ""
+            step["argument_ref"] = ""
+            step["replay_ref"] = ""
+            step["input_refs"] = []
+            step["argument_digest"] = sha256_json(summary)
+            rehash_trajectory(trajectory)
+            return rehashed(payload)
+
+        def stale_query_reference(
+            payload: dict,
+        ) -> dict:
+            trajectory, step = first_search_step(payload)
+            summary = step["argument_summary"]
+            query = summary["query"]
+            query["query_ref"] = "run:stale:user"
+            query["replay_ref"] = "run:stale:user"
+            step["argument_ref"] = "run:stale:user"
+            step["replay_ref"] = "run:stale:user"
+            step["input_refs"] = ["run:stale:user"]
+            step["argument_digest"] = sha256_json(summary)
+            rehash_trajectory(trajectory)
+            return rehashed(payload)
+
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = (
+                build_isolated_agent_trajectory_release_evidence(
+                    Path(directory)
+                )
+            )
+            cases = (
+                (
+                    "contract_stub",
+                    evidence["agent_trajectory_eval"],
+                    lambda payload: rehashed({
+                        **payload,
+                        "execution": {
+                            **payload["execution"],
+                            "execution_mode": "CONTRACT_STUB",
+                        },
+                    }),
+                ),
+                (
+                    "unsigned_dataset",
+                    evidence["agent_trajectory_eval"],
+                    lambda payload: rehashed({
+                        **payload,
+                        "dataset": {
+                            **payload["dataset"],
+                            "owner_status": "PENDING_SIGNOFF",
+                            "signed_off_at": None,
+                        },
+                    }),
+                ),
+                (
+                    "unconfirmed_cost",
+                    evidence["agent_trajectory_eval"],
+                    lambda payload: rehashed({
+                        **payload,
+                        "cost_authorization": None,
+                    }),
+                ),
+                (
+                    "tampered_metrics",
+                    evidence["agent_trajectory_eval"],
+                    lambda payload: rehashed({
+                        **payload,
+                        "metrics": {
+                            **payload["metrics"],
+                            "case_passed_count": 0,
+                        },
+                    }),
+                ),
+                (
+                    "missing_query_references",
+                    evidence["agent_trajectory_eval"],
+                    clear_query_references,
+                    "query reference",
+                ),
+                (
+                    "stale_query_reference",
+                    evidence["agent_trajectory_eval"],
+                    stale_query_reference,
+                    "stale query",
+                ),
+                (
+                    "unsigned_fault_dataset",
+                    evidence["fault_injected_eval"],
+                    lambda payload: rehashed({
+                        **payload,
+                        "dataset": {
+                            **payload["dataset"],
+                            "owner_status": "PENDING_SIGNOFF",
+                            "signed_off_at": None,
+                        },
+                    }),
+                ),
+                (
+                    "tampered_baseline_diff",
+                    evidence["baseline_diff"],
+                    lambda payload: {
+                        **payload,
+                        "metric_deltas": {
+                            **payload["metric_deltas"],
+                            "case_pass_rate": {
+                                "baseline": 1.0,
+                                "current": 1.0,
+                                "delta": 1.0,
+                            },
+                        },
+                    },
+                    "baseline diff",
+                ),
+            )
+            for name, path, mutate, *regex in cases:
+                with self.subTest(name=name):
+                    original = path.read_bytes()
+                    try:
+                        payload = json.loads(
+                            original.decode("utf-8")
+                        )
+                        mutated = mutate(payload)
+                        if (
+                            name == "tampered_baseline_diff"
+                            and isinstance(mutated, dict)
+                        ):
+                            content = {
+                                key: value
+                                for key, value in mutated.items()
+                                if key != "diff_sha256"
+                            }
+                            mutated["diff_sha256"] = sha256_json(
+                                content
+                            )
+                        _write_json(path, mutated)
+                        if regex:
+                            with self.assertRaisesRegex(
+                                VersionedReleaseEvidenceError,
+                                regex[0],
+                            ):
+                                validate_agent_trajectory_activation_evidence(
+                                    release_id=RELEASE_ID,
+                                    runtime=runtime,
+                                    **evidence,
+                                )
+                        else:
+                            with self.assertRaises(
+                                VersionedReleaseEvidenceError
+                            ):
+                                validate_agent_trajectory_activation_evidence(
+                                    release_id=RELEASE_ID,
+                                    runtime=runtime,
+                                    **evidence,
+                                )
+                    finally:
+                        path.write_bytes(original)
+
+            with self.assertRaisesRegex(
+                VersionedReleaseEvidenceError,
+                "release_id",
+            ):
+                validate_agent_trajectory_activation_evidence(
+                    release_id="rel_vp_" + "f" * 24,
+                    runtime=runtime,
+                    **evidence,
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = (
+                build_isolated_agent_trajectory_release_evidence(
+                    Path(directory),
+                    agent_git_sha="c" * 40,
+                )
+            )
+            with self.assertRaisesRegex(
+                VersionedReleaseEvidenceError,
+                "git_sha",
+            ):
+                validate_agent_trajectory_activation_evidence(
                     release_id=RELEASE_ID,
                     runtime=runtime,
                     **evidence,

@@ -24,6 +24,7 @@ for path in (
         sys.path.insert(0, str(path))
 
 from manage_versioned_release import (  # noqa: E402
+    activate_agent_trajectory_release,
     activate_readonly_inquiry_release,
     activate_versioned_release,
     prepare_versioned_release,
@@ -32,6 +33,7 @@ from manage_versioned_release import (  # noqa: E402
 )
 from run_lifecycle_support import RunLifecyclePostgresTest  # noqa: E402
 from test_versioned_release import (  # noqa: E402
+    build_isolated_agent_trajectory_release_evidence,
     build_isolated_readonly_release_evidence,
     build_isolated_release_evidence,
 )
@@ -336,6 +338,35 @@ class VersionedReleaseOperationIntegrationTests(
         await persist_eval_run(self.dsn, eval_payload)
         return evidence
 
+    async def _persist_isolated_agent_release_evidence(
+        self,
+        *,
+        root: Path,
+        release_id: str,
+        golden_dir: Path,
+        agent_git_sha: str,
+        persist_fault: bool = True,
+    ) -> dict[str, Path]:
+        from eval.eval_run import persist_eval_run
+
+        evidence = (
+            build_isolated_agent_trajectory_release_evidence(
+                root,
+                release_id=release_id,
+                golden_dir=golden_dir,
+                agent_git_sha=agent_git_sha,
+            )
+        )
+        keys = ["agent_trajectory_eval"]
+        if persist_fault:
+            keys.append("fault_injected_eval")
+        for key in keys:
+            payload = json.loads(
+                evidence[key].read_text(encoding="utf-8")
+            )
+            await persist_eval_run(self.dsn, payload)
+        return evidence
+
     async def test_prepare_fail_closed_activate_and_rollback(self):
         from eval.eval_run import persist_eval_run
 
@@ -462,8 +493,16 @@ class VersionedReleaseOperationIntegrationTests(
                 target_release_id,
             )
             self.assertEqual(
+                activated["evidence_profile"],
+                "REPORT_EXPLAIN",
+            )
+            self.assertEqual(
                 release_status(self.dsn)["active_release_id"],
                 target_release_id,
+            )
+            self.assertEqual(
+                release_status(self.dsn)["evidence_profile"],
+                "REPORT_EXPLAIN",
             )
 
             rolled_back = rollback_versioned_release(
@@ -582,6 +621,10 @@ class VersionedReleaseOperationIntegrationTests(
                 release_status(self.dsn)["active_release_id"],
                 target_release_id,
             )
+            self.assertEqual(
+                release_status(self.dsn)["evidence_profile"],
+                "READONLY_INQUIRY",
+            )
             self.assertIn(
                 "READONLY_INQUIRY_EVAL",
                 {
@@ -598,6 +641,171 @@ class VersionedReleaseOperationIntegrationTests(
             self.assertEqual(
                 rolled_back["release_id"],
                 base_release_id,
+            )
+
+    async def test_agent_trajectory_activate_dry_run_and_rollback(self):
+        base_release_id = await self._seed_base_llm_release(
+            release_id="rel-agent-trajectory-base",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            golden_dir = (
+                root / "history-probability-hunan-2025-v0.1.1"
+            )
+            shutil.copytree(
+                ROOT
+                / "data"
+                / "golden"
+                / "history-probability-hunan-2025-v0.1.1-draft",
+                golden_dir,
+            )
+            manifest_path = golden_dir / "manifest.json"
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8")
+            )
+            manifest["dataset_version"] = golden_dir.name
+            manifest["owner_status"] = "SIGNED_OFF"
+            manifest["signed_off_at"] = (
+                "2026-12-25T18:00:00+08:00"
+            )
+            manifest_path.write_text(
+                json.dumps(
+                    manifest,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            prepared = prepare_versioned_release(
+                self.dsn,
+                base_release_id=base_release_id,
+                actor="Francis-test",
+                algorithm_golden=golden_dir,
+            )
+            target_release_id = prepared["release_id"]
+            evidence = (
+                await self._persist_isolated_agent_release_evidence(
+                    root=root,
+                    release_id=target_release_id,
+                    golden_dir=golden_dir,
+                    agent_git_sha="b" * 40,
+                    persist_fault=False,
+                )
+            )
+            with self.assertRaisesRegex(
+                ValueError,
+                "fault-injected evaluation is not persisted",
+            ):
+                activate_agent_trajectory_release(
+                    self.dsn,
+                    release_id=target_release_id,
+                    actor="Francis-test",
+                    dry_run=True,
+                    **evidence,
+                )
+            from eval.eval_run import persist_eval_run
+
+            fault_payload = json.loads(
+                evidence["fault_injected_eval"].read_text(
+                    encoding="utf-8"
+                )
+            )
+            await persist_eval_run(self.dsn, fault_payload)
+
+            dry_run = activate_agent_trajectory_release(
+                self.dsn,
+                release_id=target_release_id,
+                actor="Francis-test",
+                dry_run=True,
+                **evidence,
+            )
+            self.assertEqual(dry_run["action"], "VALIDATE")
+            self.assertTrue(dry_run["dry_run"])
+            self.assertTrue(dry_run["would_apply"])
+            self.assertEqual(
+                dry_run["evidence_profile"],
+                "AGENT_TRAJECTORY_EVAL",
+            )
+            self.assertEqual(
+                release_status(self.dsn)["active_release_id"],
+                base_release_id,
+            )
+            conn = await self._connect()
+            try:
+                target_status = await (
+                    await conn.execute(
+                        """
+                        SELECT status
+                        FROM release
+                        WHERE release_id = %s
+                        """,
+                        (target_release_id,),
+                    )
+                ).fetchone()
+            finally:
+                await conn.close()
+            self.assertEqual(target_status["status"], "STAGING")
+
+            activated = activate_agent_trajectory_release(
+                self.dsn,
+                release_id=target_release_id,
+                actor="Francis-test",
+                **evidence,
+            )
+            self.assertEqual(
+                activated["evidence_profile"],
+                "AGENT_TRAJECTORY_EVAL",
+            )
+            self.assertIn(
+                "AGENT_TRAJECTORY_EVAL",
+                {
+                    ref["kind"]
+                    for ref in activated["evidence_refs"]
+                },
+            )
+            active = release_status(self.dsn)
+            self.assertEqual(
+                active["active_release_id"],
+                target_release_id,
+            )
+            self.assertEqual(
+                active["evidence_profile"],
+                "AGENT_TRAJECTORY_EVAL",
+            )
+
+            replayed = activate_agent_trajectory_release(
+                self.dsn,
+                release_id=target_release_id,
+                actor="Francis-test",
+                dry_run=True,
+                **evidence,
+            )
+            self.assertTrue(replayed["replayed"])
+            self.assertFalse(replayed["would_apply"])
+            self.assertEqual(
+                replayed["evidence_profile"],
+                "AGENT_TRAJECTORY_EVAL",
+            )
+
+            rolled_back = rollback_versioned_release(
+                self.dsn,
+                actor="Francis-test",
+                reason="agent trajectory rollback drill",
+            )
+            self.assertEqual(
+                rolled_back["release_id"],
+                base_release_id,
+            )
+            rolled_back_status = release_status(self.dsn)
+            self.assertEqual(
+                rolled_back_status["active_release_id"],
+                base_release_id,
+            )
+            self.assertEqual(
+                rolled_back_status["evidence_profile"],
+                "LEGACY_UNVERSIONED",
             )
 
     async def test_policy_snapshot_prepare_activate_and_rollback(self):

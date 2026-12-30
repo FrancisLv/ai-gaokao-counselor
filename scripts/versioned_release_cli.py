@@ -10,6 +10,7 @@ import sys
 import psycopg
 
 from manage_versioned_release import (
+    activate_agent_trajectory_release,
     activate_readonly_inquiry_release,
     activate_versioned_release,
     prepare_versioned_release,
@@ -92,6 +93,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         required=True,
     )
+    activate.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只读校验证据与目标 release，不写入任何状态",
+    )
 
     activate_readonly = subparsers.add_parser(
         "activate-readonly-inquiry",
@@ -121,6 +127,72 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--human-signoff",
         type=Path,
         required=True,
+    )
+    activate_readonly.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只读校验证据与目标 release，不写入任何状态",
+    )
+
+    activate_agent = subparsers.add_parser(
+        "activate-agent-trajectory-eval",
+        help=(
+            "校验 Agent 轨迹、故障恢复与基线 diff 证据后"
+            "发布并切换到目标 release"
+        ),
+    )
+    activate_agent.add_argument("--dsn", required=True)
+    activate_agent.add_argument("--release-id", required=True)
+    activate_agent.add_argument("--actor", required=True)
+    activate_agent.add_argument(
+        "--algorithm-golden",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--distribution-gate",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--agent-trajectory-eval",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--agent-trajectory-signoff",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--fault-injected-eval",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--baseline-eval",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--baseline-signoff",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--baseline-diff",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--human-signoff",
+        type=Path,
+        required=True,
+    )
+    activate_agent.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只读校验证据与目标 release，不写入任何状态",
     )
 
     rollback = subparsers.add_parser(
@@ -171,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
                 report_explain_eval=args.report_explain_eval,
                 real_model_baseline=args.real_model_baseline,
                 human_signoff=args.human_signoff,
+                dry_run=args.dry_run,
             )
         elif args.command == "activate-readonly-inquiry":
             result = activate_readonly_inquiry_release(
@@ -181,6 +254,27 @@ def main(argv: list[str] | None = None) -> int:
                 distribution_gate=args.distribution_gate,
                 readonly_inquiry_eval=args.readonly_inquiry_eval,
                 human_signoff=args.human_signoff,
+                dry_run=args.dry_run,
+            )
+        elif args.command == "activate-agent-trajectory-eval":
+            result = activate_agent_trajectory_release(
+                args.dsn,
+                release_id=args.release_id,
+                actor=args.actor,
+                algorithm_golden=args.algorithm_golden,
+                distribution_gate=args.distribution_gate,
+                agent_trajectory_eval=(
+                    args.agent_trajectory_eval
+                ),
+                agent_trajectory_signoff=(
+                    args.agent_trajectory_signoff
+                ),
+                fault_injected_eval=args.fault_injected_eval,
+                baseline_eval=args.baseline_eval,
+                baseline_signoff=args.baseline_signoff,
+                baseline_diff=args.baseline_diff,
+                human_signoff=args.human_signoff,
+                dry_run=args.dry_run,
             )
         elif args.command == "rollback":
             result = rollback_versioned_release(

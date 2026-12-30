@@ -372,3 +372,10 @@ data/golden/
   `agent-trajectory-v1` 并随 outcome 输出；同一评测 CLI 可通过
   `--review-output` 生成中文人工审阅稿，并在全部费用、人工审阅与基线条件
   满足后通过 `--baseline-signoff-output` 生成签核文件。
+- 未来 FR-28 release 已增加 `AGENT_TRAJECTORY_EVAL` 证据配置和
+  `activate-agent-trajectory-eval` 入口：同时校验主集真实模型 EvalRun、
+  故障注入恢复 EvalRun、费用确认、当前与上一基线签核、可复算
+  `agent-trajectory-baseline-diff-v1`、查询引用与发布人工签核；两个 EvalRun
+  必须已持久化，且与分布门禁使用相同干净 Git 身份。旧 `REPORT_EXPLAIN` 与
+  `READONLY_INQUIRY` 配置保持兼容；状态查询返回 `evidence_profile`，
+  activation 支持无写入 dry-run。

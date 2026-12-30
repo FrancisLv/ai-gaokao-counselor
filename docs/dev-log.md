@@ -20252,3 +20252,63 @@ release 创建 STAGING 副本并完成 39 条 Agent 轨迹真实模型评测；�
 - #155 的数据集签核、真实模型评测、人工审阅与基线签核条件全部满足；
 - active release 仍为 `rel_vp_235c2554254305a01f673ece`，目标
   `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`，未执行激活。
+
+## 604. 接入未来 FR-28 release 的 Agent 轨迹发布门禁（#156）
+
+**日期与范围**：2026-12-30。新增独立 `AGENT_TRAJECTORY_EVAL` 激活证据配置，
+把已签核 Agent 轨迹主集、故障注入恢复、费用确认、当前/上一基线签核和基线
+diff 接入未来 FR-28 release 激活。本轮不调用模型，不修改当前 active release、
+历史 release 或既有签核产物。
+
+### 实现
+
+- `eval/versioned_release.py` 新增 `AGENT_TRAJECTORY_EVAL` 证据类型和激活校验：
+  - 主集必须是目标 release 的已签核 `agent-trajectory-eval-run-v1` 真实模型
+    结果，`hard_gate=PASS`、`release_gate=PASS`、
+    `authoritative_quality=true`，全部案例和人工审阅通过，费用已确认且不超过
+    上限；
+  - 故障注入结果必须绑定同一目标 release、当前契约和干净 Git 身份，故障数据集
+    已签核，`execution_mode=FAULT_INJECTED`、恢复用例不少于 11 条且全通过、
+    `authoritative_quality=false`，不得包含 provider 调用或费用；
+  - 主集每次 `search_bound_policy` 必须保留同 run、可解析的
+    `query_ref/replay_ref` 与参数摘要；缺失、过期、跨 release、脏工作树和篡改
+    摘要均失败关闭；
+  - 当前与上一基线均须通过
+    `agent-trajectory-baseline-signoff-v1`，并由
+    `agent-trajectory-baseline-diff-v1` 从两份 EvalRun 实时复算指标变化、
+    案例回退/改善及新增/移除案例；改写任意 delta 或摘要都会失败关闭；
+  - `versioned-agent-trajectory-release-signoff-v1` 人工发布签核同时绑定算法
+    golden、分布门禁、主集 EvalRun、当前签核、故障 EvalRun、上一基线
+    EvalRun/签核和基线 diff 的文件 SHA-256。
+- 主集与故障 EvalRun 均校验已持久化到 `eval_run_record`；两者必须与分布门禁
+  使用相同非全零 Git SHA。profile 在 operation 中仍只写单一
+  `AGENT_TRAJECTORY_EVAL` 类型，故障与基线 diff 身份嵌套在该证据身份中。
+- `scripts/versioned_release_cli.py` 新增
+  `activate-agent-trajectory-eval`；全部 activation 入口增加 `--dry-run`，只读
+  校验并返回 `action=VALIDATE`、`evidence_profile` 和 `would_apply`，不写
+  `PUBLISH/ACTIVATE`。Makefile 新增
+  `versioned-release-activate-agent-trajectory`，既有目标同步支持 `DRY_RUN=1`。
+- `release_status` 新增 active release 的 `evidence_profile`：根据该 release
+  最近一次 `ACTIVATE` 证据推导；无激活记录的旧 release 返回
+  `LEGACY_UNVERSIONED`。`REPORT_EXPLAIN` 与 `READONLY_INQUIRY` 配置及历史
+  回滚保持兼容。
+- 新增 ADR-0134，并更新版本化 release Runbook、只读查询评测契约和
+  `gap-analysis.md`。
+
+### 验证
+
+- `make py-check` 通过；
+- `make py-test` 通过：Orchestrator 869 项（379 项需外部库跳过）、
+  scripts 838 项（51 项需外部库跳过）；
+- 隔离测试库 `ai_gaokao_ticket2_test` 的版本化 release 集成回归 6/6 通过：
+  - `AGENT_TRAJECTORY_EVAL` dry-run 不写操作账本、目标保持 `STAGING`；
+  - 正式激活写入 `PUBLISH/ACTIVATE`，状态返回
+    `evidence_profile=AGENT_TRAJECTORY_EVAL`；
+  - 重放激活返回 `would_apply=false`，回滚恢复基础 release；
+  - 原 `REPORT_EXPLAIN`、`READONLY_INQUIRY`、政策快照与规则复制回归无回退；
+- 额外使用既有已签核 r3 EvalRun
+  `eval_b09f9cb0671a03e3a4493054b3a15b4d5f47b070e5a7d948590a0fb1ce5e7208`
+  校验新主集门禁通过，确认查询引用、人工审阅、费用和当前契约口径与真实产物
+  兼容。
+
+本轮未对验收库执行任何 `PUBLISH/ACTIVATE/ROLLBACK`，当前 active release 不变。

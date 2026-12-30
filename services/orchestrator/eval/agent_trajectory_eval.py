@@ -24,6 +24,9 @@ AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION = (
 AGENT_TRAJECTORY_BASELINE_SIGNOFF_SCHEMA_VERSION = (
     "agent-trajectory-baseline-signoff-v1"
 )
+AGENT_TRAJECTORY_BASELINE_DIFF_SCHEMA_VERSION = (
+    "agent-trajectory-baseline-diff-v1"
+)
 AGENT_TRAJECTORY_DATASET_V010 = (
     "agent-trajectory-hunan-2025-v0.1.0-draft"
 )
@@ -1335,6 +1338,7 @@ def verify_agent_trajectory_baseline_signoff(
         != eval_run.get("eval_run_id")
         or payload.get("eval_run_result_sha256")
         != eval_run.get("result_sha256")
+        or payload.get("hard_gate_status") != "PASS"
         or payload.get("authoritative_quality") is not True
         or payload.get("release_gate_status") != "PASS"
     ):
@@ -1349,4 +1353,321 @@ def verify_agent_trajectory_baseline_signoff(
     if payload.get("signoff_sha256") != expected:
         raise ValueError(
             "trajectory baseline signoff hash is invalid"
+        )
+    dataset = _mapping(eval_run.get("dataset"))
+    metrics = _mapping(eval_run.get("metrics"))
+    if (
+        payload.get("release_id") != eval_run.get("release_id")
+        or payload.get("dataset_version")
+        != dataset.get("version")
+        or payload.get("dataset_sha256")
+        != dataset.get("sha256")
+        or payload.get("human_answerable_case_count")
+        != metrics.get("human_answerable_case_count")
+        or payload.get("human_reviewed_count")
+        != metrics.get("human_reviewed_count")
+        or payload.get("human_usefulness_rate")
+        != metrics.get("human_usefulness_rate")
+    ):
+        raise ValueError(
+            "trajectory baseline signoff summary is invalid"
+        )
+    reviewer = str(payload.get("reviewer") or "").strip()
+    reviewed_at = str(payload.get("reviewed_at") or "").strip()
+    try:
+        reviewed_time = datetime.fromisoformat(reviewed_at)
+    except ValueError as exc:
+        raise ValueError(
+            "trajectory baseline signoff reviewed_at is invalid"
+        ) from exc
+    if not reviewer or reviewed_time.tzinfo is None:
+        raise ValueError(
+            "trajectory baseline signoff reviewer is invalid"
+        )
+
+
+def _trajectory_eval_identity(
+    eval_run: Mapping[str, Any],
+    signoff: Mapping[str, Any],
+) -> dict[str, Any]:
+    dataset = _mapping(eval_run.get("dataset"))
+    code_identity = _mapping(eval_run.get("code_identity"))
+    return {
+        "release_id": str(eval_run.get("release_id") or ""),
+        "dataset_version": str(dataset.get("version") or ""),
+        "dataset_sha256": str(dataset.get("sha256") or ""),
+        "eval_run_id": str(eval_run.get("eval_run_id") or ""),
+        "result_sha256": str(
+            eval_run.get("result_sha256") or ""
+        ),
+        "git_sha": str(
+            code_identity.get("git_sha") or ""
+        ),
+        "signoff_sha256": str(
+            signoff.get("signoff_sha256") or ""
+        ),
+        "reviewer": str(signoff.get("reviewer") or ""),
+        "reviewed_at": str(signoff.get("reviewed_at") or ""),
+    }
+
+
+def _validated_baseline_eval(
+    eval_run: Mapping[str, Any],
+    signoff: Mapping[str, Any],
+    *,
+    label: str,
+) -> None:
+    from eval.eval_run import verify_eval_run
+
+    try:
+        verify_eval_run(dict(eval_run))
+    except ValueError as exc:
+        raise ValueError(
+            f"{label} EvalRun integrity is invalid"
+        ) from exc
+    dataset = _mapping(eval_run.get("dataset"))
+    execution = _mapping(eval_run.get("execution"))
+    if (
+        eval_run.get("schema_version")
+        != AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION
+        or execution.get("execution_mode") != "REAL_MODEL"
+        or dataset.get("owner_status") != "SIGNED_OFF"
+        or eval_run.get("hard_gate_status") != "PASS"
+        or eval_run.get("release_gate_status") != "PASS"
+        or eval_run.get("authoritative_quality") is not True
+    ):
+        raise ValueError(f"{label} EvalRun is not eligible")
+    verify_agent_trajectory_baseline_signoff(
+        signoff,
+        eval_run=eval_run,
+    )
+
+
+def _numeric_metric(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    )
+
+
+def _metric_delta(baseline: Any, current: Any) -> int | float:
+    if isinstance(baseline, int) and isinstance(current, int):
+        return current - baseline
+    return float(current) - float(baseline)
+
+
+def _case_pass_map(
+    eval_run: Mapping[str, Any],
+    *,
+    label: str,
+) -> dict[str, bool]:
+    raw_results = eval_run.get("case_results")
+    if not isinstance(raw_results, list):
+        raise ValueError(f"{label} case_results is required")
+    passed: dict[str, bool] = {}
+    for row in raw_results:
+        if not isinstance(row, Mapping):
+            raise ValueError(
+                f"{label} case_results entry must be an object"
+            )
+        case_id = str(row.get("case_id") or "").strip()
+        row_passed = row.get("passed")
+        if (
+            not case_id
+            or case_id in passed
+            or not isinstance(row_passed, bool)
+        ):
+            raise ValueError(
+                f"{label} case result is invalid"
+            )
+        passed[case_id] = row_passed
+    return passed
+
+
+def _agent_trajectory_baseline_diff_content(
+    current_eval_run: Mapping[str, Any],
+    current_signoff: Mapping[str, Any],
+    baseline_eval_run: Mapping[str, Any],
+    baseline_signoff: Mapping[str, Any],
+    *,
+    generated_by: str,
+    generated_at: str,
+) -> dict[str, Any]:
+    generated_by_value = str(generated_by or "").strip()
+    if not generated_by_value:
+        raise ValueError("generated_by is required")
+    generated_at_value = str(generated_at or "").strip()
+    try:
+        generated_time = datetime.fromisoformat(
+            generated_at_value
+        )
+    except ValueError as exc:
+        raise ValueError(
+            "generated_at must be ISO-8601"
+        ) from exc
+    if generated_time.tzinfo is None:
+        raise ValueError("generated_at must include timezone")
+    _validated_baseline_eval(
+        current_eval_run,
+        current_signoff,
+        label="current trajectory",
+    )
+    _validated_baseline_eval(
+        baseline_eval_run,
+        baseline_signoff,
+        label="baseline trajectory",
+    )
+    if (
+        current_eval_run.get("eval_run_id")
+        == baseline_eval_run.get("eval_run_id")
+    ):
+        raise ValueError(
+            "baseline diff requires distinct EvalRuns"
+        )
+    current_metrics = _mapping(current_eval_run.get("metrics"))
+    baseline_metrics = _mapping(baseline_eval_run.get("metrics"))
+    metric_deltas: dict[str, dict[str, int | float]] = {}
+    for name in sorted(
+        set(current_metrics) | set(baseline_metrics)
+    ):
+        baseline_value = baseline_metrics.get(name)
+        current_value = current_metrics.get(name)
+        if not (
+            _numeric_metric(baseline_value)
+            and _numeric_metric(current_value)
+        ):
+            continue
+        metric_deltas[name] = {
+            "baseline": baseline_value,
+            "current": current_value,
+            "delta": _metric_delta(
+                baseline_value,
+                current_value,
+            ),
+        }
+    current_cases = _case_pass_map(
+        current_eval_run,
+        label="current trajectory",
+    )
+    baseline_cases = _case_pass_map(
+        baseline_eval_run,
+        label="baseline trajectory",
+    )
+    common_cases = set(current_cases) & set(baseline_cases)
+    return {
+        "schema_version": (
+            AGENT_TRAJECTORY_BASELINE_DIFF_SCHEMA_VERSION
+        ),
+        "current": _trajectory_eval_identity(
+            current_eval_run,
+            current_signoff,
+        ),
+        "baseline": _trajectory_eval_identity(
+            baseline_eval_run,
+            baseline_signoff,
+        ),
+        "gate_status": {
+            "current": {
+                "hard_gate_status": current_eval_run.get(
+                    "hard_gate_status"
+                ),
+                "release_gate_status": current_eval_run.get(
+                    "release_gate_status"
+                ),
+                "authoritative_quality": current_eval_run.get(
+                    "authoritative_quality"
+                ),
+            },
+            "baseline": {
+                "hard_gate_status": baseline_eval_run.get(
+                    "hard_gate_status"
+                ),
+                "release_gate_status": baseline_eval_run.get(
+                    "release_gate_status"
+                ),
+                "authoritative_quality": baseline_eval_run.get(
+                    "authoritative_quality"
+                ),
+            },
+        },
+        "metric_deltas": metric_deltas,
+        "case_regressions": sorted(
+            case_id
+            for case_id in common_cases
+            if baseline_cases[case_id]
+            and not current_cases[case_id]
+        ),
+        "case_improvements": sorted(
+            case_id
+            for case_id in common_cases
+            if not baseline_cases[case_id]
+            and current_cases[case_id]
+        ),
+        "added_case_ids": sorted(
+            set(current_cases) - set(baseline_cases)
+        ),
+        "removed_case_ids": sorted(
+            set(baseline_cases) - set(current_cases)
+        ),
+        "generated_by": generated_by_value,
+        "generated_at": generated_at_value,
+    }
+
+
+def build_agent_trajectory_baseline_diff(
+    current_eval_run: Mapping[str, Any],
+    current_signoff: Mapping[str, Any],
+    baseline_eval_run: Mapping[str, Any],
+    baseline_signoff: Mapping[str, Any],
+    *,
+    generated_by: str,
+    generated_at: str,
+) -> dict[str, Any]:
+    content = _agent_trajectory_baseline_diff_content(
+        current_eval_run,
+        current_signoff,
+        baseline_eval_run,
+        baseline_signoff,
+        generated_by=generated_by,
+        generated_at=generated_at,
+    )
+    return {
+        **content,
+        "diff_sha256": sha256_json(content),
+    }
+
+
+def verify_agent_trajectory_baseline_diff(
+    payload: Mapping[str, Any],
+    *,
+    current_eval_run: Mapping[str, Any],
+    current_signoff: Mapping[str, Any],
+    baseline_eval_run: Mapping[str, Any],
+    baseline_signoff: Mapping[str, Any],
+) -> None:
+    if (
+        not isinstance(payload, Mapping)
+        or payload.get("schema_version")
+        != AGENT_TRAJECTORY_BASELINE_DIFF_SCHEMA_VERSION
+    ):
+        raise ValueError(
+            "trajectory baseline diff schema is invalid"
+        )
+    expected = _agent_trajectory_baseline_diff_content(
+        current_eval_run,
+        current_signoff,
+        baseline_eval_run,
+        baseline_signoff,
+        generated_by=str(payload.get("generated_by") or ""),
+        generated_at=str(payload.get("generated_at") or ""),
+    )
+    expected_payload = {
+        **expected,
+        "diff_sha256": sha256_json(expected),
+    }
+    if payload.get("diff_sha256") != expected_payload[
+        "diff_sha256"
+    ] or dict(payload) != expected_payload:
+        raise ValueError(
+            "trajectory baseline diff does not match EvalRuns"
         )

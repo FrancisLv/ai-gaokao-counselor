@@ -94,6 +94,53 @@ class ManageVersionedReleaseTests(unittest.TestCase):
             "activate-readonly-inquiry",
         )
 
+    def test_activate_agent_trajectory_cli_requires_all_evidence_inputs(
+        self,
+    ):
+        required = [
+            "--dsn",
+            "unused-dsn",
+            "--release-id",
+            "rel_vp_" + "a" * 24,
+            "--actor",
+            "Francis",
+            "--algorithm-golden",
+            "/tmp/golden",
+            "--distribution-gate",
+            "/tmp/distribution.json",
+        ]
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                RELEASE.parse_args([
+                    "activate-agent-trajectory-eval",
+                    *required,
+                ])
+
+        args = RELEASE.parse_args([
+            "activate-agent-trajectory-eval",
+            *required,
+            "--agent-trajectory-eval",
+            "/tmp/agent-eval.json",
+            "--agent-trajectory-signoff",
+            "/tmp/agent-signoff.json",
+            "--fault-injected-eval",
+            "/tmp/fault-eval.json",
+            "--baseline-eval",
+            "/tmp/baseline-eval.json",
+            "--baseline-signoff",
+            "/tmp/baseline-signoff.json",
+            "--baseline-diff",
+            "/tmp/baseline-diff.json",
+            "--human-signoff",
+            "/tmp/release-signoff.json",
+            "--dry-run",
+        ])
+        self.assertEqual(
+            args.command,
+            "activate-agent-trajectory-eval",
+        )
+        self.assertTrue(args.dry_run)
+
     def test_prepare_uses_current_v3_runtime_defaults(self):
         args = RELEASE.parse_args([
             "prepare",

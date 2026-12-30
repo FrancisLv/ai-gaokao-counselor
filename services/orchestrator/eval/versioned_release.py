@@ -38,6 +38,14 @@ from eval.readonly_inquiry_eval import (
     verify_readonly_inquiry_eval_run,
 )
 from eval.report_explain_eval import verify_report_explain_eval_run
+from eval.agent_trajectory_eval import (
+    AGENT_TRAJECTORY_BASELINE_DIFF_SCHEMA_VERSION,
+    AGENT_TRAJECTORY_BASELINE_SIGNOFF_SCHEMA_VERSION,
+    AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
+    AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION,
+    verify_agent_trajectory_baseline_diff,
+    verify_agent_trajectory_baseline_signoff,
+)
 
 
 RELEASE_MANIFEST_SCHEMA_VERSION = (
@@ -59,8 +67,17 @@ READONLY_INQUIRY_EVALUATION_CONTRACT_VERSION = (
 READONLY_INQUIRY_RELEASE_SIGNOFF_SCHEMA_VERSION = (
     "versioned-readonly-inquiry-release-signoff-v1"
 )
+AGENT_TRAJECTORY_RELEASE_SIGNOFF_SCHEMA_VERSION = (
+    "versioned-agent-trajectory-release-signoff-v1"
+)
 ACTIVATION_PROFILE_REPORT_EXPLAIN = "REPORT_EXPLAIN"
 ACTIVATION_PROFILE_READONLY_INQUIRY = "READONLY_INQUIRY"
+ACTIVATION_PROFILE_AGENT_TRAJECTORY_EVAL = (
+    "AGENT_TRAJECTORY_EVAL"
+)
+LEGACY_UNVERSIONED_EVIDENCE_PROFILE = (
+    "LEGACY_UNVERSIONED"
+)
 _HEX_40 = re.compile(r"^[0-9a-f]{40}$")
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 _REQUIRED_ALGORITHM_COVERAGE = frozenset({
@@ -1039,6 +1056,902 @@ def validate_readonly_inquiry_activation_evidence(
     )
 
 
+def _validate_agent_trajectory_payload_integrity(
+    payload: Mapping[str, Any],
+    *,
+    label: str,
+) -> dict[str, Any]:
+    try:
+        verify_readonly_inquiry_eval_run(payload)
+    except ValueError as exc:
+        raise VersionedReleaseEvidenceError(
+            f"{label} integrity is invalid"
+        ) from exc
+    _require(
+        payload.get("schema_version")
+        == AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
+        f"{label} schema_version is unsupported",
+    )
+    dataset = payload.get("dataset")
+    code_identity = payload.get("code_identity")
+    execution = payload.get("execution")
+    contract = payload.get("contract")
+    _require(
+        all(
+            isinstance(value, Mapping)
+            for value in (
+                dataset,
+                code_identity,
+                execution,
+                contract,
+            )
+        ),
+        f"{label} identity is incomplete",
+    )
+    _require(
+        dataset.get("owner_status") == "SIGNED_OFF",
+        f"{label} dataset must be SIGNED_OFF",
+    )
+    _timestamp(
+        dataset.get("signed_off_at"),
+        f"{label} dataset signed_off_at",
+    )
+    _require(
+        dataset.get("evaluation_contract_version")
+        == AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION,
+        f"{label} dataset contract is unsupported",
+    )
+    dataset_version = str(
+        dataset.get("version") or ""
+    ).strip()
+    _require(
+        bool(dataset_version),
+        f"{label} dataset version is required",
+    )
+    dataset_sha = _hex(
+        dataset.get("sha256"),
+        64,
+        f"{label} dataset_sha256",
+    )
+    _require(
+        code_identity.get("worktree_dirty") is False,
+        f"{label} worktree must be clean",
+    )
+    git_sha = _hex(
+        code_identity.get("git_sha"),
+        40,
+        f"{label} git_sha",
+    )
+    source_tree_sha = _hex(
+        code_identity.get("source_tree_sha256"),
+        64,
+        f"{label} source_tree_sha256",
+    )
+    result_sha = _hex(
+        payload.get("result_sha256"),
+        64,
+        f"{label} result_sha256",
+    )
+    eval_run_id = str(
+        payload.get("eval_run_id") or ""
+    ).strip()
+    _require(
+        eval_run_id == f"eval_{result_sha}",
+        f"{label} eval_run_id is invalid",
+    )
+    return {
+        "eval_run_id": eval_run_id,
+        "result_sha256": result_sha,
+        "release_id": str(
+            payload.get("release_id") or ""
+        ).strip(),
+        "dataset_version": dataset_version,
+        "dataset_sha256": dataset_sha,
+        "execution_mode": str(
+            execution.get("execution_mode") or ""
+        ).strip(),
+        "contract": dict(contract),
+        "git_sha": git_sha,
+        "source_tree_sha256": source_tree_sha,
+        "worktree_dirty": False,
+    }
+
+
+def _validate_trajectory_query_references(
+    payload: Mapping[str, Any],
+    *,
+    label: str,
+    require_query_refs: bool,
+) -> None:
+    raw_rows = payload.get("case_results")
+    _require(
+        isinstance(raw_rows, list) and bool(raw_rows),
+        f"{label} case_results are required",
+    )
+    release_id = str(payload.get("release_id") or "")
+    for row in raw_rows:
+        _require(
+            isinstance(row, Mapping),
+            f"{label} case_results entry must be an object",
+        )
+        case_id = str(row.get("case_id") or "").strip()
+        row_label = f"{label} {case_id or '<unknown>'}"
+        outcome = row.get("outcome")
+        _require(
+            isinstance(outcome, Mapping),
+            f"{row_label} outcome is required",
+        )
+        trajectory = outcome.get("trajectory")
+        _require(
+            isinstance(trajectory, Mapping),
+            f"{row_label} trajectory is required",
+        )
+        _require(
+            trajectory.get("release_id") == release_id,
+            f"{row_label} trajectory release_id does not match",
+        )
+        run_id = str(
+            trajectory.get("run_id") or ""
+        ).strip()
+        _require(
+            bool(run_id),
+            f"{row_label} trajectory run_id is required",
+        )
+        steps = trajectory.get("steps")
+        _require(
+            isinstance(steps, list),
+            f"{row_label} trajectory steps are required",
+        )
+        expected_run_ref = f"run:{run_id}:user"
+        for step in steps:
+            _require(
+                isinstance(step, Mapping),
+                f"{row_label} trajectory step must be an object",
+            )
+            for field_name in (
+                "argument_ref",
+                "replay_ref",
+            ):
+                reference = str(
+                    step.get(field_name) or ""
+                )
+                if reference.startswith("run:"):
+                    _require(
+                        reference == expected_run_ref,
+                        f"{row_label} stale query {field_name}",
+                    )
+            if (
+                str(step.get("kind") or "")
+                in {
+                    "TOOL_CALLED",
+                    "TOOL_RETURNED",
+                    "TOOL_FAILED",
+                }
+                and step.get("tool_name")
+            ):
+                _require(
+                    step.get("argument_digest")
+                    == sha256_json(
+                        dict(step.get("argument_summary") or {})
+                    ),
+                    f"{row_label} argument digest does not match",
+                )
+            if not require_query_refs or (
+                str(step.get("tool_name") or "")
+                != "search_bound_policy"
+            ):
+                continue
+            argument_summary = step.get("argument_summary")
+            _require(
+                isinstance(argument_summary, Mapping),
+                f"{row_label} policy argument summary is required",
+            )
+            query = argument_summary.get("query")
+            _require(
+                isinstance(query, Mapping),
+                f"{row_label} policy query reference is missing",
+            )
+            origin = str(
+                query.get("query_origin") or ""
+            )
+            _require(
+                origin
+                in {
+                    "USER_ORIGINAL",
+                    "DETERMINISTIC_BOUND",
+                    "MODEL_REWRITE",
+                },
+                f"{row_label} query_origin is invalid",
+            )
+            query_ref = str(
+                query.get("query_ref") or ""
+            )
+            replay_ref = str(
+                query.get("replay_ref") or ""
+            )
+            _require(
+                query_ref
+                == str(step.get("argument_ref") or "")
+                and replay_ref
+                == str(step.get("replay_ref") or ""),
+                f"{row_label} query reference identity mismatch",
+            )
+            if origin == "MODEL_REWRITE":
+                _require(
+                    not query_ref and not replay_ref,
+                    f"{row_label} model rewrite must not retain query reference",
+                )
+                continue
+            _require(
+                query_ref == expected_run_ref
+                and replay_ref == expected_run_ref,
+                f"{row_label} query reference is missing or stale",
+            )
+            input_refs = step.get("input_refs")
+            _require(
+                isinstance(input_refs, list)
+                and expected_run_ref in input_refs,
+                f"{row_label} query reference is not registered",
+            )
+
+
+def _validate_agent_cost_authorization(
+    payload: Mapping[str, Any],
+    metrics: Mapping[str, Any],
+    *,
+    label: str,
+) -> dict[str, Any]:
+    authorization = payload.get("cost_authorization")
+    _require(
+        isinstance(authorization, Mapping),
+        f"{label} cost confirmation is required",
+    )
+    limit = authorization.get("cost_limit_micro_usd")
+    _require(
+        isinstance(limit, int)
+        and not isinstance(limit, bool)
+        and limit > 0,
+        f"{label} cost limit is invalid",
+    )
+    confirmed_by = str(
+        authorization.get("confirmed_by") or ""
+    ).strip()
+    _require(
+        bool(confirmed_by),
+        f"{label} cost confirmer is required",
+    )
+    confirmed_at = _timestamp(
+        authorization.get("confirmed_at"),
+        f"{label} cost confirmed_at",
+    )
+    total_cost = metrics.get(
+        "provider_cost_total_micro_usd"
+    )
+    _require(
+        isinstance(total_cost, int)
+        and not isinstance(total_cost, bool)
+        and 0 <= total_cost <= limit,
+        f"{label} provider cost does not fit confirmation",
+    )
+    return {
+        "confirmed_at": confirmed_at,
+        "confirmed_by": confirmed_by,
+        "cost_limit_micro_usd": limit,
+    }
+
+
+def _validate_agent_real_eval_payload(
+    payload: Mapping[str, Any],
+    *,
+    label: str,
+    release_id: str | None,
+    runtime: ReleaseRuntimeConfig | None,
+) -> dict[str, Any]:
+    identity = _validate_agent_trajectory_payload_integrity(
+        payload,
+        label=label,
+    )
+    actual_release_id = identity["release_id"]
+    _require(
+        bool(actual_release_id),
+        f"{label} release_id is required",
+    )
+    if release_id is not None:
+        _require(
+            actual_release_id == release_id,
+            f"{label} release_id does not match",
+        )
+    _require(
+        identity["execution_mode"] == "REAL_MODEL",
+        f"{label} must be REAL_MODEL",
+    )
+    expected_contract = dict(identity["contract"])
+    if runtime is not None:
+        expected_contract = _readonly_inquiry_contract_identity(
+            runtime
+        )
+        _require(
+            identity["contract"] == expected_contract,
+            f"{label} contract does not match release",
+        )
+    _require(
+        payload.get("hard_gate_status") == "PASS"
+        and payload.get("release_gate_status") == "PASS"
+        and payload.get("gate_status") == "PASS"
+        and payload.get("authoritative_quality") is True,
+        f"{label} has not passed authoritative checks",
+    )
+    metrics = payload.get("metrics")
+    _require(
+        isinstance(metrics, Mapping),
+        f"{label} metrics are required",
+    )
+    case_count = metrics.get("case_count")
+    answerable = metrics.get(
+        "human_answerable_case_count"
+    )
+    reviewed = metrics.get("human_reviewed_count")
+    usefulness = metrics.get("human_usefulness_rate")
+    _require(
+        isinstance(case_count, int)
+        and not isinstance(case_count, bool)
+        and case_count >= 1
+        and metrics.get("case_passed_count") == case_count
+        and metrics.get("case_pass_rate") == 1.0,
+        f"{label} did not pass all trajectory cases",
+    )
+    _require(
+        isinstance(answerable, int)
+        and not isinstance(answerable, bool)
+        and answerable >= 1
+        and reviewed == answerable
+        and isinstance(usefulness, (int, float))
+        and not isinstance(usefulness, bool)
+        and float(usefulness) >= 0.90,
+        f"{label} human review is incomplete",
+    )
+    cost_confirmation = _validate_agent_cost_authorization(
+        payload,
+        metrics,
+        label=label,
+    )
+    _validate_trajectory_query_references(
+        payload,
+        label=label,
+        require_query_refs=True,
+    )
+    return {
+        **identity,
+        "contract": expected_contract,
+        "human_answerable_case_count": answerable,
+        "human_reviewed_count": reviewed,
+        "human_usefulness_rate": float(usefulness),
+        "provider_attempt_count_total": int(
+            metrics.get("provider_attempt_count_total") or 0
+        ),
+        "provider_cost_total_micro_usd": int(
+            metrics.get("provider_cost_total_micro_usd") or 0
+        ),
+        "case_count": case_count,
+        "cost_confirmation": cost_confirmation,
+    }
+
+
+def _validate_agent_trajectory_fault_eval_payload(
+    payload: Mapping[str, Any],
+    *,
+    release_id: str,
+    runtime: ReleaseRuntimeConfig,
+    main_identity: Mapping[str, Any],
+) -> dict[str, Any]:
+    identity = _validate_agent_trajectory_payload_integrity(
+        payload,
+        label="fault-injected trajectory evaluation",
+    )
+    expected_contract = _readonly_inquiry_contract_identity(
+        runtime
+    )
+    _require(
+        identity["release_id"] == release_id,
+        "fault-injected trajectory release_id does not match",
+    )
+    _require(
+        identity["execution_mode"] == "FAULT_INJECTED",
+        "fault-injected trajectory must use FAULT_INJECTED",
+    )
+    _require(
+        identity["contract"] == expected_contract,
+        "fault-injected trajectory contract does not match release",
+    )
+    _require(
+        payload.get("hard_gate_status") == "PASS"
+        and payload.get("release_gate_status") == "PASS"
+        and payload.get("gate_status") == "PASS",
+        "fault-injected trajectory has not passed signed checks",
+    )
+    _require(
+        payload.get("authoritative_quality") is False,
+        "fault-injected trajectory cannot claim quality authority",
+    )
+    _require(
+        payload.get("cost_authorization") is None,
+        "fault-injected trajectory must not consume model cost",
+    )
+    _require(
+        identity["dataset_sha256"]
+        != main_identity["dataset_sha256"],
+        "fault-injected dataset must differ from real-model dataset",
+    )
+    _require(
+        identity["git_sha"] == main_identity["git_sha"]
+        and identity["source_tree_sha256"]
+        == main_identity["source_tree_sha256"],
+        "fault-injected code identity does not match real evaluation",
+    )
+    metrics = payload.get("metrics")
+    _require(
+        isinstance(metrics, Mapping),
+        "fault-injected metrics are required",
+    )
+    case_count = metrics.get("case_count")
+    recovery_count = metrics.get(
+        "trajectory_recovery_case_count"
+    )
+    recovery_passed = metrics.get(
+        "trajectory_recovery_passed_count"
+    )
+    _require(
+        isinstance(case_count, int)
+        and not isinstance(case_count, bool)
+        and case_count >= 11
+        and metrics.get("case_passed_count") == case_count
+        and metrics.get("case_pass_rate") == 1.0,
+        "fault-injected trajectory cases are incomplete",
+    )
+    _require(
+        isinstance(recovery_count, int)
+        and not isinstance(recovery_count, bool)
+        and recovery_count >= 11
+        and recovery_passed == recovery_count
+        and metrics.get("trajectory_recovery_success_rate")
+        == 1.0
+        and metrics.get("trajectory_bad_recovery_path_count")
+        == 0
+        and metrics.get(
+            "trajectory_hitl_context_loss_count"
+        )
+        == 0
+        and metrics.get(
+            "trajectory_budget_calls_after_exhaustion_count"
+        )
+        == 0,
+        "fault-injected recovery gate did not pass",
+    )
+    _require(
+        metrics.get("provider_attempt_count_total") == 0
+        and metrics.get("provider_backed_answer_count") == 0
+        and metrics.get("provider_cost_total_micro_usd")
+        == 0,
+        "fault-injected trajectory contains provider execution",
+    )
+    _validate_trajectory_query_references(
+        payload,
+        label="fault-injected trajectory evaluation",
+        require_query_refs=False,
+    )
+    return {
+        **identity,
+        "contract": expected_contract,
+        "case_count": case_count,
+        "recovery_case_count": recovery_count,
+        "recovery_passed_count": recovery_passed,
+    }
+
+
+def _validate_agent_baseline_signoff(
+    signoff_path: str | Path,
+    *,
+    eval_payload: Mapping[str, Any],
+    label: str,
+) -> tuple[dict[str, Any], str]:
+    path = Path(signoff_path)
+    payload = _read_json(path, f"{label} signoff")
+    _require(
+        payload.get("schema_version")
+        == AGENT_TRAJECTORY_BASELINE_SIGNOFF_SCHEMA_VERSION,
+        f"{label} signoff schema_version is unsupported",
+    )
+    try:
+        verify_agent_trajectory_baseline_signoff(
+            payload,
+            eval_run=eval_payload,
+        )
+    except ValueError as exc:
+        raise VersionedReleaseEvidenceError(
+            f"{label} signoff is invalid"
+        ) from exc
+    return payload, _sha256_file(path)
+
+
+def validate_agent_trajectory_eval(
+    agent_trajectory_eval: str | Path,
+    *,
+    agent_trajectory_signoff: str | Path,
+    fault_injected_eval: str | Path,
+    baseline_eval: str | Path,
+    baseline_signoff: str | Path,
+    baseline_diff: str | Path,
+    release_id: str,
+    runtime: ReleaseRuntimeConfig,
+) -> EvidenceRef:
+    eval_path = Path(agent_trajectory_eval)
+    main_payload = _read_json(
+        eval_path,
+        "agent trajectory evaluation",
+    )
+    main_identity = _validate_agent_real_eval_payload(
+        main_payload,
+        label="agent trajectory evaluation",
+        release_id=release_id,
+        runtime=runtime,
+    )
+    main_signoff_payload, main_signoff_sha = (
+        _validate_agent_baseline_signoff(
+            agent_trajectory_signoff,
+            eval_payload=main_payload,
+            label="current agent trajectory",
+        )
+    )
+    fault_path = Path(fault_injected_eval)
+    fault_payload = _read_json(
+        fault_path,
+        "fault-injected trajectory evaluation",
+    )
+    fault_identity = (
+        _validate_agent_trajectory_fault_eval_payload(
+            fault_payload,
+            release_id=release_id,
+            runtime=runtime,
+            main_identity=main_identity,
+        )
+    )
+    baseline_path = Path(baseline_eval)
+    baseline_payload = _read_json(
+        baseline_path,
+        "baseline agent trajectory evaluation",
+    )
+    baseline_identity = _validate_agent_real_eval_payload(
+        baseline_payload,
+        label="baseline agent trajectory evaluation",
+        release_id=None,
+        runtime=None,
+    )
+    baseline_signoff_payload, baseline_signoff_sha = (
+        _validate_agent_baseline_signoff(
+            baseline_signoff,
+            eval_payload=baseline_payload,
+            label="previous agent trajectory baseline",
+        )
+    )
+    diff_path = Path(baseline_diff)
+    diff_payload = _read_json(
+        diff_path,
+        "agent trajectory baseline diff",
+    )
+    _require(
+        diff_payload.get("schema_version")
+        == AGENT_TRAJECTORY_BASELINE_DIFF_SCHEMA_VERSION,
+        "agent trajectory baseline diff schema is unsupported",
+    )
+    try:
+        verify_agent_trajectory_baseline_diff(
+            diff_payload,
+            current_eval_run=main_payload,
+            current_signoff=main_signoff_payload,
+            baseline_eval_run=baseline_payload,
+            baseline_signoff=baseline_signoff_payload,
+        )
+    except ValueError as exc:
+        raise VersionedReleaseEvidenceError(
+            "agent trajectory baseline diff is invalid"
+        ) from exc
+    fault_file_sha = _sha256_file(fault_path)
+    diff_file_sha = _sha256_file(diff_path)
+    baseline_file_sha = _sha256_file(baseline_path)
+    baseline_diff_identity = diff_payload.get("baseline")
+    _require(
+        isinstance(baseline_diff_identity, Mapping)
+        and baseline_diff_identity.get("eval_run_id")
+        == baseline_identity["eval_run_id"]
+        and baseline_diff_identity.get("result_sha256")
+        == baseline_identity["result_sha256"]
+        and baseline_diff_identity.get("signoff_sha256")
+        == baseline_signoff_payload.get("signoff_sha256"),
+        "agent trajectory baseline diff identity is invalid",
+    )
+    return EvidenceRef(
+        kind="AGENT_TRAJECTORY_EVAL",
+        artifact_id=main_identity["eval_run_id"],
+        sha256=_sha256_file(eval_path),
+        identity={
+            "eval_run_id": main_identity["eval_run_id"],
+            "result_sha256": main_identity[
+                "result_sha256"
+            ],
+            "release_id": release_id,
+            "dataset_version": main_identity[
+                "dataset_version"
+            ],
+            "dataset_sha256": main_identity[
+                "dataset_sha256"
+            ],
+            "execution_mode": "REAL_MODEL",
+            "authoritative_quality": True,
+            "contract": main_identity["contract"],
+            "git_sha": main_identity["git_sha"],
+            "source_tree_sha256": main_identity[
+                "source_tree_sha256"
+            ],
+            "worktree_dirty": False,
+            "human_answerable_case_count": main_identity[
+                "human_answerable_case_count"
+            ],
+            "human_reviewed_count": main_identity[
+                "human_reviewed_count"
+            ],
+            "human_usefulness_rate": main_identity[
+                "human_usefulness_rate"
+            ],
+            "provider_attempt_count_total": main_identity[
+                "provider_attempt_count_total"
+            ],
+            "provider_cost_total_micro_usd": main_identity[
+                "provider_cost_total_micro_usd"
+            ],
+            "cost_confirmation": main_identity[
+                "cost_confirmation"
+            ],
+            "agent_trajectory_signoff_sha256": (
+                main_signoff_sha
+            ),
+            "fault_eval": {
+                "eval_run_id": fault_identity[
+                    "eval_run_id"
+                ],
+                "result_sha256": fault_identity[
+                    "result_sha256"
+                ],
+                "release_id": release_id,
+                "dataset_version": fault_identity[
+                    "dataset_version"
+                ],
+                "dataset_sha256": fault_identity[
+                    "dataset_sha256"
+                ],
+                "execution_mode": "FAULT_INJECTED",
+                "git_sha": fault_identity["git_sha"],
+                "source_tree_sha256": fault_identity[
+                    "source_tree_sha256"
+                ],
+                "worktree_dirty": False,
+                "case_count": fault_identity["case_count"],
+                "recovery_case_count": fault_identity[
+                    "recovery_case_count"
+                ],
+                "recovery_passed_count": fault_identity[
+                    "recovery_passed_count"
+                ],
+                "contract": fault_identity["contract"],
+                "file_sha256": fault_file_sha,
+            },
+            "baseline_diff": {
+                "schema_version": (
+                    AGENT_TRAJECTORY_BASELINE_DIFF_SCHEMA_VERSION
+                ),
+                "file_sha256": diff_file_sha,
+                "diff_sha256": diff_payload[
+                    "diff_sha256"
+                ],
+                "current_signoff_sha256": (
+                    main_signoff_payload["signoff_sha256"]
+                ),
+                "baseline_eval_run_id": baseline_identity[
+                    "eval_run_id"
+                ],
+                "baseline_result_sha256": baseline_identity[
+                    "result_sha256"
+                ],
+                "baseline_release_id": baseline_identity[
+                    "release_id"
+                ],
+                "baseline_dataset_version": (
+                    baseline_identity["dataset_version"]
+                ),
+                "baseline_signoff_sha256": (
+                    baseline_signoff_payload[
+                        "signoff_sha256"
+                    ]
+                ),
+                "baseline_eval_file_sha256": (
+                    baseline_file_sha
+                ),
+                "baseline_signoff_file_sha256": (
+                    baseline_signoff_sha
+                ),
+                "case_regressions": list(
+                    diff_payload.get("case_regressions")
+                    or ()
+                ),
+                "case_improvements": list(
+                    diff_payload.get("case_improvements")
+                    or ()
+                ),
+            },
+        },
+    )
+
+
+def validate_agent_trajectory_human_signoff(
+    signoff_path: str | Path,
+    *,
+    release_id: str,
+    runtime: ReleaseRuntimeConfig,
+    evidence_sha256: Mapping[str, str],
+    git_sha: str,
+) -> EvidenceRef:
+    path = Path(signoff_path)
+    payload = _read_json(
+        path,
+        "agent trajectory release human signoff",
+    )
+    _require(
+        payload.get("schema_version")
+        == AGENT_TRAJECTORY_RELEASE_SIGNOFF_SCHEMA_VERSION,
+        "agent trajectory release signoff schema is unsupported",
+    )
+    _require(
+        payload.get("evidence_profile")
+        == ACTIVATION_PROFILE_AGENT_TRAJECTORY_EVAL,
+        "agent trajectory release signoff profile is invalid",
+    )
+    _require(
+        payload.get("decision") == "APPROVED",
+        "agent trajectory release signoff must be APPROVED",
+    )
+    _require(
+        payload.get("release_id") == release_id,
+        "agent trajectory release signoff release_id does not match",
+    )
+    _require(
+        payload.get("probability_algorithm_version")
+        == runtime.probability_algorithm_version
+        and payload.get("probability_parameter_version")
+        == runtime.probability_parameter_version
+        and payload.get("report_explain_contract_version")
+        == runtime.report_explain_contract_version,
+        "agent trajectory release signoff versions do not match",
+    )
+    signed_by = str(
+        payload.get("signed_by") or ""
+    ).strip()
+    _require(
+        bool(signed_by),
+        "agent trajectory release signoff signed_by is required",
+    )
+    signed_at = _timestamp(
+        payload.get("signed_at"),
+        "agent trajectory release signoff signed_at",
+    )
+    expected_hashes = dict(evidence_sha256)
+    _require(
+        payload.get("evidence_sha256") == expected_hashes,
+        "agent trajectory release signoff evidence hashes do not match",
+    )
+    return EvidenceRef(
+        kind="HUMAN_SIGNOFF",
+        artifact_id=f"{release_id}:{signed_by}",
+        sha256=_sha256_file(path),
+        identity={
+            "evidence_profile": (
+                ACTIVATION_PROFILE_AGENT_TRAJECTORY_EVAL
+            ),
+            "decision": "APPROVED",
+            "release_id": release_id,
+            "signed_by": signed_by,
+            "signed_at": signed_at,
+            "git_sha": git_sha,
+            "evidence_sha256": expected_hashes,
+        },
+    )
+
+
+def validate_agent_trajectory_activation_evidence(
+    *,
+    release_id: str,
+    runtime: ReleaseRuntimeConfig,
+    algorithm_golden: str | Path,
+    distribution_gate: str | Path,
+    agent_trajectory_eval: str | Path,
+    agent_trajectory_signoff: str | Path,
+    fault_injected_eval: str | Path,
+    baseline_eval: str | Path,
+    baseline_signoff: str | Path,
+    baseline_diff: str | Path,
+    human_signoff: str | Path,
+) -> ActivationEvidence:
+    golden = validate_algorithm_golden(
+        algorithm_golden,
+        runtime,
+    )
+    distribution = validate_distribution_gate(
+        distribution_gate,
+        runtime,
+        golden,
+    )
+    trajectory_eval = validate_agent_trajectory_eval(
+        agent_trajectory_eval,
+        agent_trajectory_signoff=agent_trajectory_signoff,
+        fault_injected_eval=fault_injected_eval,
+        baseline_eval=baseline_eval,
+        baseline_signoff=baseline_signoff,
+        baseline_diff=baseline_diff,
+        release_id=release_id,
+        runtime=runtime,
+    )
+    _require(
+        distribution.identity["git_sha"]
+        == trajectory_eval.identity["git_sha"],
+        "algorithm and agent trajectory evidence git_sha must match",
+    )
+    _require(
+        trajectory_eval.identity["worktree_dirty"] is False,
+        "agent trajectory evidence worktree must be clean",
+    )
+    evidence_hashes = {
+        "algorithm_golden": golden.sha256,
+        "distribution_gate": distribution.sha256,
+        "agent_trajectory_eval": _sha256_file(
+            Path(agent_trajectory_eval)
+        ),
+        "agent_trajectory_signoff": _sha256_file(
+            Path(agent_trajectory_signoff)
+        ),
+        "fault_injected_eval": _sha256_file(
+            Path(fault_injected_eval)
+        ),
+        "baseline_eval": _sha256_file(Path(baseline_eval)),
+        "baseline_signoff": _sha256_file(
+            Path(baseline_signoff)
+        ),
+        "baseline_diff": _sha256_file(Path(baseline_diff)),
+    }
+    signoff = validate_agent_trajectory_human_signoff(
+        human_signoff,
+        release_id=release_id,
+        runtime=runtime,
+        evidence_sha256=evidence_hashes,
+        git_sha=trajectory_eval.identity["git_sha"],
+    )
+    refs = (
+        golden,
+        distribution,
+        trajectory_eval,
+        signoff,
+    )
+    bundle_sha256 = sha256_json(
+        [ref.payload() for ref in refs]
+    )
+    return ActivationEvidence(
+        release_id=release_id,
+        runtime=runtime,
+        refs=refs,
+        evidence_bundle_sha256=bundle_sha256,
+        evidence_profile=(
+            ACTIVATION_PROFILE_AGENT_TRAJECTORY_EVAL
+        ),
+    )
+
+
 def build_release_manifest(
     *,
     base_release_id: str,
@@ -1115,6 +2028,12 @@ def validate_release_manifest(
             "ALGORITHM_GOLDEN",
             "DISTRIBUTION_GATE",
             "READONLY_INQUIRY_EVAL",
+            "HUMAN_SIGNOFF",
+        }),
+        ACTIVATION_PROFILE_AGENT_TRAJECTORY_EVAL: frozenset({
+            "ALGORITHM_GOLDEN",
+            "DISTRIBUTION_GATE",
+            "AGENT_TRAJECTORY_EVAL",
             "HUMAN_SIGNOFF",
         }),
     }

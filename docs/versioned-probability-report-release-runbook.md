@@ -115,6 +115,86 @@
 }
 ```
 
+### 2.2 Agent 轨迹 release 的正式证据配置
+
+未来 FR-28 release 使用 `AGENT_TRAJECTORY_EVAL` 配置。它继续要求算法 golden、
+分布门禁和人工发布签核，并把以下内容绑定成一个 `AGENT_TRAJECTORY_EVAL` 证据：
+
+1. 目标 release 的 `agent-trajectory-eval-run-v1` 真实模型主集，数据目录已签核，
+   `execution.execution_mode=REAL_MODEL`、`authoritative_quality=true`，所有用例
+   与人工审阅均通过，费用已由人工确认且总费用不超过确认上限；
+2. 同一目标 release 的 `agent-trajectory-eval-run-v1` 故障注入结果，故障数据集
+   已签核，`execution.execution_mode=FAULT_INJECTED`、恢复用例不少于 11 条且
+   全部通过，不能冒充真实模型质量或产生 provider 调用；
+3. 当前 Agent 轨迹的 `agent-trajectory-baseline-signoff-v1`、上一基线的
+   EvalRun 与 `agent-trajectory-baseline-signoff-v1`；
+4. `agent-trajectory-baseline-diff-v1`，实时复算指标变化、案例回退/改善和新增/
+   移除用例；任何指标或摘要被改写都会失败关闭；
+5. `versioned-agent-trajectory-release-signoff-v1` 人工发布签核，绑定算法
+   golden、分布门禁、主集 EvalRun、当前基线签核、故障 EvalRun、上一基线
+   EvalRun/签核与基线 diff 的文件 SHA-256。
+
+主集与故障 EvalRun 都必须持久化到 `eval_run_record`，并与分布门禁使用相同、非
+全零的干净 Git 身份。主集的每次 `search_bound_policy` 必须保留可解析且属于同
+一次 run 的 `query_ref / replay_ref`；`CONTRACT_STUB`、`PENDING_SIGNOFF`、
+缺失或过期查询引用、篡改指标或轨迹摘要、跨 release、代码身份不一致和未确认
+费用全部失败关闭。
+
+基线 diff 文件格式：
+
+```json
+{
+  "schema_version": "agent-trajectory-baseline-diff-v1",
+  "current": {
+    "release_id": "rel_vp_...",
+    "eval_run_id": "eval_...",
+    "result_sha256": "...",
+    "signoff_sha256": "..."
+  },
+  "baseline": {
+    "release_id": "rel_vp_...",
+    "eval_run_id": "eval_...",
+    "result_sha256": "...",
+    "signoff_sha256": "..."
+  },
+  "gate_status": {},
+  "metric_deltas": {},
+  "case_regressions": [],
+  "case_improvements": [],
+  "added_case_ids": [],
+  "removed_case_ids": [],
+  "generated_by": "Francis",
+  "generated_at": "2026-12-30T16:35:00+08:00",
+  "diff_sha256": "..."
+}
+```
+
+人工发布签核格式：
+
+```json
+{
+  "schema_version": "versioned-agent-trajectory-release-signoff-v1",
+  "evidence_profile": "AGENT_TRAJECTORY_EVAL",
+  "decision": "APPROVED",
+  "release_id": "rel_vp_...",
+  "probability_algorithm_version": "weighted-hit-v2",
+  "probability_parameter_version": "weighted-hit-v2-defaults",
+  "report_explain_contract_version": "report-explain-v3",
+  "signed_by": "Francis",
+  "signed_at": "2026-12-30T16:40:00+08:00",
+  "evidence_sha256": {
+    "algorithm_golden": "...",
+    "distribution_gate": "...",
+    "agent_trajectory_eval": "...",
+    "agent_trajectory_signoff": "...",
+    "fault_injected_eval": "...",
+    "baseline_eval": "...",
+    "baseline_signoff": "...",
+    "baseline_diff": "..."
+  }
+}
+```
+
 ## 3. 准备 STAGING release
 
 先完成算法 golden 签核和分布门禁报告，然后从当前有效的基础 release 准备新版：
@@ -295,6 +375,30 @@ make versioned-release-activate-readonly \
   HUMAN_SIGNOFF='/authorized/readonly-release-signoff.json'
 ```
 
+Agent 轨迹 release 使用独立入口；`--dry-run` 只读校验完整证据并返回
+`evidence_profile=AGENT_TRAJECTORY_EVAL`，不修改 release 或操作账本：
+
+```bash
+make versioned-release-activate-agent-trajectory \
+  DSN='postgresql://...' \
+  RELEASE_ID='rel_vp_...' \
+  ACTOR='Francis' \
+  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.1' \
+  DISTRIBUTION_GATE='/authorized/history-probability-gate.json' \
+  AGENT_TRAJECTORY_EVAL='/authorized/agent-trajectory-eval.json' \
+  AGENT_TRAJECTORY_SIGNOFF='/authorized/agent-trajectory-signoff.json' \
+  FAULT_INJECTED_EVAL='/authorized/agent-fault-injected-eval.json' \
+  BASELINE_EVAL='/authorized/previous-agent-trajectory-eval.json' \
+  BASELINE_SIGNOFF='/authorized/previous-agent-trajectory-signoff.json' \
+  BASELINE_DIFF='/authorized/agent-trajectory-baseline-diff.json' \
+  HUMAN_SIGNOFF='/authorized/agent-release-signoff.json' \
+  DRY_RUN=1
+```
+
+确认 dry-run 通过后去掉 `DRY_RUN=1` 再执行同一命令。`status` 输出始终包含当前
+active release 的 `evidence_profile`；目录中无激活记录的旧 release 显示
+`LEGACY_UNVERSIONED`，不会追溯补跑或改写历史证据。
+
 `activate` 在一个事务内完成：
 
 1. 校验 release manifest 的 canonical hash 与内容哈希 `release_id`；
@@ -344,6 +448,9 @@ release：
 - 真实基线仍为 `NOT_RUN` 或未引用同一 EvalRun；
 - 只读查询 EvalRun 与分布门禁的 `git_sha` 不一致，或目标 release 缺少 EvalRun
   契约记录的对话意图 Prompt/Schema；
+- Agent 轨迹主集或故障集未签核、为 `CONTRACT_STUB`、故障恢复不完整、查询引用
+  缺失/过期、费用未确认、Git SHA 不一致、基线 diff 无法从两份已签核 EvalRun
+  复算，或任一 EvalRun 未持久化；
 - 人工签核缺失、驳回或任一证据文件哈希不匹配；
 - 目标 release 缺少/篡改契约 Prompt、Schema 或模型路由；
 - release manifest 与内容哈希 `release_id` 不一致。
