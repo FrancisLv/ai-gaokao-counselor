@@ -695,6 +695,26 @@ class ReadonlyInquiryHandoffTests(RunLifecyclePostgresTest):
             principal_id="principal-eligibility-guidance-149",
             run_id=submission.run_id,
         )
+        self.assertIn(
+            "个人报考资格不能在报告解释中直接判断",
+            view.report_explanation.answer,
+        )
+        self.assertIn(
+            "请在正式方案中",
+            view.report_explanation.answer,
+        )
+        self.assertIn(
+            "不能代替资格结论",
+            view.report_explanation.answer,
+        )
+        self.assertEqual(
+            view.report_explanation.blocks[0].kind,
+            "REPORT_EXPLANATION",
+        )
+        self.assertIn(
+            "candidate:1001|03",
+            list(view.report_explanation.candidate_refs),
+        )
         actions = view.report_explanation.suggested_actions
         guidance = next(
             action

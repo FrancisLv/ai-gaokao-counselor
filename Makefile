@@ -261,7 +261,7 @@ agent-trajectory-datasets: ## 校验 Agent 轨迹与工作流边界不可变数�
 
 agent-trajectory-eval: api-py ## Agent 轨迹 39 条离线契约评测；不代表真实模型质量
 	$(PY) scripts/run_readonly_inquiry_eval.py \
-		--dataset data/golden/agent-trajectory-hunan-2025-v0.1.0-draft \
+		--dataset data/golden/agent-trajectory-hunan-2025-v0.1.1 \
 		--fixture \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/agent-trajectory-contract-baseline.json)" \
 		$(if $(REVIEW_OUTPUT),--review-output "$(REVIEW_OUTPUT)",)

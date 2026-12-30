@@ -20044,3 +20044,143 @@ provider attempts 和 token 上限。
 - 中文审阅稿生成回归通过；
 - `make py-check py-test` 通过（835 项，50 项测试库用例按环境跳过）；
 - 脚本只读评测/真实执行器回归 21 项通过。
+
+## 598. 复核 Agent 轨迹工具合同并生成 v0.1.1 草稿（#155）
+
+**日期与范围**：2026-12-30。复核 39 条 Agent 轨迹的必需、可选和禁止工具；
+不修改 FR-28 已签核数据、v0.1.0 轨迹草稿、故障注入集或 active release。
+
+### 修订
+
+- 原 v0.1.0 把结果级 `required_external_tools` 直接复制为轨迹必需工具，导致
+  22 条候选/混合问题错误要求 `get_report_overview`；
+- 新增不可变草稿 `agent-trajectory-hunan-2025-v0.1.1-draft`
+  （`review_revision=2`），原 v0.1.0 草稿原样保留；
+- 按回答事实重新划分四个注册工具：
+  - `rex-201`～`rex-210`、`ri-042`、`ri-049` 必需
+    `get_candidate_explanation_bundle`，总览与证据详情可选，禁止
+    `search_bound_policy`；
+  - 报告+政策混合问题必需候选与绑定政策检索，总览与证据详情可选；
+  - 政策无证据或检索失败仍要求 `search_bound_policy`，但禁止无对象可查的
+    `get_evidence_detail`；
+  - 跨年边界不把当前年度政策检索设为必需，`ri-008` 仅允许其作为可选，
+    `ri-039` 只需候选事实、政策检索可选；
+  - `ri-048` 资格引导走确定性直接投影，不调用任何注册工具；
+  - 澄清用例禁止全部工具；预算失败用例不强制要求工具调用；
+- 审阅稿补充明确的工具口径与“可选工具”字段，确保必需、可选、禁止三者对四个
+  注册工具形成互斥完备划分。
+
+### 验证
+
+- `make agent-trajectory-datasets` 通过；
+- 新增工具合同回归，覆盖 39 条划分、候选/混合/跨年/资格引导及 v0.1.0 留存；
+- `make agent-trajectory-eval` 使用 v0.1.1 草稿通过；
+- `make py-check py-test` 通过。
+
+## 599. 签核 Agent 轨迹评测集 v0.1.1
+
+**日期与范围**：2026-12-30。Francis 在逐条审阅 39 条样本并确认工具划分无问题后，
+签核 `agent-trajectory-hunan-2025-v0.1.1`。不调用真实模型，不绑定目标
+STAGING release，不修改 active release。
+
+### 签核产物
+
+- 保留 `agent-trajectory-hunan-2025-v0.1.1-draft`
+  （`PENDING_SIGNOFF`），新增正式版本
+  `agent-trajectory-hunan-2025-v0.1.1`（`SIGNED_OFF`，`review_revision=2`）；
+- 签核时间：`2026-12-30T14:21:30+08:00`；签核人：Francis；
+- 正式版本保留与草稿完全一致的 39 条 `cases.jsonl`，并生成
+  `signoff-record.md`，记录工具合同范围及 dataset/review/fixture 哈希；
+- 数据集签核不替代真实模型费用授权、目标 STAGING 绑定、真实模型评测、
+  人工逐条审阅或最终基线签核。
+
+### 验证
+
+- `make agent-trajectory-datasets` 检查草稿、正式版、历史 v0.1.0、工作流边界和
+  故障集均通过；
+- `make agent-trajectory-eval` 使用正式 v0.1.1 的 39 条契约桩通过；
+- `make py-check py-test` 通过。
+
+## 600. 完成 Agent 轨迹 v0.1.1 目标 STAGING 真实模型评测
+
+**日期与范围**：2026-12-30。按 Francis 确认的
+`1,000,000 USD_MICRO / 160 attempts / 3,000,000 tokens` 总额度，基于 active
+release 创建 STAGING 副本并完成 39 条 Agent 轨迹真实模型评测；不激活 release。
+
+### 目标与预算
+
+- 基础 active release：`rel_vp_235c2554254305a01f673ece`（保持 `PUBLISHED`）；
+- 新 STAGING release：`rel_vp_aa13c51be91f812b4687276f`；
+- 绑定目录：
+  `data/golden/agent-trajectory-hunan-2025-v0.1.1-rel_vp_aa13c51be91f812b4687276f`，
+  39 条全部保留，`policy_evidence_mismatches=[]`；
+- r1 实际使用 54 attempts、`140,607 USD_MICRO`；因评测侧契约一致性问题未作为
+  最终批次。
+- r2 实际使用 54 attempts、`140,653 USD_MICRO`、90,423 tokens；`ri-048` 在修复
+  后另行做零模型调用的确定性重放（0 attempts、0 费用）；
+- 两次真实批次累计 108 attempts、`281,260 USD_MICRO`，低于确认额度。
+
+### 修复
+
+- 绑定器在重映射目标政策证据时同步更新 `expected.trajectory.required_output_refs`
+  和 `get_evidence_detail` 参数契约；
+- 边界校验允许目标 release 绑定仅重映射证据引用，并为轨迹集保留的 FR-28 源
+  数据集建立临时依赖别名；
+- 有 `expected.trajectory` 时，轨迹工具断言成为唯一工具口径，避免与旧结果级
+  `required_external_tools` 重复冲突；非轨迹动作禁令仍继续检查；
+- `WAITING_HITL` 澄清态允许无最终结果码；允许预算耗尽场景在结果层失败关闭时，
+  底层 run 记录为已返回确定性安全降级内容的 `SUCCEEDED / ANSWERED`；
+- `ri-048` 恢复为简短资格引导：输出 `REPORT_EXPLANATION` 块、候选标识和
+  `HANDOFF_ELIGIBILITY_CHECK` 动作，不调用模型或注册工具。
+
+### 最终结果
+
+- 真实评测批次：`agent-trajectory-20261230-pilot-r2`；
+- 最终 outcomes：
+  `data/eval/agent-trajectory-20261230-pilot-r2/outcomes-repaired.jsonl`；
+- EvalRun：
+  `eval_f5c6db6eb045c0afcd39a60b960d919843b21a7f0f3532f61807daf2f4ad7c8d`，
+  文件 `data/eval/agent-trajectory-20261230-pilot-r2/eval-run.json`；
+- 39/39 机械门禁通过，`hard_gate=PASS`，
+  `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+- 轨迹必需工具 41/41 命中，禁止/额外工具 0；
+- 中文人工审阅稿：
+  `data/eval/agent-trajectory-20261230-pilot-r2/real-model-review-zh.md`；
+- 尚未完成人工逐条审阅与基线签核；active release 未改变，目标 STAGING 仍未激活。
+
+## 601. 修复混合只读查询重复记录 `search_bound_policy`
+
+**日期与范围**：2026-12-30。修复真实 Agent 轨迹中混合只读查询重复出现
+`search_bound_policy` 的问题；不调用真实模型，不改写既有真实 outcomes。
+
+### 根因
+
+- 混合问题进入规划器前会先执行一次确定性绑定检索；
+- 该结果只写入 `initial_tool_traces`，Agent 图仍以空 `fact_bundle`、
+  `policy_search_attempted=false`、空 `seen_tool_calls` 和空
+  `previous_tool_calls` 启动；
+- 模型看不到已返回的政策证据，于是再次规划检索。第二次命中
+  `ReportPolicyTool._search_cache`（0 ms），没有二次数据库/向量检索，但仍作为
+  第二条 `TOOL_RETURNED` 轨迹出现，并额外消耗一次规划工具调用额度。
+
+### 修复
+
+- 确定性预检索成功后，将 `policy_outcome.bundle` 作为 Agent 图初始
+  `fact_bundle`；
+- 同步注入 `policy_search_attempted=true`、`policy_evidence_found=true`、
+  政策限制、`seen_tool_calls` 与 `previous_tool_calls`；
+- 保留原设计：确定性预检索仍不占用规划器六次工具预算；
+- `_canonical_tool_call` 将 `search_bound_policy` 的模型改写 `query_text` 归一为
+  服务端绑定问题，因此任何后续政策检索请求都按重复调用处理；
+- 新增回归覆盖：
+  - 预检索成功后规划器可直接读取政策事实，不再次追加检索；
+  - 模型仍主动规划检索时，只会出现一条已执行的 `search_bound_policy`，
+    第二次尝试以 `DUPLICATE_TOOL_CALL` 拒绝。
+
+### 验证
+
+- 报告解释契约 47 项回归通过；
+- `make py-check py-test` 通过。
+
+现有 `agent-trajectory-20261230-pilot-r2` outcomes 保留为修复前真实执行证据；
+下一轮真实评测需使用新批次，不能覆盖该产物。

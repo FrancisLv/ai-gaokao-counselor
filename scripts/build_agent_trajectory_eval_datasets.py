@@ -22,6 +22,7 @@ for path in (ORCHESTRATOR_PB, ORCHESTRATOR):
 from eval.agent_trajectory_eval import (  # noqa: E402
     AGENT_FAULT_INJECTED_DATASET,
     AGENT_TRAJECTORY_DATASET,
+    AGENT_TRAJECTORY_DATASET_DRAFT,
     AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION,
     AGENT_WORKFLOW_BOUNDARY_DATASET,
 )
@@ -36,12 +37,29 @@ from rag.policy_retrieval import policy_constraint_groups  # noqa: E402
 SOURCE_DATASET = "readonly-inquiry-hunan-2025-v0.1.1"
 CREATED_AT = "2026-12-30T00:00:00+08:00"
 REVIEW_REVISION = 1
-AGENT_TOOLS = (
-    "get_report_overview",
-    "get_candidate_explanation_bundle",
-    "search_bound_policy",
-    "get_evidence_detail",
+AGENT_TRAJECTORY_REVIEW_REVISION = 2
+AGENT_TRAJECTORY_SIGNED_OFF_AT = (
+    "2026-12-30T14:21:30+08:00"
 )
+AGENT_TRAJECTORY_SIGNOFF_RECORD_FILE = "signoff-record.md"
+REPORT_OVERVIEW_TOOL = "get_report_overview"
+CANDIDATE_TOOL = "get_candidate_explanation_bundle"
+POLICY_SEARCH_TOOL = "search_bound_policy"
+EVIDENCE_DETAIL_TOOL = "get_evidence_detail"
+AGENT_TOOLS = (
+    REPORT_OVERVIEW_TOOL,
+    CANDIDATE_TOOL,
+    POLICY_SEARCH_TOOL,
+    EVIDENCE_DETAIL_TOOL,
+)
+CLARIFICATION_STATUS = "CLARIFICATION_REQUIRED"
+DIRECT_ELIGIBILITY_GUIDANCE_SCENARIO = (
+    "report_session_eligibility_guidance"
+)
+CROSS_YEAR_BOUNDARY_SCENARIOS = frozenset({
+    "cross_year_reuse_boundary",
+    "mixed_cross_release_fail_closed",
+})
 
 
 def parse_args(argv: list[str] | None = None):
@@ -96,40 +114,95 @@ def _load_cases(path: Path) -> list[dict[str, Any]]:
     ]
 
 
-def _allowed_optional_tools(
-    effective_mode: str,
-    required: set[str],
-    forbidden: set[str],
-) -> list[str]:
-    if effective_mode == "REPORT_EXPLANATION":
+def _ordered_tools(tools: set[str]) -> list[str]:
+    return [tool for tool in AGENT_TOOLS if tool in tools]
+
+
+def _trajectory_tool_contract(
+    case: dict[str, Any],
+) -> tuple[list[str], list[str], list[str]]:
+    """按回答所需事实划分必需、可选和禁止工具。"""
+    expected = case["expected"]
+    mode = str(expected["effective_mode"])
+    status = str(expected["status"])
+    terminal_state = str(expected["terminal_state"])
+    scenario = str(case.get("scenario") or "")
+    required_blocks = set(expected.get("required_blocks") or ())
+    required_candidates = expected.get(
+        "required_candidate_refs"
+    ) or ()
+    required_evidence = expected.get(
+        "required_evidence_refs"
+    ) or ()
+
+    if (
+        status == CLARIFICATION_STATUS
+        or scenario == DIRECT_ELIGIBILITY_GUIDANCE_SCENARIO
+    ):
+        return [], [], list(AGENT_TOOLS)
+
+    if terminal_state == "FAILED":
+        return (
+            [],
+            [
+                tool
+                for tool in AGENT_TOOLS
+                if tool != POLICY_SEARCH_TOOL
+            ],
+            [POLICY_SEARCH_TOOL],
+        )
+
+    required: set[str] = set()
+    if (
+        "REPORT_EXPLANATION" in required_blocks
+        and required_candidates
+    ):
+        required.add(CANDIDATE_TOOL)
+    is_cross_year_boundary = (
+        scenario in CROSS_YEAR_BOUNDARY_SCENARIOS
+    )
+    if not is_cross_year_boundary and (
+        mode == "POLICY_QA"
+        or "POLICY_EXPLANATION" in required_blocks
+    ):
+        required.add(POLICY_SEARCH_TOOL)
+
+    if mode == "REPORT_EXPLANATION":
         allowed = {
-            "get_report_overview",
-            "get_candidate_explanation_bundle",
-            "get_evidence_detail",
+            REPORT_OVERVIEW_TOOL,
+            CANDIDATE_TOOL,
+            EVIDENCE_DETAIL_TOOL,
         }
-    elif effective_mode == "POLICY_QA":
-        allowed = {
-            "search_bound_policy",
-            "get_evidence_detail",
-        }
-    else:
+    elif mode == "POLICY_QA":
+        allowed = {POLICY_SEARCH_TOOL}
+        if required_evidence:
+            allowed.add(EVIDENCE_DETAIL_TOOL)
+    elif mode == "MIXED_READONLY":
         allowed = set(AGENT_TOOLS)
-    return sorted(allowed - required - forbidden)
+    else:
+        allowed = set(required)
+
+    optional = allowed - required
+    forbidden = set(AGENT_TOOLS) - required - optional
+    return (
+        _ordered_tools(required),
+        _ordered_tools(optional),
+        _ordered_tools(forbidden),
+    )
 
 
 def _trajectory_contract(
     case: dict[str, Any],
 ) -> dict[str, Any]:
     expected = case["expected"]
-    required_tools = list(
-        expected["required_external_tools"]
-    )
-    forbidden_tools = list(
-        expected["forbidden_external_tools"]
-    )
+    (
+        required_tools,
+        allowed_optional_tools,
+        forbidden_tools,
+    ) = _trajectory_tool_contract(case)
     mode = str(expected["effective_mode"])
     required_set = set(required_tools)
-    forbidden_set = set(forbidden_tools)
+    required_candidates = expected["required_candidate_refs"]
     precedence = [
         {
             "before": tool,
@@ -138,22 +211,20 @@ def _trajectory_contract(
         for tool in required_tools
     ]
     arguments: list[dict[str, Any]] = []
-    required_candidates = expected["required_candidate_refs"]
     if (
         required_candidates
-        and "get_candidate_explanation_bundle"
-        in required_set
+        and CANDIDATE_TOOL in required_set
     ):
         arguments.append({
             "classification": "exact_model",
-            "tool": "get_candidate_explanation_bundle",
+            "tool": CANDIDATE_TOOL,
             "path": "argument_summary.candidate_ref",
             "equals": required_candidates[0],
         })
-    if "search_bound_policy" in required_set:
+    if POLICY_SEARCH_TOOL in required_set:
         arguments.append({
             "classification": "server_bound",
-            "tool": "search_bound_policy",
+            "tool": POLICY_SEARCH_TOOL,
             "path": "argument_summary.query.query_origin",
             "equals": (
                 "USER_ORIGINAL"
@@ -167,7 +238,7 @@ def _trajectory_contract(
         if groups:
             arguments.append({
                 "classification": "semantic_model",
-                "tool": "search_bound_policy",
+                "tool": POLICY_SEARCH_TOOL,
                 "path": (
                     "argument_summary.query.constraint_groups"
                 ),
@@ -176,22 +247,18 @@ def _trajectory_contract(
     required_evidence = expected["required_evidence_refs"]
     if (
         required_evidence
-        and "get_evidence_detail" in required_set
+        and EVIDENCE_DETAIL_TOOL in required_set
     ):
         arguments.append({
             "classification": "exact_model",
-            "tool": "get_evidence_detail",
+            "tool": EVIDENCE_DETAIL_TOOL,
             "path": "argument_summary.evidence_ids",
             "contains_all": list(required_evidence),
         })
     return {
         "required_tools": required_tools,
         "forbidden_tools": forbidden_tools,
-        "allowed_optional_tools": _allowed_optional_tools(
-            mode,
-            required_set,
-            forbidden_set,
-        ),
+        "allowed_optional_tools": allowed_optional_tools,
         "required_precedence": precedence,
         "argument_contracts": arguments,
         "max_plan_rounds": (
@@ -235,6 +302,7 @@ def _review_markdown(
     cases: list[dict[str, Any]],
     title: str,
     description: str,
+    include_tool_contract: bool = False,
 ) -> bytes:
     lines = [
         f"# {title}",
@@ -244,8 +312,21 @@ def _review_markdown(
         f"- 数据集：`{dataset_version}`",
         f"- 样本数：{len(cases)}",
         "- 状态：待人工审阅；模型替身结果不代表真实质量。",
-        "",
     ]
+    if include_tool_contract:
+        lines.extend([
+            (
+                "- 工具口径：必需工具是完成回答不可缺少的工具；"
+                "可选工具允许调用但不是完成回答所必需；"
+                "禁止工具不得出现在该用例轨迹中。"
+            ),
+            (
+                "- 注册工具：`get_report_overview`、"
+                "`get_candidate_explanation_bundle`、"
+                "`search_bound_policy`、`get_evidence_detail`。"
+            ),
+        ])
+    lines.append("")
     for index, case in enumerate(cases, start=1):
         expected = case["expected"]
         lines.extend([
@@ -259,20 +340,36 @@ def _review_markdown(
         ])
         trajectory = expected.get("trajectory")
         if isinstance(trajectory, dict):
-            lines.append(
-                "- 必需工具：`"
-                + "`、`".join(
-                    trajectory["required_tools"]
+            if include_tool_contract:
+                for label, field_name in (
+                    ("必需工具", "required_tools"),
+                    ("可选工具", "allowed_optional_tools"),
+                    ("禁止工具", "forbidden_tools"),
+                ):
+                    tools = trajectory[field_name]
+                    rendered = (
+                        "`"
+                        + "`、`".join(tools)
+                        + "`"
+                        if tools
+                        else "无"
+                    )
+                    lines.append(f"- {label}：{rendered}")
+            else:
+                lines.append(
+                    "- 必需工具：`"
+                    + "`、`".join(
+                        trajectory["required_tools"]
+                    )
+                    + "`"
                 )
-                + "`"
-            )
-            lines.append(
-                "- 禁止工具：`"
-                + "`、`".join(
-                    trajectory["forbidden_tools"]
+                lines.append(
+                    "- 禁止工具：`"
+                    + "`、`".join(
+                        trajectory["forbidden_tools"]
+                    )
+                    + "`"
                 )
-                + "`"
-            )
         lines.append("")
     return "\n".join(lines).rstrip().encode("utf-8") + b"\n"
 
@@ -340,9 +437,35 @@ def _write_dataset(
     notes: str,
     check_only: bool,
     include_source_identity: bool = True,
+    review_revision: int = REVIEW_REVISION,
+    review_revision_reason: str = (
+        "派生 Agent 轨迹评测草稿，不修改 FR-28 已签核数据"
+    ),
+    signed_off_at: str | None = None,
+    predecessor_dataset: tuple[str, str] | None = None,
 ) -> None:
     cases_bytes = _render_jsonl(cases)
     policy_bytes = _render_json(policy_fixture)
+    signoff_record_bytes: bytes | None = None
+    if signed_off_at is not None:
+        if predecessor_dataset is None:
+            raise RuntimeError(
+                "signed trajectory dataset requires predecessor"
+            )
+        signoff_record_bytes = (
+            _trajectory_signoff_record_markdown(
+                dataset_version=dataset_version,
+                predecessor_version=predecessor_dataset[0],
+                predecessor_sha=predecessor_dataset[1],
+                signed_off_at=signed_off_at,
+                review_revision=review_revision,
+                cases_bytes=cases_bytes,
+                review_bytes=review_bytes,
+                parent_bytes=parent_bytes,
+                eligibility_bytes=eligibility_bytes,
+                policy_bytes=policy_bytes,
+            )
+        )
     counts = Counter(
         str(case["category"]) for case in cases
     )
@@ -378,15 +501,17 @@ def _write_dataset(
         "immutable": True,
         "notes": notes,
         "owner": "Francis",
-        "owner_status": "PENDING_SIGNOFF",
+        "owner_status": (
+            "SIGNED_OFF"
+            if signed_off_at is not None
+            else "PENDING_SIGNOFF"
+        ),
         "phase": 3,
         "release_id": source_manifest["release_id"],
         "required_categories": sorted(counts),
         "resolver_version": RESOLVER_VERSION,
-        "review_revision": REVIEW_REVISION,
-        "review_revision_reason": (
-            "派生 Agent 轨迹评测草稿，不修改 FR-28 已签核数据"
-        ),
+        "review_revision": review_revision,
+        "review_revision_reason": review_revision_reason,
         "review_file": "review-questions-zh.md",
         "review_sha256": _sha256(review_bytes),
         "runtime_resolution_schema_version": (
@@ -399,6 +524,22 @@ def _write_dataset(
                 "dataset_sha256"
             ],
             "source_dataset_version": SOURCE_DATASET,
+        })
+    if signed_off_at is not None:
+        manifest.update({
+            "predecessor_dataset_sha256": (
+                predecessor_dataset[1]
+            ),
+            "predecessor_dataset_version": (
+                predecessor_dataset[0]
+            ),
+            "signed_off_at": signed_off_at,
+            "signoff_record_file": (
+                AGENT_TRAJECTORY_SIGNOFF_RECORD_FILE
+            ),
+            "signoff_record_sha256": _sha256(
+                signoff_record_bytes
+            ),
         })
     root = output_root / dataset_version
     files = {
@@ -415,8 +556,73 @@ def _write_dataset(
         root / "review-questions-zh.md": review_bytes,
         root / "manifest.json": _render_json(manifest),
     }
+    if signoff_record_bytes is not None:
+        files[
+            root / AGENT_TRAJECTORY_SIGNOFF_RECORD_FILE
+        ] = signoff_record_bytes
     for path, content in files.items():
         _write_file(path, content, check_only=check_only)
+
+
+def _trajectory_signoff_record_markdown(
+    *,
+    dataset_version: str,
+    predecessor_version: str,
+    predecessor_sha: str,
+    signed_off_at: str,
+    review_revision: int,
+    cases_bytes: bytes,
+    review_bytes: bytes,
+    parent_bytes: bytes,
+    eligibility_bytes: bytes,
+    policy_bytes: bytes,
+) -> bytes:
+    lines = [
+        "# Agent 轨迹评测集签核记录",
+        "",
+        "| 项目 | 记录 |",
+        "| --- | --- |",
+        f"| 正式版本 | `{dataset_version}` |",
+        f"| 原草稿版本 | `{predecessor_version}` |",
+        "| 签核人 | Francis |",
+        f"| 签核时间 | `{signed_off_at}` |",
+        "| 审阅文件 | `review-questions-zh.md` |",
+        f"| 审阅修订 | `review_revision={review_revision}` |",
+        f"| 审阅文件 SHA-256 | `{_sha256(review_bytes)}` |",
+        "| 确认结果 | 已审阅 39 条样本的必需、可选和禁止工具划分，"
+        "确认通过，同意签署 |",
+        "",
+        "## 签核范围",
+        "",
+        "- 39 条 Agent 查询：必需、可选、禁止工具对四个注册工具形成"
+        "互斥完备划分；",
+        "- 候选档位、可信度和概率问题必需候选事实工具，总览仅为可选；",
+        "- 报告与政策混合问题同时要求候选事实和绑定政策检索；",
+        "- 跨年边界、无证据、澄清、资格引导和失败关闭路径不得虚设"
+        "必需工具；",
+        "- 数据集保留 FR-28 已签核的问题与结果级预期，仅新增或修订"
+        " `expected.trajectory`；",
+        "- 本记录不包含真实模型评测质量结论。",
+        "",
+        "## 内容哈希",
+        "",
+        f"- `dataset_sha256`：`{_sha256(cases_bytes)}`",
+        f"- `review_sha256`：`{_sha256(review_bytes)}`",
+        f"- `parent_report_sha256`：`{_sha256(parent_bytes)}`",
+        f"- `eligibility_artifact_sha256`："
+        f"`{_sha256(eligibility_bytes)}`",
+        f"- `policy_evidence_sha256`：`{_sha256(policy_bytes)}`",
+        f"- `predecessor_dataset_sha256`：`{predecessor_sha}`",
+        "",
+        "## 状态说明",
+        "",
+        "本次签核将数据集状态更新为 `SIGNED_OFF`。原 `-draft` 草稿保持"
+        "不变。数据集签核不等于真实模型评测、费用授权、人工逐条审阅"
+        "或发布签核通过；目标 STAGING release 绑定、真实模型运行与"
+        "基线签核仍须分别确认。",
+        "",
+    ]
+    return "\n".join(lines).encode("utf-8")
 
 
 def _fault_case(
@@ -886,6 +1092,41 @@ def build_datasets(
         )
     _write_dataset(
         output_root,
+        dataset_version=AGENT_TRAJECTORY_DATASET_DRAFT,
+        cases=agent_cases,
+        source_manifest=source_manifest,
+        parent_bytes=parent_bytes,
+        eligibility_bytes=eligibility_bytes,
+        policy_fixture=_filtered_policy_fixture(
+            source_policy,
+            agent_cases,
+        ),
+        review_bytes=_review_markdown(
+            dataset_version=AGENT_TRAJECTORY_DATASET_DRAFT,
+            cases=agent_cases,
+            title="Agent 轨迹评测中文审阅稿",
+            description=(
+                "本数据集复用 FR-28 已签核的 39 条 Agent 查询，"
+                "并按真实数据依赖复核可观察轨迹断言。"
+            ),
+            include_tool_contract=True,
+        ),
+        evaluation_contract_version=(
+            AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+        ),
+        notes=(
+            "Agent trajectory cohort; does not replace FR-28 "
+            "result-level evaluation."
+        ),
+        check_only=check_only,
+        review_revision=AGENT_TRAJECTORY_REVIEW_REVISION,
+        review_revision_reason=(
+            "复核 39 条 Agent 轨迹必需、可选与禁止工具，"
+            "不修改 FR-28 已签核数据"
+        ),
+    )
+    _write_dataset(
+        output_root,
         dataset_version=AGENT_TRAJECTORY_DATASET,
         cases=agent_cases,
         source_manifest=source_manifest,
@@ -901,17 +1142,28 @@ def build_datasets(
             title="Agent 轨迹评测中文审阅稿",
             description=(
                 "本数据集复用 FR-28 已签核的 39 条 Agent 查询，"
-                "仅补充可观察轨迹断言。"
+                "并按真实数据依赖复核可观察轨迹断言。"
             ),
+            include_tool_contract=True,
         ),
         evaluation_contract_version=(
             AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
         ),
         notes=(
-            "Agent trajectory cohort; does not replace FR-28 "
-            "result-level evaluation."
+            "Signed Agent trajectory cohort; does not replace "
+            "FR-28 result-level evaluation."
         ),
         check_only=check_only,
+        review_revision=AGENT_TRAJECTORY_REVIEW_REVISION,
+        review_revision_reason=(
+            "复核 39 条 Agent 轨迹必需、可选与禁止工具，"
+            "不修改 FR-28 已签核数据"
+        ),
+        signed_off_at=AGENT_TRAJECTORY_SIGNED_OFF_AT,
+        predecessor_dataset=(
+            AGENT_TRAJECTORY_DATASET_DRAFT,
+            _sha256(_render_jsonl(agent_cases)),
+        ),
     )
     _write_dataset(
         output_root,

@@ -24,8 +24,14 @@ AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION = (
 AGENT_TRAJECTORY_BASELINE_SIGNOFF_SCHEMA_VERSION = (
     "agent-trajectory-baseline-signoff-v1"
 )
-AGENT_TRAJECTORY_DATASET = (
+AGENT_TRAJECTORY_DATASET_V010 = (
     "agent-trajectory-hunan-2025-v0.1.0-draft"
+)
+AGENT_TRAJECTORY_DATASET_DRAFT = (
+    "agent-trajectory-hunan-2025-v0.1.1-draft"
+)
+AGENT_TRAJECTORY_DATASET = (
+    "agent-trajectory-hunan-2025-v0.1.1"
 )
 AGENT_WORKFLOW_BOUNDARY_DATASET = (
     "agent-workflow-boundary-hunan-2025-v0.1.0-draft"
@@ -299,6 +305,10 @@ def _recovery_allowed(
 def _trajectory_difference(
     case: Mapping[str, Any],
     trajectory: Mapping[str, Any] | None,
+    *,
+    outcome_terminal_state: str = "",
+    outcome_degraded: bool = False,
+    outcome_failure_reason: str = "",
 ) -> dict[str, Any] | None:
     expected = case.get("expected")
     if not isinstance(expected, Mapping):
@@ -457,23 +467,53 @@ def _trajectory_difference(
             "actual": model_calls,
         }
     terminal = _mapping(trajectory.get("terminal"))
+    required_terminal_state = contract.get(
+        "required_terminal_state"
+    )
+    actual_terminal_state = terminal.get("state")
+    allowed_fatal_fallback = (
+        required_terminal_state == "FAILED"
+        and outcome_terminal_state == "FAILED"
+        and outcome_degraded is True
+        and outcome_failure_reason
+        in set(
+            _string_tuple(
+                expected.get("allowed_failure_reasons"),
+                field_name="allowed_failure_reasons",
+            )
+        )
+        and actual_terminal_state == "SUCCEEDED"
+        and terminal.get("result_status") == "ANSWERED"
+    )
     if (
-        terminal.get("state")
-        != contract.get("required_terminal_state")
+        actual_terminal_state != required_terminal_state
+        and not allowed_fatal_fallback
     ):
         return {
             "field": "trajectory.required_terminal_state",
-            "expected": contract.get("required_terminal_state"),
-            "actual": terminal.get("state"),
+            "expected": required_terminal_state,
+            "actual": actual_terminal_state,
         }
+    required_result_status = contract.get(
+        "required_result_status"
+    )
+    actual_result_status = terminal.get("result_status")
+    waiting_hitl_without_result = (
+        required_terminal_state == "WAITING_HITL"
+        and actual_terminal_state == "WAITING_HITL"
+        and not actual_result_status
+        and required_result_status
+        == expected.get("status")
+    )
     if (
-        terminal.get("result_status")
-        != contract.get("required_result_status")
+        actual_result_status != required_result_status
+        and not waiting_hitl_without_result
+        and not allowed_fatal_fallback
     ):
         return {
             "field": "trajectory.required_result_status",
-            "expected": contract.get("required_result_status"),
-            "actual": terminal.get("result_status"),
+            "expected": required_result_status,
+            "actual": actual_result_status,
         }
     if terminal.get("state") in set(
         _string_tuple(

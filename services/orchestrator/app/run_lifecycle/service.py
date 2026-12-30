@@ -11325,11 +11325,39 @@ class RunLifecycle:
                     )
                 )
             else:
+                guidance_candidate_ref = str(
+                    (
+                        target_row.get("candidate_ref")
+                        if target_row is not None
+                        else resolved_candidate_ref
+                    )
+                    or ""
+                ).strip()
+                if not guidance_candidate_ref:
+                    guidance_candidate_ref = (
+                        _resolve_candidate_question(
+                            question,
+                            parent_payload,
+                        ).candidate_ref
+                    )
                 direct_projection = (
-                    new_report_fallback_projection(
-                        self._disposition_target_from_resolution(
-                            explain_resolution
-                        )
+                    self._with_eligibility_guidance_action(
+                        self._with_eligibility_guidance_answer({
+                            "status": "ANSWERED",
+                            "answer": "",
+                            "blocks": [],
+                            "candidate_refs": (
+                                [guidance_candidate_ref]
+                                if guidance_candidate_ref
+                                else []
+                            ),
+                            "fact_refs": [],
+                            "citations": [],
+                            "limitations": [],
+                            "suggested_followups": [],
+                            "suggested_actions": [],
+                        }),
+                        resolution=explain_resolution,
                     )
                 )
         direct_explain = direct_projection is not None
@@ -13959,7 +13987,7 @@ class RunLifecycle:
         sanitized = RunLifecycle._sanitize_suggested_actions(payload)
         guidance = (
             "个人报考资格不能在报告解释中直接判断，"
-            "也不能代替资格结论；请在正式报告中按当前高考"
+            "也不能代替资格结论；请在正式方案中按当前高考"
             "年份对应的招生规则核验。"
         )
         return {

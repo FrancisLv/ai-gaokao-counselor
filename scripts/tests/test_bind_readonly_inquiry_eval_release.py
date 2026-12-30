@@ -27,6 +27,10 @@ from app.run_lifecycle.report_explain_contract import (  # noqa: E402
 from app.run_lifecycle.release_runtime import (  # noqa: E402
     CURRENT_RELEASE_RUNTIME_CONFIG,
 )
+from eval.agent_trajectory_eval import (  # noqa: E402
+    AGENT_TRAJECTORY_DATASET,
+    AGENT_TRAJECTORY_DATASET_DRAFT,
+)
 from eval.readonly_inquiry_eval import (  # noqa: E402
     build_contract_stub_outcomes,
     evaluate_readonly_inquiry_cases,
@@ -218,6 +222,74 @@ class ReadonlyInquiryReleaseBindingTests(unittest.TestCase):
                 execution_mode="CONTRACT_STUB",
             )
             self.assertEqual(report.hard_gate_status, "PASS")
+
+    def test_binds_agent_trajectory_dataset_with_source_alias(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / AGENT_TRAJECTORY_DATASET
+            shutil.copytree(
+                ROOT
+                / "data"
+                / "golden"
+                / AGENT_TRAJECTORY_DATASET,
+                source,
+            )
+            shutil.copytree(
+                ROOT
+                / "data"
+                / "golden"
+                / AGENT_TRAJECTORY_DATASET_DRAFT,
+                root / AGENT_TRAJECTORY_DATASET_DRAFT,
+            )
+            shutil.copytree(
+                ROOT
+                / "data"
+                / "golden"
+                / "readonly-inquiry-hunan-2025-v0.1.1",
+                root / "readonly-inquiry-hunan-2025-v0.1.1",
+            )
+            loaded = load_readonly_inquiry_eval_dataset(source)
+            output = root / f"{AGENT_TRAJECTORY_DATASET}-{RELEASE_ID}"
+
+            summary = BINDER.bind_readonly_inquiry_eval_release(
+                source,
+                output,
+                release_id=RELEASE_ID,
+                confirmed_by="Francis",
+                confirmed_at=CONFIRMED_AT,
+                results_by_case=_results_by_case(loaded),
+                release_metadata=_release_metadata(),
+            )
+
+            self.assertEqual(summary["case_count"], 39)
+            bound = load_readonly_inquiry_eval_dataset(output)
+            self.assertEqual(
+                bound.manifest["binding"][
+                    "source_dataset_version"
+                ],
+                AGENT_TRAJECTORY_DATASET,
+            )
+            self.assertEqual(
+                bound.manifest["source_dataset_version"],
+                "readonly-inquiry-hunan-2025-v0.1.1",
+            )
+            self.assertEqual(
+                bound.cases[0]["expected"]["trajectory"][
+                    "required_tools"
+                ],
+                ["search_bound_policy"],
+            )
+            self.assertEqual(
+                bound.cases[0]["expected"]["trajectory"][
+                    "required_output_refs"
+                ],
+                [
+                    "evidence:"
+                    + bound.cases[0]["expected"][
+                        "required_evidence_refs"
+                    ][0]
+                ],
+            )
 
     def test_rejects_unsigned_source(self):
         with tempfile.TemporaryDirectory() as directory:

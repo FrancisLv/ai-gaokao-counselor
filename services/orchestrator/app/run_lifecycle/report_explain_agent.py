@@ -2035,6 +2035,14 @@ class ReportExplanationAgent:
                 )
 
         initial_tool_traces: tuple[ReportToolTrace, ...] = ()
+        initial_fact_bundle: ReportFactBundle | None = None
+        initial_seen_tool_calls: tuple[str, ...] = ()
+        initial_previous_tool_calls: tuple[
+            dict[str, Any], ...
+        ] = ()
+        initial_policy_limitations: tuple[str, ...] = ()
+        initial_policy_search_attempted = False
+        initial_policy_evidence_found = False
         if (
             self._model is not None
             and policy_question_required
@@ -2168,6 +2176,29 @@ class ReportExplanationAgent:
                     actor="RUNTIME",
                     query_origin="DETERMINISTIC_BOUND",
                 ),
+            )
+            initial_fact_bundle = policy_outcome.bundle
+            initial_seen_tool_calls = (
+                _canonical_tool_call(policy_call),
+            )
+            initial_previous_tool_calls = (
+                {
+                    "name": POLICY_SEARCH_TOOL_NAME,
+                    "arguments": {
+                        "query_text": (
+                            sanitize_policy_search_query(
+                                question
+                            )
+                        ),
+                    },
+                },
+            )
+            initial_policy_search_attempted = True
+            initial_policy_evidence_found = True
+            initial_policy_limitations = (
+                (policy_outcome.limitation,)
+                if policy_outcome.limitation
+                else ()
             )
 
         if self._model is None:
@@ -3010,15 +3041,23 @@ class ReportExplanationAgent:
             {
                 "decision_rounds": 0,
                 "tool_calls_used": 0,
-                "seen_tool_calls": (),
+                "seen_tool_calls": initial_seen_tool_calls,
                 "pending_calls": (),
-                "previous_tool_calls": (),
-                "fact_bundle": None,
+                "previous_tool_calls": (
+                    initial_previous_tool_calls
+                ),
+                "fact_bundle": initial_fact_bundle,
                 "candidate_bundle_used": False,
-                "policy_search_attempted": False,
-                "policy_evidence_found": False,
+                "policy_search_attempted": (
+                    initial_policy_search_attempted
+                ),
+                "policy_evidence_found": (
+                    initial_policy_evidence_found
+                ),
                 "policy_failure_reason": "",
-                "policy_limitations": (),
+                "policy_limitations": (
+                    initial_policy_limitations
+                ),
                 "tool_traces": initial_tool_traces,
                 "planner_failure_reason": "",
                 "failure_reason": "",
@@ -5993,6 +6032,10 @@ def _canonical_tool_call(call: ReportToolCall) -> str:
     arguments = dict(call.arguments)
     if call.name == OVERVIEW_TOOL_NAME:
         arguments["focus"] = arguments.get("focus", "GENERAL")
+    elif call.name == POLICY_SEARCH_TOOL_NAME:
+        # 报告解释中的政策检索始终由服务端绑定原始问题；模型改写
+        # query_text 不会改变实际检索，因此统一视为同一个调用。
+        arguments = {"query_text": "<bound-question>"}
     try:
         return json.dumps(
             {"name": call.name, "arguments": arguments},

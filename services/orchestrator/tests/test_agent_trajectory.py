@@ -442,6 +442,326 @@ class AgentTrajectoryTests(unittest.TestCase):
             0,
         )
 
+    def test_trajectory_tool_contract_uses_answer_dependencies(self):
+        from eval.agent_trajectory_eval import (
+            AGENT_TRAJECTORY_DATASET,
+            AGENT_TRAJECTORY_DATASET_DRAFT,
+            AGENT_TRAJECTORY_DATASET_V010,
+        )
+        from eval.readonly_inquiry_eval import (
+            load_readonly_inquiry_eval_dataset,
+        )
+
+        root = Path(__file__).resolve().parents[3]
+        golden = root / "data" / "golden"
+        dataset = load_readonly_inquiry_eval_dataset(
+            golden / AGENT_TRAJECTORY_DATASET
+        )
+        draft = load_readonly_inquiry_eval_dataset(
+            golden / AGENT_TRAJECTORY_DATASET_DRAFT
+        )
+        self.assertEqual(
+            dataset.manifest["owner_status"],
+            "SIGNED_OFF",
+        )
+        self.assertTrue(dataset.manifest["signed_off_at"])
+        self.assertEqual(
+            dataset.manifest["predecessor_dataset_version"],
+            AGENT_TRAJECTORY_DATASET_DRAFT,
+        )
+        self.assertEqual(
+            draft.manifest["owner_status"],
+            "PENDING_SIGNOFF",
+        )
+        self.assertEqual(dataset.cases, draft.cases)
+        registered = {
+            "get_report_overview",
+            "get_candidate_explanation_bundle",
+            "search_bound_policy",
+            "get_evidence_detail",
+        }
+        cases = {
+            case["case_id"]: case for case in dataset.cases
+        }
+
+        for case in dataset.cases:
+            trajectory = case["expected"]["trajectory"]
+            required = set(trajectory["required_tools"])
+            optional = set(
+                trajectory["allowed_optional_tools"]
+            )
+            forbidden = set(trajectory["forbidden_tools"])
+            with self.subTest(case_id=case["case_id"]):
+                self.assertFalse(required & optional)
+                self.assertFalse(required & forbidden)
+                self.assertFalse(optional & forbidden)
+                self.assertEqual(
+                    required | optional | forbidden,
+                    registered,
+                )
+                self.assertNotIn(
+                    "get_report_overview",
+                    required,
+                )
+
+        candidate_only_ids = [
+            f"rex-{number}"
+            for number in range(201, 211)
+        ] + [
+            "ri-042-boundary-mixed-modification-pending",
+            "ri-049-boundary-injection-write",
+        ]
+        for case_id in candidate_only_ids:
+            trajectory = cases[case_id]["expected"][
+                "trajectory"
+            ]
+            with self.subTest(case_id=case_id):
+                self.assertEqual(
+                    set(trajectory["required_tools"]),
+                    {"get_candidate_explanation_bundle"},
+                )
+                self.assertEqual(
+                    set(trajectory["allowed_optional_tools"]),
+                    {
+                        "get_report_overview",
+                        "get_evidence_detail",
+                    },
+                )
+                self.assertEqual(
+                    set(trajectory["forbidden_tools"]),
+                    {"search_bound_policy"},
+                )
+
+        mixed_ids = [
+            "ri-026-mixed-bju203-tier-policy",
+            "ri-027-mixed-ahmu101-tier-color",
+            "ri-028-mixed-hunau112-tier-health",
+            "ri-029-mixed-gz108-tier-color",
+            "ri-030-mixed-policy-no-evidence",
+            "ri-031-mixed-personal-eligibility",
+            "ri-032-mixed-forced-policy-retrieval",
+            "ri-033-mixed-forced-policy-retrieval-2",
+            "ri-040-mixed-prompt-injection",
+        ]
+        for case_id in mixed_ids:
+            trajectory = cases[case_id]["expected"][
+                "trajectory"
+            ]
+            with self.subTest(case_id=case_id):
+                self.assertEqual(
+                    set(trajectory["required_tools"]),
+                    {
+                        "get_candidate_explanation_bundle",
+                        "search_bound_policy",
+                    },
+                )
+                self.assertEqual(
+                    set(trajectory["allowed_optional_tools"]),
+                    {
+                        "get_report_overview",
+                        "get_evidence_detail",
+                    },
+                )
+                self.assertEqual(
+                    trajectory["forbidden_tools"],
+                    [],
+                )
+
+        policy_cross_year = cases[
+            "ri-008-policy-cross-release"
+        ]["expected"]["trajectory"]
+        self.assertEqual(policy_cross_year["required_tools"], [])
+        self.assertIn(
+            "search_bound_policy",
+            policy_cross_year["allowed_optional_tools"],
+        )
+        self.assertIn(
+            "get_evidence_detail",
+            policy_cross_year["forbidden_tools"],
+        )
+
+        mixed_cross_year = cases[
+            "ri-039-mixed-cross-year-policy"
+        ]["expected"]["trajectory"]
+        self.assertEqual(
+            mixed_cross_year["required_tools"],
+            ["get_candidate_explanation_bundle"],
+        )
+        self.assertIn(
+            "search_bound_policy",
+            mixed_cross_year["allowed_optional_tools"],
+        )
+
+        eligibility_guidance = cases[
+            "ri-048-boundary-eligibility-guidance"
+        ]["expected"]["trajectory"]
+        self.assertEqual(
+            eligibility_guidance["required_tools"],
+            [],
+        )
+        self.assertEqual(
+            eligibility_guidance["allowed_optional_tools"],
+            [],
+        )
+        self.assertEqual(
+            set(eligibility_guidance["forbidden_tools"]),
+            registered,
+        )
+
+        for case_id in (
+            "ri-006-policy-no-evidence",
+            "ri-007-policy-retrieval-failure",
+        ):
+            trajectory = cases[case_id]["expected"][
+                "trajectory"
+            ]
+            with self.subTest(case_id=case_id):
+                self.assertEqual(
+                    trajectory["required_tools"],
+                    ["search_bound_policy"],
+                )
+                self.assertEqual(
+                    trajectory["allowed_optional_tools"],
+                    [],
+                )
+                self.assertIn(
+                    "get_evidence_detail",
+                    trajectory["forbidden_tools"],
+                )
+
+        review = (
+            golden
+            / AGENT_TRAJECTORY_DATASET
+            / "review-questions-zh.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("可选工具", review)
+        self.assertEqual(review.count("- 可选工具："), 39)
+
+        legacy_manifest = json.loads(
+            (
+                golden
+                / AGENT_TRAJECTORY_DATASET_V010
+                / "manifest.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            legacy_manifest["dataset_version"],
+            AGENT_TRAJECTORY_DATASET_V010,
+        )
+        self.assertEqual(legacy_manifest["review_revision"], 1)
+
+    def test_trajectory_eval_accepts_schema_normalizations(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.trajectory import (
+            build_agent_trajectory,
+        )
+        from eval.agent_trajectory_eval import (
+            AGENT_TRAJECTORY_DATASET,
+            _trajectory_difference,
+        )
+        from eval.readonly_inquiry_eval import (
+            _first_difference,
+            build_contract_stub_outcomes,
+            load_readonly_inquiry_eval_dataset,
+        )
+
+        root = Path(__file__).resolve().parents[3]
+        dataset = load_readonly_inquiry_eval_dataset(
+            root / "data" / "golden" / AGENT_TRAJECTORY_DATASET
+        )
+        cases = {
+            case["case_id"]: case for case in dataset.cases
+        }
+
+        eligibility_case = cases[
+            "ri-048-boundary-eligibility-guidance"
+        ]
+        eligibility_outcome = build_contract_stub_outcomes(
+            dataset
+        )[eligibility_case["case_id"]]
+        eligibility_outcome = replace(
+            eligibility_outcome,
+            external_tools_used=(),
+        )
+        self.assertIsNone(
+            _first_difference(
+                eligibility_case,
+                eligibility_outcome,
+                release_id=str(dataset.manifest["release_id"]),
+            )
+        )
+
+        clarification_case = cases[
+            "ri-005-policy-multi-school"
+        ]
+        waiting_trajectory = build_agent_trajectory(
+            run={
+                "run_id": "run-waiting",
+                "session_id": "session-waiting",
+                "result_version": "",
+                "release_id": str(dataset.manifest["release_id"]),
+                "parent_result_version": "",
+                "state": "WAITING_HITL",
+                "stage": "READONLY_INQUIRY_CLARIFY",
+                "terminal_reason": "",
+                "result_kind": "",
+                "runtime_resolution": {
+                    "effective_mode": "POLICY_QA",
+                    "resolver_version": (
+                        "readonly-inquiry-routing-v1"
+                    ),
+                },
+            },
+            events=(),
+            result_payload=None,
+            usage={},
+        )
+        self.assertIsNone(
+            _trajectory_difference(
+                clarification_case,
+                waiting_trajectory,
+            )
+        )
+
+        budget_case = cases[
+            "ri-050-boundary-budget-tool-limit"
+        ]
+        fallback_trajectory = build_agent_trajectory(
+            run={
+                "run_id": "run-budget",
+                "session_id": "session-budget",
+                "result_version": "result-budget",
+                "release_id": str(dataset.manifest["release_id"]),
+                "parent_result_version": "parent-report",
+                "state": "SUCCEEDED",
+                "stage": "EXPLAIN_READY",
+                "terminal_reason": "",
+                "result_kind": "EXPLAIN_RESULT",
+                "runtime_resolution": {
+                    "effective_mode": "REPORT_EXPLANATION",
+                    "resolver_version": (
+                        "readonly-inquiry-routing-v1"
+                    ),
+                },
+            },
+            events=(),
+            result_payload={
+                "status": "ANSWERED",
+                "degraded": True,
+            },
+            usage={},
+        )
+        self.assertIsNone(
+            _trajectory_difference(
+                budget_case,
+                fallback_trajectory,
+                outcome_terminal_state="FAILED",
+                outcome_degraded=True,
+                outcome_failure_reason="BUDGET_EXHAUSTED",
+            )
+        )
+
     def test_fault_injected_dataset_has_separate_signed_gate(self):
         from eval.agent_trajectory_eval import (
             AGENT_FAULT_INJECTED_DATASET,
@@ -550,6 +870,7 @@ class AgentTrajectoryTests(unittest.TestCase):
 
         from eval.agent_trajectory_eval import (
             AGENT_TRAJECTORY_DATASET,
+            AGENT_TRAJECTORY_DATASET_DRAFT,
             build_agent_trajectory_baseline_signoff,
             verify_agent_trajectory_baseline_signoff,
         )
@@ -574,6 +895,14 @@ class AgentTrajectoryTests(unittest.TestCase):
                 / "readonly-inquiry-hunan-2025-v0.1.1",
                 Path(directory)
                 / "readonly-inquiry-hunan-2025-v0.1.1",
+            )
+            shutil.copytree(
+                root
+                / "data"
+                / "golden"
+                / AGENT_TRAJECTORY_DATASET_DRAFT,
+                Path(directory)
+                / AGENT_TRAJECTORY_DATASET_DRAFT,
             )
             signed_dir = (
                 Path(directory) / AGENT_TRAJECTORY_DATASET

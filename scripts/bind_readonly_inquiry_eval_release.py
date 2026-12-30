@@ -497,9 +497,32 @@ def _bound_policy_evidence(
                 f"{case_id}: required_evidence_refs 与证据数量不一致"
             )
         if expected_refs:
-            case["expected"]["required_evidence_refs"] = [
+            remapped_evidence_ids = [
                 item.evidence_id for item in matched
             ]
+            case["expected"]["required_evidence_refs"] = (
+                remapped_evidence_ids
+            )
+            trajectory = case["expected"].get("trajectory")
+            if isinstance(trajectory, dict):
+                trajectory["required_output_refs"] = [
+                    f"evidence:{evidence_id}"
+                    for evidence_id in remapped_evidence_ids
+                ]
+                contracts = trajectory.get(
+                    "argument_contracts"
+                )
+                if isinstance(contracts, list):
+                    for contract in contracts:
+                        if (
+                            isinstance(contract, dict)
+                            and contract.get("tool")
+                            == "get_evidence_detail"
+                            and "contains_all" in contract
+                        ):
+                            contract["contains_all"] = list(
+                                remapped_evidence_ids
+                            )
         fixture_cases[case_id] = {
             "status": "FOUND",
             "evidence": [
@@ -775,12 +798,29 @@ def bind_readonly_inquiry_eval_release(
         (staging_dir / "manifest.json").write_bytes(
             manifest_bytes
         )
-        source_alias = staging_root / source_version
-        if not source_alias.exists():
-            source_alias.symlink_to(
-                source_path,
-                target_is_directory=True,
+        source_aliases = {
+            source_version: source_path,
+        }
+        trajectory_source_version = str(
+            manifest.get("source_dataset_version") or ""
+        ).strip()
+        if trajectory_source_version:
+            source_aliases.setdefault(
+                trajectory_source_version,
+                source_path.parent / trajectory_source_version,
             )
+        for alias_name, alias_target in source_aliases.items():
+            if not alias_target.is_dir():
+                raise ValueError(
+                    "评测集依赖目录不存在："
+                    + str(alias_target)
+                )
+            source_alias = staging_root / alias_name
+            if not source_alias.exists():
+                source_alias.symlink_to(
+                    alias_target,
+                    target_is_directory=True,
+                )
         staged = load_readonly_inquiry_eval_dataset(staging_dir)
         report = evaluate_readonly_inquiry_cases(
             staged,

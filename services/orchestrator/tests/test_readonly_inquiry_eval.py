@@ -557,6 +557,7 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
             deterministic_ids = {
                 "ri-008-policy-cross-release",
                 "ri-039-mixed-cross-year-policy",
+                "ri-048-boundary-eligibility-guidance",
             }
             adapter = {
                 case_id: replace(
@@ -595,7 +596,7 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
         )
         self.assertEqual(
             report.metrics["provider_backed_answer_count"],
-            29,
+            28,
         )
 
     def test_cost_overrun_and_quality_below_target_fail(self):

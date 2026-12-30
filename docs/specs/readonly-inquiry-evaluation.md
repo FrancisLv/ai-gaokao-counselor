@@ -343,11 +343,22 @@ data/golden/
 - 2026-12-30，Francis 完成人工验收并确认收口；受控只读查询需求与评测发布任务
   均无剩余实现项或发布阻断。
 - Agent 轨迹专项评测在不修改上述已签核产物和 release 的前提下新增：
-  `agent-trajectory-hunan-2025-v0.1.0-draft`（39 条 Agent 查询轨迹）、
+  `agent-trajectory-hunan-2025-v0.1.1`
+  （39 条 Agent 查询轨迹，`review_revision=2`，Francis 已于
+  `2026-12-30T14:21:30+08:00` 签核），并保留
+  `agent-trajectory-hunan-2025-v0.1.1-draft` 和
+  `agent-trajectory-hunan-2025-v0.1.0-draft` 不变；另含
   `agent-workflow-boundary-hunan-2025-v0.1.0-draft`（6 条非 Agent 工作流边界）和
   `agent-fault-injected-hunan-2025-v0.1.0-draft`（11 条 TEST-only 故障注入）。
   轨迹与故障集使用 `agent-trajectory-eval-v1` 契约与
   `agent-trajectory-eval-run-v1` EvalRun，工作流边界继续使用原结果级契约。
+- v0.1.1 按回答所需事实重新划分四个注册工具：总览只作为可选上下文，不设为
+  必需；候选档位、可信度、概率等问题必须调用候选事实工具；混合问题同时要求
+  候选与绑定政策检索；无证据、跨年边界、澄清和资格引导不得虚设必需工具。
+- v0.1.1 已绑定新 STAGING release `rel_vp_aa13c51be91f812b4687276f`
+  （由 active `rel_vp_235c2554254305a01f673ece` 派生，未激活），并完成
+  39 条真实模型评测：`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`，
+  39/39 机械通过；当前等待 Francis 逐条人工审阅真实回答。
 - 真实执行器已接入轨迹重建：从单 run 的 `run_event` 与 LLM 账本恢复
   `agent-trajectory-v1` 并随 outcome 输出；同一评测 CLI 可通过
   `--review-output` 生成中文人工审阅稿，并在全部费用、人工审阅与基线条件

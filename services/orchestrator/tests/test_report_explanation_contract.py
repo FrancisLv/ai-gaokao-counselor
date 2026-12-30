@@ -272,7 +272,7 @@ class ReportExplanationContractTests(unittest.TestCase):
             for trace in outcome.tool_trace
             if trace.tool_name == "search_bound_policy"
         ]
-        self.assertGreaterEqual(len(policy_traces), 2)
+        self.assertEqual(len(policy_traces), 1)
         self.assertEqual(
             policy_traces[0].decision_round,
             0,
@@ -280,6 +280,14 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(
             policy_traces[0].query_origin,
             "DETERMINISTIC_BOUND",
+        )
+        self.assertIn(
+            "evidence-advisory-negation",
+            model.plan_requests[0].tool_results_json,
+        )
+        self.assertIn(
+            "search_bound_policy",
+            model.plan_requests[0].previous_tool_calls_json,
         )
 
         no_hard_model = _ScriptedModel(
@@ -421,6 +429,126 @@ class ReportExplanationContractTests(unittest.TestCase):
                 "结果为准，也不构成录取保证。"
             ),
             1,
+        )
+
+    def test_mixed_precheck_blocks_repeated_policy_search(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportExplanationAgent,
+            ReportToolCall,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        candidate = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key") == "candidate:5001|（203）"
+        )
+        candidate["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            def __init__(self):
+                self.calls = 0
+
+            async def retrieve(self, query):
+                self.calls += 1
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-bound-once",
+                            release_id=release_id,
+                            school_id="30",
+                            excerpt=(
+                                "色盲考生不得录取到"
+                                "计算机科学与技术专业。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        retriever = Retriever()
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="search_bound_policy",
+                            arguments={
+                                "query_text": "请再次检索招生章程",
+                            },
+                        ),
+                    ),
+                ),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.5001.203.identity]]："
+                                "[[fact:policy.evidence."
+                                "evidence-bound-once.source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=retriever,
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+
+        returned = [
+            trace
+            for trace in outcome.tool_trace
+            if (
+                trace.tool_name == "search_bound_policy"
+                and trace.status != "REJECTED"
+            )
+        ]
+        self.assertEqual(len(returned), 1)
+        self.assertEqual(retriever.calls, 1)
+        self.assertTrue(
+            any(
+                trace.tool_name == "search_bound_policy"
+                and trace.error_code == "DUPLICATE_TOOL_CALL"
+                for trace in outcome.tool_trace
+            )
         )
 
     def test_policy_answer_uses_user_facing_boundary_language(self):

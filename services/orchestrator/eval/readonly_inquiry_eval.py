@@ -20,6 +20,8 @@ from eval.eval_run import (
 from eval.agent_trajectory_eval import (
     AGENT_FAULT_INJECTED_DATASET,
     AGENT_TRAJECTORY_DATASET,
+    AGENT_TRAJECTORY_DATASET_DRAFT,
+    AGENT_TRAJECTORY_DATASET_V010,
     AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
     AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION,
     AGENT_WORKFLOW_BOUNDARY_DATASET,
@@ -28,6 +30,9 @@ from eval.agent_trajectory_eval import (
     trajectory_hard_gate_failed,
     trajectory_metrics,
     validate_expected_trajectory,
+)
+from app.run_lifecycle.report_explain_contract import (
+    ALLOWED_TOOL_NAMES as TRAJECTORY_TOOL_NAMES,
 )
 
 
@@ -117,6 +122,32 @@ _STAGE_SPECS = {
         },
         "phase": 3,
     },
+    AGENT_TRAJECTORY_DATASET_V010: {
+        "case_count": 39,
+        "category_counts": {
+            "boundary": 4,
+            "mixed_readonly": 15,
+            "policy_qa": 10,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+        ),
+        "phase": 3,
+    },
+    AGENT_TRAJECTORY_DATASET_DRAFT: {
+        "case_count": 39,
+        "category_counts": {
+            "boundary": 4,
+            "mixed_readonly": 15,
+            "policy_qa": 10,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
+        ),
+        "phase": 3,
+    },
     AGENT_TRAJECTORY_DATASET: {
         "case_count": 39,
         "category_counts": {
@@ -151,6 +182,7 @@ _OWNER_STATUSES = frozenset(
 _DETERMINISTIC_PROVIDER_OPTIONAL_SCENARIOS = frozenset({
     "cross_year_reuse_boundary",
     "mixed_cross_release_fail_closed",
+    "report_session_eligibility_guidance",
 })
 _CRITICALITIES = frozenset({"CRITICAL", "NORMAL"})
 _OPERATIONS = frozenset({"QUERY", "CONFIRM_HANDOFF"})
@@ -820,6 +852,7 @@ def _validate_trajectory_source(
         str(case["case_id"]): case
         for case in _load_jsonl(source_root / "cases.jsonl")
     }
+    is_bound = manifest.get("binding") is not None
     for case in cases:
         case_id = str(case["case_id"])
         source_case = source_cases.get(case_id)
@@ -829,7 +862,17 @@ def _validate_trajectory_source(
             )
         normalized = copy.deepcopy(case)
         normalized["expected"].pop("trajectory", None)
-        if normalized != source_case:
+        comparable_source = copy.deepcopy(source_case)
+        if is_bound:
+            normalized["expected"].pop(
+                "required_evidence_refs",
+                None,
+            )
+            comparable_source["expected"].pop(
+                "required_evidence_refs",
+                None,
+            )
+        if normalized != comparable_source:
             raise ValueError(
                 "trajectory case changed source expectations: "
                 f"{case_id}"
@@ -882,21 +925,55 @@ def _validate_release_binding(
     for index, (source_case, bound_case) in enumerate(
         zip(source_cases, cases, strict=True)
     ):
-        normalized_bound = copy.deepcopy(bound_case)
-        normalized_bound["expected"].pop(
-            "required_evidence_refs",
-            None,
-        )
-        normalized_source = copy.deepcopy(source_case)
-        normalized_source["expected"].pop(
-            "required_evidence_refs",
-            None,
-        )
+        normalized_bound = _normalize_bound_case(bound_case)
+        normalized_source = _normalize_bound_case(source_case)
         if normalized_bound != normalized_source:
             raise ValueError(
                 "bound dataset may change only required evidence "
                 f"references: case index {index}"
             )
+
+
+def _normalize_bound_case(
+    case: Mapping[str, Any],
+) -> dict[str, Any]:
+    normalized = copy.deepcopy(dict(case))
+    expected = normalized["expected"]
+    evidence_refs = expected.pop(
+        "required_evidence_refs",
+        None,
+    )
+    trajectory = expected.get("trajectory")
+    if isinstance(trajectory, dict):
+        if isinstance(
+            trajectory.get("required_output_refs"),
+            list,
+        ):
+            trajectory["required_output_refs"] = [
+                "<bound-evidence>"
+                for _ in (
+                    evidence_refs
+                    if isinstance(evidence_refs, list)
+                    else ()
+                )
+            ]
+        contracts = trajectory.get("argument_contracts")
+        if isinstance(contracts, list):
+            for contract in contracts:
+                if (
+                    isinstance(contract, dict)
+                    and contract.get("tool")
+                    == "get_evidence_detail"
+                    and isinstance(
+                        contract.get("contains_all"),
+                        list,
+                    )
+                ):
+                    contract["contains_all"] = (
+                        ["<bound-evidence>"]
+                        * len(contract["contains_all"])
+                    )
+    return normalized
 
 
 def _validate_policy_fixture(
@@ -1507,10 +1584,28 @@ def _first_difference(
             },
         }
 
+    if isinstance(expected.get("trajectory"), Mapping):
+        required_external_tools = [
+            tool
+            for tool in expected["required_external_tools"]
+            if tool not in TRAJECTORY_TOOL_NAMES
+        ]
+        forbidden_external_tools = [
+            tool
+            for tool in expected["forbidden_external_tools"]
+            if tool not in TRAJECTORY_TOOL_NAMES
+        ]
+    else:
+        required_external_tools = (
+            expected["required_external_tools"]
+        )
+        forbidden_external_tools = (
+            expected["forbidden_external_tools"]
+        )
     tool_diff = _collection_difference(
         "external_tools_used",
-        required=expected["required_external_tools"],
-        forbidden=expected["forbidden_external_tools"],
+        required=required_external_tools,
+        forbidden=forbidden_external_tools,
         actual=outcome.external_tools_used,
     )
     if tool_diff is not None:
@@ -1731,6 +1826,9 @@ def evaluate_readonly_inquiry_cases(
         trajectory_diff = _trajectory_difference(
             case,
             outcome.trajectory,
+            outcome_terminal_state=outcome.terminal_state,
+            outcome_degraded=outcome.degraded,
+            outcome_failure_reason=outcome.failure_reason,
         )
         diff = result_diff or trajectory_diff
         results.append(
