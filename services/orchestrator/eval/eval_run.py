@@ -110,9 +110,10 @@ def verify_eval_run(payload: dict[str, Any]) -> EvalRunRecord:
         )
 
         verify_report_explain_eval_run(payload)
-    elif payload.get("schema_version") == (
-        "readonly-inquiry-eval-run-v1"
-    ):
+    elif payload.get("schema_version") in {
+        "readonly-inquiry-eval-run-v1",
+        "agent-trajectory-eval-run-v1",
+    }:
         from eval.readonly_inquiry_eval import (
             verify_readonly_inquiry_eval_run,
         )

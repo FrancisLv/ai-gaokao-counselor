@@ -874,6 +874,7 @@ class AgentTrajectoryTests(unittest.TestCase):
             build_agent_trajectory_baseline_signoff,
             verify_agent_trajectory_baseline_signoff,
         )
+        from eval.eval_run import verify_eval_run
         from eval.readonly_inquiry_eval import (
             build_readonly_inquiry_eval_run,
             evaluate_readonly_inquiry_cases,
@@ -968,6 +969,11 @@ class AgentTrajectoryTests(unittest.TestCase):
                 },
             )
             verify_readonly_inquiry_eval_run(eval_run)
+            record = verify_eval_run(eval_run)
+            self.assertEqual(
+                record.eval_run_id,
+                eval_run["eval_run_id"],
+            )
             signoff = build_agent_trajectory_baseline_signoff(
                 eval_run,
                 reviewer="Francis",
