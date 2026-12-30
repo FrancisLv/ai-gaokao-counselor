@@ -65,6 +65,7 @@ class _DurableReportState(TypedDict, total=False):
     fact_bundle: dict[str, Any] | None
     candidate_bundle_used: bool
     policy_search_attempted: bool
+    policy_presearch_completed: bool
     policy_evidence_found: bool
     policy_failure_reason: str
     policy_limitations: list[str]
@@ -514,6 +515,7 @@ def _initial_state() -> _DurableReportState:
         "fact_bundle": None,
         "candidate_bundle_used": False,
         "policy_search_attempted": False,
+        "policy_presearch_completed": False,
         "policy_evidence_found": False,
         "policy_failure_reason": "",
         "policy_limitations": [],
@@ -1321,6 +1323,7 @@ async def run_durable_report_explanation(
             "seen_tool_calls": initial_seen,
             "previous_tool_calls": initial_previous,
             "policy_search_attempted": policy_attempted,
+            "policy_presearch_completed": policy_attempted,
             "policy_evidence_found": policy_found,
             "policy_failure_reason": (
                 policy_failure_reason
@@ -1407,6 +1410,35 @@ async def run_durable_report_explanation(
                         execution.agent_execution_id
                     ),
                 )
+            )
+            (
+                plan,
+                ignored_policy_calls,
+            ) = rea._strip_satisfied_policy_search_call(
+                plan,
+                policy_presearch_completed=bool(
+                    state.get(
+                        "policy_presearch_completed",
+                        False,
+                    )
+                ),
+            )
+            if ignored_policy_calls:
+                traces.extend(
+                    rea._rejected_plan_traces(
+                        rea.ReportToolPlan(
+                            action="CALL_TOOL",
+                            tool_calls=ignored_policy_calls,
+                        ),
+                        candidate_resolution,
+                        "DUPLICATE_TOOL_CALL",
+                        decision_round=round_no,
+                    )
+                )
+            had_only_satisfied_policy_call = bool(
+                ignored_policy_calls
+            ) and not bool(
+                plan.tool_calls if plan is not None else ()
             )
             calls = rea._validate_plan(
                 plan,
@@ -1534,9 +1566,17 @@ async def run_durable_report_explanation(
                 "pending_calls": [],
             }
         return {
-            "decision_rounds": round_no,
+            "decision_rounds": (
+                MAX_TOOL_ROUNDS
+                if had_only_satisfied_policy_call
+                else round_no
+            ),
             "pending_calls": [
                 _encode_call(call) for call in calls
+            ],
+            "tool_traces": [
+                encode_tool_trace(item)
+                for item in traces
             ],
         }
 

@@ -20599,3 +20599,44 @@ checkpoint 图；历史 `agent_execution_mode IS NULL` 路径保持原实现。�
   模型返回后、最终 checkpoint 后发布前、并发接管、旧 lease epoch、取消/release、
   `CALL_IN_PROGRESS / RECONCILIATION_REQUIRED` 和工具效果类别；不执行真实模型
   调用，不修改 active release。
+
+## 611. 修复模型重复请求绑定政策预检索的规划恢复
+
+**日期与范围**：2026-12-30。修复混合报告解释场景中，系统已完成确定性绑定
+政策预检索、模型计划又重复请求 `search_bound_policy` 时整份计划被拒绝并直接
+结束后续规划的问题。本轮不降低现有集成测试期望，不改变工具白名单、两轮规划
+上限和用户结果结构。
+
+### 实现
+
+- checkpoint/临时图 state 增加内部布尔标记 `policy_presearch_completed`，只表示
+  系统已在 `prepare` 阶段完成一次绑定政策检索；
+- 模型计划进入 `_validate_plan` 前增加窄化恢复：
+  - 仅在预检索已完成、计划动作是 `CALL_TOOL`、且调用参数合法时，剥离一次重复
+    的 `search_bound_policy`；
+  - 同一计划里的候选专业组、证据详情等其他合法调用保持顺序并继续执行；
+  - 若计划只剩这一项重复调用，则转换为 `READY_TO_ANSWER`，由既有必选调用补齐
+    逻辑强制获取候选事实并结束后续规划，保持旧行为；
+  - 第二个重复政策调用、未知工具、非法参数或其他重复工具调用仍然失败关闭；
+  - 被剥离的重复请求仍生成 `REJECTED / DUPLICATE_TOOL_CALL` 脱敏轨迹，不静默
+    隐藏模型行为，也不会再次访问政策检索器；
+  - 有剩余合法调用时保持当前轮次，正常进入第二轮规划。
+- 旧临时 `ReportExplanationAgent` 与 DURABLE 持久化图复用同一归一化 helper，
+  避免两条执行路径行为分叉。
+
+### 验证
+
+- 原失败用例
+  `test_policy_search_is_bound_and_renders_evidence_cards` 不修改断言直接通过，
+  确认第一轮保留候选调用、第二轮执行 `get_evidence_detail`，政策检索仍只执行
+  一次；
+- 新增纯契约测试：只剥离一个合法绑定检索，非法参数和第二重复项保留给
+  `_validate_plan` 失败关闭；无预检索时不剥离；仅剩重复项时转为
+  `READY_TO_ANSWER`；
+- 新增旧路径回归：重复政策检索与候选调用同计划出现时，两轮规划正常完成，
+  且轨迹保留 `DUPLICATE_TOOL_CALL`；
+- 既有 `test_mixed_precheck_blocks_repeated_policy_search`、
+  `test_invalid_planner_plan_still_forces_policy_retrieval` 与
+  `test_duplicate_plan_records_recovery_relation` 继续通过。
+- 完整 `test_run_lifecycle_conversation` 回归 82 项通过，包含原失败用例且未
+  修改其两轮规划断言。

@@ -1667,6 +1667,7 @@ class _GraphState(TypedDict, total=False):
     fact_bundle: ReportFactBundle | None
     candidate_bundle_used: bool
     policy_search_attempted: bool
+    policy_presearch_completed: bool
     policy_evidence_found: bool
     policy_failure_reason: str
     policy_limitations: tuple[str, ...]
@@ -2124,6 +2125,7 @@ class ReportExplanationAgent:
         ] = ()
         initial_policy_limitations: tuple[str, ...] = ()
         initial_policy_search_attempted = False
+        initial_policy_presearch_completed = False
         initial_policy_evidence_found = False
         if (
             self._model is not None
@@ -2276,6 +2278,7 @@ class ReportExplanationAgent:
                 },
             )
             initial_policy_search_attempted = True
+            initial_policy_presearch_completed = True
             initial_policy_evidence_found = True
             initial_policy_limitations = (
                 (policy_outcome.limitation,)
@@ -2483,6 +2486,35 @@ class ReportExplanationAgent:
                         candidate_context_json=candidate_context_json,
                     )
                 )
+                (
+                    plan,
+                    ignored_policy_calls,
+                ) = _strip_satisfied_policy_search_call(
+                    plan,
+                    policy_presearch_completed=bool(
+                        state.get(
+                            "policy_presearch_completed",
+                            False,
+                        )
+                    ),
+                )
+                if ignored_policy_calls:
+                    tool_traces.extend(
+                        _rejected_plan_traces(
+                            ReportToolPlan(
+                                action="CALL_TOOL",
+                                tool_calls=ignored_policy_calls,
+                            ),
+                            candidate_resolution,
+                            "DUPLICATE_TOOL_CALL",
+                            decision_round=round_no,
+                        )
+                    )
+                had_only_satisfied_policy_call = bool(
+                    ignored_policy_calls
+                ) and not bool(
+                    plan.tool_calls if plan is not None else ()
+                )
                 calls = _validate_plan(
                     plan,
                     used_calls=int(state.get("tool_calls_used", 0)),
@@ -2587,8 +2619,13 @@ class ReportExplanationAgent:
                     "pending_calls": (),
                 }
             return {
-                "decision_rounds": round_no,
+                "decision_rounds": (
+                    MAX_TOOL_ROUNDS
+                    if had_only_satisfied_policy_call
+                    else round_no
+                ),
                 "pending_calls": calls,
+                "tool_traces": tuple(tool_traces),
             }
 
         async def execute_tools_node(
@@ -3132,6 +3169,9 @@ class ReportExplanationAgent:
                 "candidate_bundle_used": False,
                 "policy_search_attempted": (
                     initial_policy_search_attempted
+                ),
+                "policy_presearch_completed": (
+                    initial_policy_presearch_completed
                 ),
                 "policy_evidence_found": (
                     initial_policy_evidence_found
@@ -6141,6 +6181,68 @@ def _canonical_tool_call(call: ReportToolCall) -> str:
         )
     except (TypeError, ValueError) as exc:
         raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID") from exc
+
+
+def _valid_bound_policy_search_call(
+    call: Any,
+) -> bool:
+    if (
+        not isinstance(call, ReportToolCall)
+        or call.name != POLICY_SEARCH_TOOL_NAME
+        or not isinstance(call.arguments, Mapping)
+        or set(call.arguments) != {"query_text"}
+    ):
+        return False
+    query_text = call.arguments.get("query_text")
+    return (
+        isinstance(query_text, str)
+        and bool(query_text.strip())
+        and len(query_text.strip()) <= 500
+    )
+
+
+def _strip_satisfied_policy_search_call(
+    plan: ReportToolPlan | None,
+    *,
+    policy_presearch_completed: bool,
+) -> tuple[
+    ReportToolPlan | None,
+    tuple[ReportToolCall, ...],
+]:
+    """剥离模型重复请求的一次系统预检索，其余调用保持原校验语义。"""
+    if (
+        not policy_presearch_completed
+        or not isinstance(plan, ReportToolPlan)
+        or plan.action != "CALL_TOOL"
+    ):
+        return plan, ()
+    try:
+        calls = tuple(plan.tool_calls)
+    except TypeError:
+        return plan, ()
+    ignored: ReportToolCall | None = None
+    remaining: list[ReportToolCall] = []
+    for call in calls:
+        if (
+            ignored is None
+            and _valid_bound_policy_search_call(call)
+        ):
+            ignored = call
+            continue
+        remaining.append(call)
+    if ignored is None:
+        return plan, ()
+    return (
+        ReportToolPlan(
+            action=(
+                "CALL_TOOL"
+                if remaining
+                else "READY_TO_ANSWER"
+            ),
+            tool_calls=tuple(remaining),
+        ),
+        (ignored,),
+    )
 
 
 def _has_unnegated_policy_claim(

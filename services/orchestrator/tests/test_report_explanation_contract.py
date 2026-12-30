@@ -551,6 +551,211 @@ class ReportExplanationContractTests(unittest.TestCase):
             )
         )
 
+    def test_satisfied_policy_presearch_only_drops_one_bound_call(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportToolCall,
+            ReportToolPlan,
+            _strip_satisfied_policy_search_call,
+        )
+
+        candidate = ReportToolCall(
+            name="get_candidate_explanation_bundle",
+            arguments={
+                "candidate_ref": "candidate:5001|（203）",
+            },
+        )
+        policy = ReportToolCall(
+            name="search_bound_policy",
+            arguments={
+                "query_text": "请再次检索招生章程",
+            },
+        )
+        second_policy = ReportToolCall(
+            name="search_bound_policy",
+            arguments={
+                "query_text": "再检索一次",
+            },
+        )
+        invalid = ReportToolCall(
+            name="search_bound_policy",
+            arguments={
+                "query_text": "重复",
+                "unexpected": True,
+            },
+        )
+        plan = ReportToolPlan(
+            action="CALL_TOOL",
+            tool_calls=(candidate, policy, second_policy, invalid),
+        )
+
+        normalized, ignored = (
+            _strip_satisfied_policy_search_call(
+                plan,
+                policy_presearch_completed=True,
+            )
+        )
+        self.assertEqual(ignored, (policy,))
+        self.assertEqual(normalized.action, "CALL_TOOL")
+        self.assertEqual(
+            normalized.tool_calls,
+            (candidate, second_policy, invalid),
+        )
+
+        unchanged, ignored_without_presearch = (
+            _strip_satisfied_policy_search_call(
+                plan,
+                policy_presearch_completed=False,
+            )
+        )
+        self.assertEqual(unchanged, plan)
+        self.assertEqual(ignored_without_presearch, ())
+
+        ready, only_ignored = (
+            _strip_satisfied_policy_search_call(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(policy,),
+                ),
+                policy_presearch_completed=True,
+            )
+        )
+        self.assertEqual(only_ignored, (policy,))
+        self.assertEqual(ready.action, "READY_TO_ANSWER")
+        self.assertEqual(ready.tool_calls, ())
+
+    def test_bound_policy_repeat_keeps_other_calls_and_second_round(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportExplanationAgent,
+            ReportToolCall,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v024_parent_payload()
+        bju = next(
+            section
+            for section in payload["report"]["sections"]
+            if section.get("section_key")
+            == "candidate:5001|（203）"
+        )
+        bju["school_id"] = "30"
+        release_id = payload["release_id"]
+
+        class Retriever:
+            def __init__(self):
+                self.calls = 0
+
+            async def retrieve(self, query):
+                self.calls += 1
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-bound-repeat",
+                            release_id=release_id,
+                            school_id="30",
+                            excerpt=(
+                                "色盲考生不得录取到"
+                                "计算机科学与技术专业。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        retriever = Retriever()
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:5001|（203）",
+                            },
+                        ),
+                        ReportToolCall(
+                            name="search_bound_policy",
+                            arguments={
+                                "query_text": "请再次检索招生章程",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_evidence_detail",
+                            arguments={
+                                "evidence_ids": [
+                                    "evidence-bound-repeat",
+                                ],
+                            },
+                        ),
+                    ),
+                ),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.5001.203.identity]]："
+                                "[[fact:policy.evidence."
+                                "evidence-bound-repeat.source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=retriever,
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertEqual(len(model.plan_requests), 2)
+        self.assertEqual(retriever.calls, 1)
+        self.assertTrue(
+            any(
+                trace.tool_name == "search_bound_policy"
+                and trace.error_code == "DUPLICATE_TOOL_CALL"
+                for trace in outcome.tool_trace
+            )
+        )
+
     def test_policy_answer_uses_user_facing_boundary_language(self):
         from app.run_lifecycle.report_explain_agent import (
             ReportExplanationAgent,
