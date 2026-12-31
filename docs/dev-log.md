@@ -21680,3 +21680,34 @@ workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复
   - `Signed Python contract evaluations`：1m6s；
   - `Signed history probability evaluation`：22s；
 - 所有 job 均未读取模型密钥、连接生产数据或调用真实付费模型。
+
+## 638. 正式验收自动 CI 与 AI 可靠性证据门禁 v0.1
+
+**日期与范围**：2026-12-31。验收人 Francis 确认 PR #173 通过验收并合并到
+`release`；本次只记录签收和合并后复核结果，不修改运行代码或 active release。
+
+### 验收过程
+
+1. PR #173 从 `codex/ci-reliability-evidence` 合并到 `release`，合并策略为
+   merge commit，合并提交为 `2abe159c8672194abf8082fad2f4485041ff1681`；
+2. 合并后的文件树与验收提交 `862126464c80b3b65ea88d34c7705f69a24d2f56`
+   完全一致，没有合并冲突或遗漏变更；
+3. `release` 启用分支保护：要求 Pull Request、当前分支与基础分支同步，并将
+   `Go checks`、`Python checks`、`Frontend checks`、`Configuration checks`、
+   `Orchestrator reliability PostgreSQL`、`LLM Gateway PostgreSQL`、
+   `Signed Python contract evaluations`、`Signed history probability evaluation`
+   设为 8 个 required status checks；
+4. 合并前 PR 检查与合并后 `release` push 检查均在 GitHub-hosted runner 通过；
+   合并后的 CI、PostgreSQL Integration、Offline Evaluation 三个 workflow
+   全部成功；
+5. 常规门禁未读取模型密钥、未连接生产数据，未调用真实付费模型。
+
+### 签核结论
+
+- 验收结论：**通过**
+- 验收日期：2026-12-31
+- 验收人：Francis
+- 验收实现提交：`862126464c80b3b65ea88d34c7705f69a24d2f56`
+- 合并提交：`2abe159c8672194abf8082fad2f4485041ff1681`
+- 关联实现票：`#169`、`#170`、`#171`、`#172`
+- 契约状态已更新为“已实施；已在 GitHub-hosted runner 完成正式验收”

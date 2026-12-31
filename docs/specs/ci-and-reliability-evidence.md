@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | 已实施，待最终验收 |
+| 状态 | 已实施；已在 GitHub-hosted runner 完成正式验收（2026-12-31，Francis） |
 | 上游 | `docs/production-and-agent-career-roadmap.md`、`docs/specs/runtime-observability.md`、`docs/specs/evaluation-slo-contract.md` |
 | 关联 | `docs/specs/durable-agent-execution.md`、`docs/specs/report-policy-qa.md`、GitHub issue #151 |
 

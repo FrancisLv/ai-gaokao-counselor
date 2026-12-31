@@ -12,6 +12,11 @@
 - CI 契约：[docs/specs/ci-and-reliability-evidence.md](docs/specs/ci-and-reliability-evidence.md)
 - 实施与验收历史：[docs/dev-log.md](docs/dev-log.md)
 
+当前验收状态：**正式验收通过**。验收人为 Francis，验收日期为 2026-12-31；
+实现经 PR #173 合并到 `release`，合并提交为
+`2abe159c8672194abf8082fad2f4485041ff1681`。合并前后共 8 个必需 GitHub
+checks 均已在 GitHub-hosted runner 通过。
+
 ## 1. 核心可靠性不变量
 
 1. **LLM 不产生数值和候选。** 位次、录取概率、候选集合、资格结论和冲稳保档位
