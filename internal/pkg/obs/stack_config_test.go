@@ -17,7 +17,6 @@ type composePresenceDocument struct {
 type composeOverlayDocument struct {
 	Services map[string]struct {
 		Image       string            `yaml:"image"`
-		Command     []string          `yaml:"command"`
 		Environment map[string]string `yaml:"environment"`
 		Ports       []string          `yaml:"ports"`
 		Volumes     []string          `yaml:"volumes"`
@@ -238,19 +237,6 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 	if !collectorTarget {
 		t.Fatal("Prometheus does not scrape otel-collector:8889")
 	}
-	prometheusService, exists := overlay.Services["prometheus"]
-	if !exists {
-		t.Fatal("observability overlay lacks prometheus")
-	}
-	if !contains(
-		prometheusService.Command,
-		"--query.lookback-delta=1m",
-	) {
-		t.Fatalf(
-			"Prometheus must bound offset lookback: %#v",
-			prometheusService.Command,
-		)
-	}
 
 	datasources := readYAMLFile[datasourceDocument](
 		t,
@@ -383,16 +369,9 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 					panel.Title,
 				)
 			}
-			if strings.Contains(target.Expression, "increase(") &&
-				(!strings.Contains(
-					target.Expression,
-					"service_process_start_time_seconds",
-				) || !strings.Contains(
-					target.Expression,
-					"604800",
-				)) {
+			if strings.Contains(target.Expression, " offset ") {
 				t.Errorf(
-					"dashboard panel %q has an unguarded first-sample window",
+					"dashboard panel %q uses a lookback-dependent offset",
 					panel.Title,
 				)
 			}
@@ -412,6 +391,28 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 						target.Expression,
 					)
 				}
+				var requiredSeriesStart string
+				switch panel.ID {
+				case 3, 7:
+					requiredSeriesStart =
+						"run_queue_wait_series_start_time_seconds"
+				case 4, 8:
+					requiredSeriesStart =
+						"run_active_execution_series_start_time_seconds"
+				case 15:
+					requiredSeriesStart =
+						"agent_node_duration_series_start_time_seconds"
+				}
+				if !strings.Contains(
+					target.Expression,
+					requiredSeriesStart,
+				) {
+					t.Errorf(
+						"histogram panel %q lacks series-start guard %q",
+						panel.Title,
+						requiredSeriesStart,
+					)
+				}
 			}
 		}
 	}
@@ -423,7 +424,9 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 		MetricAgentRecovery,
 		MetricLLMBudgetRejections,
 		MetricLLMReconciliationPending,
-		MetricServiceProcessStartTime,
+		"run_queue_wait_series_start_time_seconds",
+		"run_active_execution_series_start_time_seconds",
+		"agent_node_duration_series_start_time_seconds",
 	} {
 		if !strings.Contains(queryText, metricName) {
 			t.Errorf(

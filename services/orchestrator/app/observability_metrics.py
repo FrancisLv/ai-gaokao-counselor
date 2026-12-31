@@ -7,7 +7,6 @@ import threading
 import time
 
 from opentelemetry import metrics
-from opentelemetry.metrics import Observation
 
 
 METRIC_OTHER = "other"
@@ -29,8 +28,14 @@ LLM_PROVIDER_TOKENS_TOTAL = "llm_provider_tokens_total"
 LLM_BUDGET_REJECTIONS_TOTAL = "llm_budget_rejections_total"
 LLM_RECONCILIATION_PENDING = "llm_reconciliation_pending"
 ELIGIBILITY_GATE_RESULTS_TOTAL = "eligibility_gate_results_total"
-SERVICE_PROCESS_START_TIME_SECONDS = (
-    "service_process_start_time_seconds"
+RUN_QUEUE_WAIT_SERIES_START_TIME_SECONDS = (
+    "run_queue_wait_series_start_time_seconds"
+)
+RUN_ACTIVE_EXECUTION_SERIES_START_TIME_SECONDS = (
+    "run_active_execution_series_start_time_seconds"
+)
+AGENT_NODE_DURATION_SERIES_START_TIME_SECONDS = (
+    "agent_node_duration_series_start_time_seconds"
 )
 
 HISTOGRAM_BUCKETS = (
@@ -166,18 +171,20 @@ _ELIGIBILITY_STATUSES = frozenset({
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 _METER = metrics.get_meter("ai-gaokao-counselor")
-_PROCESS_START_TIME_SECONDS = time.time()
-
-
-def _observe_process_start_time(_options):
-    yield Observation(_PROCESS_START_TIME_SECONDS)
-
-
-_SERVICE_PROCESS_START_TIME = _METER.create_observable_gauge(
-    SERVICE_PROCESS_START_TIME_SECONDS,
-    callbacks=[_observe_process_start_time],
+_RUN_QUEUE_WAIT_SERIES_START_TIME = _METER.create_gauge(
+    RUN_QUEUE_WAIT_SERIES_START_TIME_SECONDS,
     unit="s",
-    description="service process start time",
+    description="first queue-wait observation time for a series",
+)
+_RUN_ACTIVE_EXECUTION_SERIES_START_TIME = _METER.create_gauge(
+    RUN_ACTIVE_EXECUTION_SERIES_START_TIME_SECONDS,
+    unit="s",
+    description="first active-execution observation time for a series",
+)
+_AGENT_NODE_DURATION_SERIES_START_TIME = _METER.create_gauge(
+    AGENT_NODE_DURATION_SERIES_START_TIME_SECONDS,
+    unit="s",
+    description="first agent-node observation time for a series",
 )
 _RUN_SUBMITTED = _METER.create_counter(
     RUN_SUBMITTED_TOTAL,
@@ -248,6 +255,16 @@ _ELIGIBILITY_GATE_RESULTS = _METER.create_counter(
 
 _RECONCILIATION_LOCK = threading.Lock()
 _RECONCILIATION_COUNTS: dict[str, int] = {}
+_SERIES_START_LOCK = threading.Lock()
+_RUN_QUEUE_WAIT_SERIES_START: dict[tuple[str], float] = {}
+_RUN_ACTIVE_EXECUTION_SERIES_START: dict[
+    tuple[str, str],
+    float,
+] = {}
+_AGENT_NODE_DURATION_SERIES_START: dict[
+    tuple[str, str, str],
+    float,
+] = {}
 
 
 def _normalize_known(value, allowed, *, upper=False) -> str:
@@ -272,6 +289,20 @@ def _non_negative(value: float) -> float:
     except (TypeError, ValueError):
         return 0.0
     return number if math.isfinite(number) and number >= 0 else 0.0
+
+
+def _record_series_start(
+    store: dict[tuple[str, ...], float],
+    key: tuple[str, ...],
+    instrument,
+    attributes: dict[str, str],
+) -> None:
+    with _SERIES_START_LOCK:
+        started_at = store.get(key)
+        if started_at is None:
+            started_at = time.time()
+            store[key] = started_at
+    instrument.set(started_at, attributes)
 
 
 def record_run_submitted(task_kind: str) -> None:
@@ -317,15 +348,22 @@ def record_run_queue_wait(
     task_kind: str,
     seconds: float,
 ) -> None:
+    attributes = {
+        "task_kind": _normalize_known(
+            task_kind,
+            _TASK_KINDS,
+            upper=True,
+        )
+    }
+    _record_series_start(
+        _RUN_QUEUE_WAIT_SERIES_START,
+        (attributes["task_kind"],),
+        _RUN_QUEUE_WAIT_SERIES_START_TIME,
+        attributes,
+    )
     _RUN_QUEUE_WAIT.record(
         _non_negative(seconds),
-        {
-            "task_kind": _normalize_known(
-                task_kind,
-                _TASK_KINDS,
-                upper=True,
-            )
-        },
+        attributes,
     )
 
 
@@ -334,20 +372,30 @@ def record_run_active_execution(
     state: str,
     seconds: float,
 ) -> None:
+    attributes = {
+        "task_kind": _normalize_known(
+            task_kind,
+            _TASK_KINDS,
+            upper=True,
+        ),
+        "state": _normalize_known(
+            state,
+            _RUN_STATES,
+            upper=True,
+        ),
+    }
+    _record_series_start(
+        _RUN_ACTIVE_EXECUTION_SERIES_START,
+        (
+            attributes["task_kind"],
+            attributes["state"],
+        ),
+        _RUN_ACTIVE_EXECUTION_SERIES_START_TIME,
+        attributes,
+    )
     _RUN_ACTIVE_EXECUTION.record(
         _non_negative(seconds),
-        {
-            "task_kind": _normalize_known(
-                task_kind,
-                _TASK_KINDS,
-                upper=True,
-            ),
-            "state": _normalize_known(
-                state,
-                _RUN_STATES,
-                upper=True,
-            ),
-        },
+        attributes,
     )
 
 
@@ -357,23 +405,34 @@ def record_agent_node_duration(
     status: str,
     seconds: float,
 ) -> None:
+    attributes = {
+        "graph_name": _normalize_known(
+            graph_name,
+            _GRAPH_NAMES,
+        ),
+        "node_name": _normalize_known(
+            node_name,
+            _NODE_NAMES,
+        ),
+        "status": _normalize_known(
+            status,
+            _OPERATION_STATUSES,
+            upper=True,
+        ),
+    }
+    _record_series_start(
+        _AGENT_NODE_DURATION_SERIES_START,
+        (
+            attributes["graph_name"],
+            attributes["node_name"],
+            attributes["status"],
+        ),
+        _AGENT_NODE_DURATION_SERIES_START_TIME,
+        attributes,
+    )
     _AGENT_NODE_DURATION.record(
         _non_negative(seconds),
-        {
-            "graph_name": _normalize_known(
-                graph_name,
-                _GRAPH_NAMES,
-            ),
-            "node_name": _normalize_known(
-                node_name,
-                _NODE_NAMES,
-            ),
-            "status": _normalize_known(
-                status,
-                _OPERATION_STATUSES,
-                upper=True,
-            ),
-        },
+        attributes,
     )
 
 

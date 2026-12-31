@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from opentelemetry import metrics
 from opentelemetry.sdk.metrics import MeterProvider
@@ -11,6 +12,29 @@ from app import observability_metrics as runtime_metrics
 
 
 class RuntimeMetricsTests(unittest.TestCase):
+    def test_histogram_series_start_is_stable_across_observations(self):
+        with patch.dict(
+            runtime_metrics._RUN_QUEUE_WAIT_SERIES_START,
+            {},
+            clear=True,
+        ), patch(
+            "app.observability_metrics.time.time",
+            side_effect=[100.0, 200.0],
+        ) as clock:
+            runtime_metrics.record_run_queue_wait(
+                "GENERATE_PLAN",
+                1.0,
+            )
+            runtime_metrics.record_run_queue_wait(
+                "GENERATE_PLAN",
+                2.0,
+            )
+            self.assertEqual(clock.call_count, 1)
+            self.assertEqual(
+                dict(runtime_metrics._RUN_QUEUE_WAIT_SERIES_START),
+                {("GENERATE_PLAN",): 100.0},
+            )
+
     def test_histogram_buckets_cover_short_and_multi_second_runs(self):
         buckets = runtime_metrics.HISTOGRAM_BUCKETS
         self.assertEqual(list(buckets), sorted(set(buckets)))
@@ -211,7 +235,9 @@ class RuntimeMetricsTests(unittest.TestCase):
                 runtime_metrics.LLM_BUDGET_REJECTIONS_TOTAL,
                 runtime_metrics.LLM_RECONCILIATION_PENDING,
                 runtime_metrics.ELIGIBILITY_GATE_RESULTS_TOTAL,
-                runtime_metrics.SERVICE_PROCESS_START_TIME_SECONDS,
+                runtime_metrics.RUN_QUEUE_WAIT_SERIES_START_TIME_SECONDS,
+                runtime_metrics.RUN_ACTIVE_EXECUTION_SERIES_START_TIME_SECONDS,
+                runtime_metrics.AGENT_NODE_DURATION_SERIES_START_TIME_SECONDS,
             },
         )
 

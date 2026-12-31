@@ -61,7 +61,6 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --web.enable-lifecycle
-      - --query.lookback-delta=1m
     ports:
       - "9090:9090"
     volumes:

@@ -21210,3 +21210,45 @@ schema 漂移；不修改 active release，不触发模型调用。
 - 最新流程的 Provider Attempts 5 分钟峰值正确累计为 `5`
   （规划 1 + 解释 3 + 策略问答 1）；
 - `make obs-check compose-check` 与 Dashboard 配置回归通过。
+
+## 626. 用 histogram 序列首次观测时间隔离历史累计值
+
+**日期与范围**：2026-12-31。最新流程结束后，主动执行 P95 显示 `14.1s`，
+但数据库三个 run 的精确活跃执行时长均不超过 `7.68s`。本次修复 histogram
+首样本回退仍可能混入旧业务事件的问题。
+
+### 根因
+
+- Collector 在空闲后重新收到某个 histogram 序列时，值已经是进程内累计值。
+  若中间一次导出失败或序列被清理，首次样本可能直接包含窗口外的历史事件。
+- 使用进程启动时间仍不足以判断安全：进程已运行较久但某类观测第一次出现时，
+  或 Collector 丢失中间样本时，直接回退当前累计 histogram 会混入旧事件。
+- 本轮 `run_active_execution_seconds_count` 首次可用样本为 `2`，包含上一轮
+  和本轮两个 run；原查询把整个累计桶用于 5 分钟窗口，导致 P95 被历史
+  `13.04s` 样本拉高。
+
+### 实现
+
+- Orchestrator 为三个 histogram 增加独立的“系列首次观测时间” gauge：
+  - `run_queue_wait_series_start_time_seconds{task_kind}`；
+  - `run_active_execution_series_start_time_seconds{task_kind,state}`；
+  - `agent_node_duration_series_start_time_seconds{graph_name,node_name,status}`。
+- 同一标签序列第一次记录时固化起始时间，后续每次观测重新写入同一个起始时间，
+  避免 Collector 断档后丢失基准。
+- Prometheus 查询按系列起始时间二选一：
+  - 起点早于窗口：只使用 `increase(metric[窗口])`；
+  - 起点在窗口内：直接使用累计 histogram。
+  - 不再依赖 `offset` 或进程启动年龄，也不会把历史样本混入当前窗口。
+- 预算拒绝与 Worker 接管不再使用累计回退，只使用标准 `increase`。
+- 删除之前仅用于启发式判断的 `service_process_start_time_seconds` 和
+  `query.lookback-delta=1m` 配置，避免保留无效复杂度。
+
+### 验证
+
+- 新增回归覆盖同一 histogram 标签序列多次观测时首次观测时间保持不变；
+- Dashboard 配置回归要求三个 histogram 面板使用各自 series-start gauge，
+  所有 PromQL 不再包含 `offset`；
+- `make build && make check test`、`make py-check py-test` 与
+  `make obs-check compose-check` 全部通过；
+- 新代码部署后，后续 histogram 观测会从正确序列起始时间开始；历史异常累计
+  不会继续被当作当前窗口样本。
