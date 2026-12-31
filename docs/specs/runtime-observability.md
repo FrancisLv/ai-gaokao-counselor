@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | 已实施；已完成本地故障演练 |
+| 状态 | 已实施；已完成本地故障演练并通过正式验收（2026-12-31，Francis） |
 | 上游 | [PRD v1.3](../prd.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md)、[ADR-0137](../adr/0137-exact-dashboard-latency-quantiles.md) |
 | 关联 | [Run Lifecycle Contract](./run-lifecycle.md)、[Durable Agent Execution Contract](./durable-agent-execution.md)、[Controlled Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Security and Retention Contract](./security-retention-contract.md) |
 
@@ -378,3 +378,32 @@ Gateway HTTP
   `test_observability_privacy.py`、`test_observability_resilience.py`、
   `test_observability_e2e.py`；
 - 启动、排障与故障演练：[Runtime Observability Runbook](../runtime-observability-runbook.md)。
+
+## 12. 验收记录
+
+| 项 | 内容 |
+| --- | --- |
+| 验收结论 | 通过 |
+| 验收日期 | 2026-12-31 |
+| 验收人 | Francis |
+| 已验收实现 | `b9eb2e20bc0c83611f0c506a4470d11bff6baab5` |
+| 验收范围 | 本契约 §10.1 自动化门禁与 §10.2 端到端、故障隔离和隐私边界 |
+
+六步人工验收结果：
+
+1. Grafana Dashboard version 19，共 20 个面板；实际数据与 PostgreSQL／
+   Prometheus 权威账本逐项一致，进程级 counter 与 series start 按
+   `service_instance_id` 隔离；
+2. OTel 探针贯通 Collector、Jaeger 和 Prometheus，Trace 与 Metric 均可见；
+3. 业务流程在 Jaeger 中以同一 `trace_id` 覆盖 Gateway、Orchestrator、Algo、
+   LLM Gateway、受控 Agent、工具、模型和发布事务；`run.process` 包裹
+   `run.claim`、Agent 调用和 `run.publish`；
+4. Prometheus 指标名称、低基数标签和 Histogram 桶满足契约，未发现用户身份、
+   正文或内部 checkpoint/lease 标签；
+5. 最近 50 条业务 Trace、1450 个 Span 的隐私扫描无禁止字段、用户问题、
+   模型回答、健康原文、密钥或内部身份泄露；
+6. Collector 停止时有界探针快速失败并正常退出，业务服务和 exporter 故障
+   回归不受影响；恢复后 Trace 与 Metric 重新上报；
+7. `make obs-check compose-check`、`make build`、`make check test`、
+   `make py-check py-test` 全部通过；PostgreSQL 可观测性组合回归 18 项、
+   run 可观测性 4 项、LLM Gateway 可观测性集成 2 项全部通过。

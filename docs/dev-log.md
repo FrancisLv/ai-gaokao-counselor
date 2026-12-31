@@ -21484,3 +21484,37 @@ Prometheus counter 面板，不修改业务数据。
   - 面板 13 预算拒绝 `3`，面板 18 Worker 接管 `0`；
   - 面板 14 仍为 6 条 `PROVIDER_TIMEOUT` + 5 条
     `RECONCILIATION_REQUIRED`，本轮没有新增待对账记录。
+
+## 632. 正式验收运行时可观测性 v0.1
+
+**日期与范围**：2026-12-31。验收人 Francis 按
+[Runtime Observability Runbook](./runtime-observability-runbook.md)
+逐项完成人工验收；本次只记录签收结果，不修改运行代码或 active release。
+
+### 验收过程
+
+1. Grafana：Dashboard version 19、20 个面板，逐项对照 PostgreSQL／
+   Prometheus 权威账本；修复并验证预算拒绝和 Worker 接管面板的跨进程
+   counter 隔离；
+2. OTel 探针：Collector、Jaeger、Prometheus 全部收到探针；
+3. Jaeger：验证 `GENERATE_PLAN`、`EXPLAIN_RESULT`、`POLICY_QA` 的同 Trace
+   异步链路、Agent 节点、工具、模型和发布 Span；
+4. Prometheus：验证指标名称、低基数标签、禁止标签、累计 counter 和
+   0.1–600 秒 Histogram 桶；
+5. 隐私：扫描最近 50 条业务 Trace、1450 个 Span 的 Attributes/Events，
+   并扫描 Prometheus 标签键值，无用户正文、模型回答、健康数据、密钥或内部
+   checkpoint/lease 身份；
+6. Collector 故障演练：停止 Collector 后探针有界失败，业务进程不受影响，
+   exporter 故障回归通过；恢复后新 Trace 和 Metric 重新上报；
+7. 自动化回归：`make obs-check compose-check`、`make build`、
+   `make check test`、`make py-check py-test` 全部通过；PostgreSQL
+   可观测性组合 18 项、run 可观测性 4 项、LLM Gateway 可观测性集成
+   2 项全部通过。
+
+### 签核结论
+
+- 验收结论：**通过**
+- 验收日期：2026-12-31
+- 验收人：Francis
+- 已验收实现提交：`b9eb2e20bc0c83611f0c506a4470d11bff6baab5`
+- 契约状态已更新为“已实施；已完成本地故障演练并通过正式验收”
