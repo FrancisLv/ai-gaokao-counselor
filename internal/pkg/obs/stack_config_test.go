@@ -331,6 +331,46 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 			)
 		}
 	}
+	providerAttemptsFound := false
+	for _, panel := range dashboard.Panels {
+		if panel.ID != 9 {
+			continue
+		}
+		providerAttemptsFound = true
+		if len(panel.Targets) != 1 {
+			t.Errorf(
+				"Provider Attempts panel has %d targets, want 1",
+				len(panel.Targets),
+			)
+			continue
+		}
+		expression := strings.TrimSpace(
+			panel.Targets[0].Expression,
+		)
+		if !strings.HasPrefix(expression, "round(") {
+			t.Errorf(
+				"Provider Attempts expression must round the estimated count: %q",
+				expression,
+			)
+		}
+		if panel.FieldConfig.Defaults["unit"] != "short" ||
+			panel.FieldConfig.Defaults["decimals"] != float64(0) {
+			t.Errorf(
+				"Provider Attempts must display integer counts: %#v",
+				panel.FieldConfig.Defaults,
+			)
+		}
+		if !strings.Contains(panel.Description, "近 5 分钟") ||
+			!strings.Contains(panel.Description, "四舍五入") {
+			t.Errorf(
+				"Provider Attempts description is incomplete: %q",
+				panel.Description,
+			)
+		}
+	}
+	if !providerAttemptsFound {
+		t.Fatal("dashboard lacks LLM Provider Attempts panel")
+	}
 	topPanels := map[int]bool{}
 	for _, panel := range dashboard.Panels {
 		if panel.ID < 1 || panel.ID > 4 {

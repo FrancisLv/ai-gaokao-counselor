@@ -386,6 +386,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "LLM Provider Attempts",
+      "description": "近 5 分钟估算的供应商调用次数；由 counter 增量四舍五入为整数，窗口边界可能存在约一次误差。",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -399,10 +400,18 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (model_id, provider, status) ((increase(llm_provider_attempts_total[5m]) and llm_provider_attempts_total offset 5m) or llm_provider_attempts_total)",
+          "expr": "round(sum by (model_id, provider, status) ((increase(llm_provider_attempts_total[5m]) and llm_provider_attempts_total offset 5m) or llm_provider_attempts_total))",
           "legendFormat": "{{model_id}} / {{provider}} / {{status}}"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      }
     },
     {
       "id": 10,
