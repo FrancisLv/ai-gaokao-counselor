@@ -21637,3 +21637,46 @@ workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复
 - `AI-RELIABILITY.md` 链接目标全部存在；
 - workflow YAML 与 `git diff --check` 通过；
 - 未调用真实付费模型，未修改 active release。
+
+## 637. 完成 GitHub Actions 真实运行验收与 clean-runner 修复
+
+**日期与范围**：2026-12-31。创建功能分支
+`codex/ci-reliability-evidence` 和 PR #173 后，在真实 GitHub-hosted runner
+上验证三个 workflow；本轮只修复 CI 初始化与由 Linux/Go 1.25 暴露的确定性边界
+问题，不调用真实模型，不修改 active release。
+
+### 首次远端运行发现
+
+- Compose 配置检查引用仓库根目录 `.env`，但 clean checkout 不包含被忽略的
+  `.env`；
+- `make api-py` / `make api-go` 从 Kratos Go module 读取 `third_party` include，
+  Python job 和 Go 代码生成环境未先下载模块；
+- 历史概率 `go run` 除 `api-go` 外还需要生成 `conf/conf.pb.go`；
+- Go checks 在 Linux + Go 1.25 下发现 `ConvertByScore(math.MaxFloat64)` 先转
+  `int` 会平台相关地溢出成负数，导致误报 `ErrBelowControlLine` 而不是
+  `ErrScoreAboveMax`。
+
+### 实现
+
+- 新增本地 composite action `.github/actions/setup-go-modules/action.yml`，
+  固定 Go 版本并预下载 Kratos module；所有需要 `api-py` 的 Python job 复用；
+- `setup-go-codegen` 增加 `go mod download`；
+- 历史概率 Go job 改为 `make api-go conf`；
+- 配置 job 从 `.env.example` 创建无密钥、被忽略的 `.env` 供 Compose 配置解析；
+- `ConvertByScore` 在 float 域完成控制线和最高分边界判断后再安全转换 `int`，
+  避免极端分数触发平台相关的整数溢出。
+
+### 验证
+
+- 初始远行发现配置、Python、离线评测和 PostgreSQL 启动缺口后，依次修复并推送
+  `ce48cde`、`385a7b9`；
+- 最终 PR #173 的 GitHub-hosted checks 全部通过：
+  - `CI / Go checks`：2m24s；
+  - `CI / Python checks`：1m24s；
+  - `CI / Frontend checks`：51s；
+  - `CI / Configuration checks`：15s；
+  - `PostgreSQL Integration / Orchestrator reliability PostgreSQL`：3m0s；
+  - `PostgreSQL Integration / LLM Gateway PostgreSQL`：1m15s；
+  - `Offline Evaluation / Signed Python contract evaluations`：1m6s；
+  - `Offline Evaluation / Signed history probability evaluation`：22s；
+- 所有 job 均未读取模型密钥、连接生产数据或调用真实付费模型。
