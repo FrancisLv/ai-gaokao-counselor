@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+from time import time_ns
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, AsyncIterator, Protocol
@@ -263,6 +264,7 @@ from app.observability import (
     observed_span,
     observe_run_publish,
     observed_run_publish_transaction,
+    record_committed_run_publish,
     run_attempt_span,
 )
 from app import observability_metrics as runtime_metrics
@@ -4890,6 +4892,7 @@ class RunLifecycle:
         command: PublishFormalResultCommand,
     ) -> FormalPublication:
         """消费 VerifyPackage 结论并原子发布不可变 V1_FORMAL 结果。"""
+        publish_started_ns = time_ns()
         try:
             result_version = UUID(command.package.result_version)
             profile_version = UUID(command.package.profile_version)
@@ -4998,7 +5001,8 @@ class RunLifecycle:
                 run = await (
                     await conn.execute(
                         """
-                        SELECT run_id, session_id, state, stage, state_version,
+                        SELECT run_id, session_id, task_kind,
+                               state, stage, state_version,
                                release_id, confirmed_profile_version,
                                data_revision_set_id,
                                lease_owner, lease_epoch, cancel_requested_at,
@@ -5404,6 +5408,11 @@ class RunLifecycle:
         finally:
             await conn.close()
 
+        record_committed_run_publish(
+            run,
+            task_kind=str(run.get("task_kind") or ""),
+            start_time_ns=publish_started_ns,
+        )
         return FormalPublication(
             accepted=True,
             reason=None,
@@ -5811,7 +5820,7 @@ class RunLifecycle:
             runnable = await (
                 await conn.execute(
                     f"""
-                    SELECT run_id, task_kind, stage,
+                    SELECT run_id, task_kind, state, stage,
                            otel_trace_id, otel_root_span_id,
                            otel_last_attempt_span_id,
                            otel_trace_sampled
@@ -5852,7 +5861,13 @@ class RunLifecycle:
             await conn.close()
 
         for row in runnable:
-            async with run_attempt_span(row):
+            async with run_attempt_span(
+                row,
+                recovery_expected=(
+                    str(row.get("state") or "").strip().upper()
+                    == "RUNNING"
+                ),
+            ):
                 await self._process_profile_run_in_attempt(
                     row["run_id"]
                 )
@@ -7283,7 +7298,7 @@ class RunLifecycle:
             result["_otel_recovery"] = (
                 original_state == "RUNNING"
             )
-            if original_state == "QUEUED":
+            if original_state == "QUEUED" and next_epoch == 1:
                 created_at = claimed["created_at"]
                 if created_at.tzinfo is None:
                     created_at = created_at.replace(
@@ -11288,7 +11303,7 @@ class RunLifecycle:
             row = await (
                 await conn.execute(
                     """
-                    SELECT run_id, task_kind, stage,
+                    SELECT run_id, task_kind, state, stage,
                            otel_trace_id, otel_root_span_id,
                            otel_last_attempt_span_id,
                            otel_trace_sampled
@@ -11302,7 +11317,13 @@ class RunLifecycle:
             await conn.close()
         if row is None:
             return
-        async with run_attempt_span(row):
+        async with run_attempt_span(
+            row,
+            recovery_expected=(
+                str(row.get("state") or "").strip().upper()
+                == "RUNNING"
+            ),
+        ):
             await self._process_profile_run_in_attempt(run_id)
 
     async def _process_profile_run_in_attempt(

@@ -193,6 +193,9 @@ run.otel_trace_sampled            BOOLEAN NULL
 8. 最近失败/慢请求列表，可通过 `trace_id` 打开 Jaeger Trace。
 
 Dashboard 中的派生成功率、P95 和费用优先由 PromQL 计算，不新增业务结果字段。
+窗口聚合必须兼容新出现的 counter/histogram label 序列：不得只用裸
+`increase()` / `rate()`，否则首次样本会被当成基线、面板显示 0 或 `NaN`。
+实现采用“已有序列取窗口增量，新序列取当前累计值”的组合查询。
 
 ## 7. 隐私、采样与保留
 

@@ -20946,3 +20946,40 @@ schema 漂移；不修改 active release，不触发模型调用。
 - `run_agent_execution`、`run_tool_operation`、
   `run_formal_gate_artifact` 与 `run` 均可解析；
 - Orchestrator 已重新监听 `9100`，前端 `5173` 保持 HTTP 200。
+
+## 619. 修复可观测性指标口径与正式发布链路
+
+**日期与范围**：2026-12-31。根据首轮人工验收数据，修复运行指标与 Dashboard
+中发现的四个口径问题；不修改 active release，不触发真实付费模型。
+
+### 因果与实现
+
+- `PublishFormalResult` 是 `GENERATE_PLAN` 的正式发布入口，但未接入
+  `run.publish`；真实库中 3 个成功 run 只产生了 2 个终态指标。
+  - 在发布事务真实提交且非重放时，补发 `run.publish`，记录一次
+    `run_active_execution_seconds` 和 `run_terminal_total`；
+  - 幂等重放、取消和 release 撤销不重复计数。
+- 队列等待指标原先在每次 `QUEUED` 状态重新领取时记录；一次包含画像确认与
+  资格回填的正常 `GENERATE_PLAN` 产生了 6 个队列样本，但契约要求只统计首次
+  claim。
+  - 现在只在首次领取（`next_epoch == 1`）时记录。
+- `run_attempt_span` 原先只要发现上一 attempt Span，就创建 `run.recover`；
+  因此正常 HITL 恢复排队也被标成 `WORKER_TAKEOVER`。
+  - 现在只有调度行进入执行前已处于 `RUNNING`（旧 lease 接管）时才创建
+    `run.recover` 和 Span Link；普通 `QUEUED -> RUNNING` 不产生恢复 Span。
+- Dashboard 的原裸 `increase()` / `rate()` 对首次出现的 label 序列存在冷启动
+  问题：Prometheus 第一个样本被当作基线，真实事件显示为 0 或 `NaN`。
+  - 所有窗口查询改为兼容首次样本的组合 PromQL：
+    `(<increase> and <metric> offset <window>) or <metric>`；
+  - 不伪造业务样本，也不把服务重启前的旧序列合并为错误累计值。
+
+### 验证
+
+- 新增正式发布回归：首次发布产生一次 `run.publish` 和终态指标，幂等重放不重复；
+- 新增正常 HITL 重排回归：不产生 `run.recover`，同一 run 只记录一次首次队列等待；
+- 原有真实旧 lease 接管测试继续产生 `run.recover` 与 Span Link；
+- 20 个 Dashboard PromQL 均可在真实 Prometheus 中解析执行；
+- 可观测性和正式发布 PostgreSQL 回归 37 项全部通过；
+- `make build && make check test` 通过，Go 全量构建、sqlc、vet 与单测通过；
+- `make py-check py-test` 通过，838 项执行、51 项按设计跳过；
+- `make obs-check compose-check` 通过。

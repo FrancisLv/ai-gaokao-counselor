@@ -5,10 +5,16 @@ from dataclasses import asdict, replace
 from datetime import date, datetime, timezone
 import hashlib
 import asyncio
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import psycopg
 import grpc
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 from psycopg.types.json import Jsonb
 
 from evidence import (
@@ -590,6 +596,81 @@ class FormalResultLifecycleTests(RunLifecyclePostgresTest):
             result_event.payload["result_version"],
             str(result_version),
         )
+
+    async def test_formal_publication_emits_one_publish_observation(
+        self,
+    ):
+        from app.run_lifecycle import PublishFormalResultCommand
+
+        release_id = f"rel-formal-observability-{uuid4().hex}"
+        profile_version = uuid4()
+        result_version = uuid4()
+        package = _formal_package(
+            release_id=release_id,
+            profile_version=profile_version,
+            result_version=result_version,
+        )
+        lifecycle, run_id, claim = await self._prepare_running_run(
+            package
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(
+            SimpleSpanProcessor(exporter)
+        )
+        tracer = provider.get_tracer("formal-publish-observability")
+        self.addCleanup(provider.shutdown)
+        command = PublishFormalResultCommand(
+            principal_id="principal-formal",
+            run_id=run_id,
+            expected_state_version=claim["state_version"],
+            expected_lease_epoch=claim["lease_epoch"],
+            package=package,
+        )
+
+        with (
+            patch(
+                "app.observability.trace.get_tracer",
+                return_value=tracer,
+            ),
+            patch(
+                "app.observability.runtime_metrics."
+                "record_run_terminal"
+            ) as terminal,
+            patch(
+                "app.observability.runtime_metrics."
+                "record_run_active_execution"
+            ) as active,
+        ):
+            first = await lifecycle.PublishFormalResult(command)
+            replay = await lifecycle.PublishFormalResult(command)
+
+        self.assertTrue(first.accepted)
+        self.assertFalse(first.replayed)
+        self.assertTrue(replay.replayed)
+        publish_spans = [
+            span
+            for span in exporter.get_finished_spans()
+            if span.name == "run.publish"
+        ]
+        self.assertEqual(len(publish_spans), 1)
+        self.assertEqual(
+            publish_spans[0].attributes["task_kind"],
+            "GENERATE_PLAN",
+        )
+        self.assertEqual(
+            publish_spans[0].attributes["state"],
+            "SUCCEEDED",
+        )
+        terminal.assert_called_once_with(
+            "GENERATE_PLAN",
+            "SUCCEEDED",
+            "SUCCEEDED",
+        )
+        active.assert_called_once()
+        self.assertEqual(active.call_args.args[0], "GENERATE_PLAN")
+        self.assertEqual(active.call_args.args[1], "SUCCEEDED")
 
     async def test_formal_publication_stores_initial_followups(self):
         from app.run_lifecycle import PublishFormalResultCommand

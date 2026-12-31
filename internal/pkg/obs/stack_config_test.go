@@ -284,6 +284,19 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 		for _, target := range panel.Targets {
 			expressions.WriteString(target.Expression)
 			expressions.WriteByte('\n')
+			if strings.Contains(target.Expression, "rate(") {
+				t.Errorf(
+					"dashboard panel %q uses rate() without a first-sample fallback",
+					panel.Title,
+				)
+			}
+			if strings.Contains(target.Expression, "increase(") &&
+				!strings.Contains(target.Expression, " offset ") {
+				t.Errorf(
+					"dashboard panel %q uses increase() without a first-sample fallback",
+					panel.Title,
+				)
+			}
 		}
 	}
 	queryText := expressions.String()

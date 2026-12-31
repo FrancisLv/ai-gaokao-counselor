@@ -318,7 +318,11 @@ def run_attempt_links(
 
 
 @asynccontextmanager
-async def run_attempt_span(row: Mapping[str, Any]):
+async def run_attempt_span(
+    row: Mapping[str, Any],
+    *,
+    recovery_expected: bool | None = None,
+):
     """为单次 worker attempt 建立同一逻辑 Trace 下的执行 Span。"""
     run_id = str(row.get("run_id") or "").strip()
     attributes = {
@@ -328,7 +332,13 @@ async def run_attempt_span(row: Mapping[str, Any]):
     }
     tracer = trace.get_tracer("svc-orchestrator")
     parent_context = run_trace_parent_context(row)
-    links = run_attempt_links(row)
+    recovered = (
+        str(row.get("state") or "").strip().upper()
+        == "RUNNING"
+        if recovery_expected is None
+        else bool(recovery_expected)
+    )
+    links = run_attempt_links(row) if recovered else ()
     async with AsyncExitStack() as stack:
         recovery_span = None
         process_parent = parent_context
@@ -682,6 +692,28 @@ def _record_run_success(
         "SUCCEEDED",
         "SUCCEEDED",
     )
+
+
+def record_committed_run_publish(
+    row: Mapping[str, Any],
+    *,
+    task_kind: str,
+    start_time_ns: int,
+) -> None:
+    """在发布事务提交后补发 run.publish 与成功指标。"""
+    resolved_task_kind = str(
+        task_kind or row.get("task_kind") or ""
+    ).strip()
+    emit_span(
+        "run.publish",
+        {
+            "task_kind": resolved_task_kind,
+            "run_id": str(row.get("run_id") or ""),
+            "state": "SUCCEEDED",
+        },
+        start_time_ns=start_time_ns,
+    )
+    _record_run_success(row, resolved_task_kind)
 
 
 def _publish_degradation_reason(

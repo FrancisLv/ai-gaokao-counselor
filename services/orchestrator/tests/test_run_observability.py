@@ -375,6 +375,105 @@ class RunObservabilityPostgresTests(RunLifecyclePostgresTest):
         self.assertFalse(second_span.events)
         self.assertFalse(recovery_span.events)
 
+    async def test_normal_requeue_is_not_recovery_and_records_one_queue_wait(
+        self,
+    ):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+
+        class ClaimProbeLifecycle(RunLifecycle):
+            async def _after_claim_hook(
+                self,
+                run_id,
+                lease_epoch,
+            ) -> None:
+                raise _StopAfterClaim()
+
+        await self.seed_release()
+        submitter = RunLifecycle(self.dsn)
+        self.addAsyncCleanup(submitter.close)
+        receipt = await submitter.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-normal-requeue",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=StructuredProfileInput(
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    score=600,
+                    subjects=("物理", "化学", "生物"),
+                ),
+                idempotency_key="normal-requeue",
+            )
+        )
+
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("normal-requeue-test")
+        self.addCleanup(provider.shutdown)
+        lifecycle = ClaimProbeLifecycle(
+            self.dsn,
+            worker_owner="normal-requeue-worker",
+        )
+        self.addAsyncCleanup(lifecycle.close)
+
+        conn = await self._connect()
+        try:
+            with (
+                patch(
+                    "app.observability.trace.get_tracer",
+                    return_value=tracer,
+                ),
+                patch(
+                    "app.run_lifecycle.service.runtime_metrics."
+                    "record_run_queue_wait"
+                ) as queue_wait,
+            ):
+                first = await lifecycle._claim_run(
+                    conn,
+                    receipt.run_id,
+                )
+                self.assertIsNotNone(first)
+                self.assertIn(
+                    "_otel_queue_wait_seconds",
+                    first,
+                )
+                await lifecycle._record_run_attempt_span(
+                    conn,
+                    first,
+                    "a" * 16,
+                )
+                await conn.execute(
+                    """
+                    UPDATE run
+                    SET state = 'QUEUED',
+                        lease_owner = NULL,
+                        lease_expires_at = NULL
+                    WHERE run_id = %s
+                    """,
+                    (receipt.run_id,),
+                )
+                with self.assertRaises(_StopAfterClaim):
+                    await lifecycle._process_profile_run(
+                        receipt.run_id
+                    )
+        finally:
+            await conn.close()
+
+        self.assertEqual(queue_wait.call_count, 1)
+        self.assertFalse(
+            any(
+                span.name == "run.recover"
+                for span in exporter.get_finished_spans()
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

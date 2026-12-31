@@ -33,11 +33,11 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(run_terminal_total[1h]))"
+          "expr": "sum((increase(run_terminal_total[1h]) and run_terminal_total offset 1h) or run_terminal_total)"
         },
         {
           "refId": "B",
-          "expr": "sum(increase(run_submitted_total[1h]))"
+          "expr": "sum((increase(run_submitted_total[1h]) and run_submitted_total offset 1h) or run_submitted_total)"
         }
       ],
       "fieldConfig": {
@@ -64,7 +64,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * sum(increase(run_terminal_total{state=\"SUCCEEDED\"}[1h])) / clamp_min(sum(increase(run_terminal_total[1h])), 1)"
+          "expr": "100 * sum((increase(run_terminal_total{state=\"SUCCEEDED\"}[1h]) and run_terminal_total{state=\"SUCCEEDED\"} offset 1h) or run_terminal_total{state=\"SUCCEEDED\"}) / clamp_min(sum((increase(run_terminal_total[1h]) and run_terminal_total offset 1h) or run_terminal_total), 1)"
         }
       ],
       "fieldConfig": {
@@ -93,7 +93,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(run_queue_wait_seconds_bucket[5m])))"
+          "expr": "histogram_quantile(0.95, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or run_queue_wait_seconds_bucket))"
         }
       ],
       "fieldConfig": {
@@ -120,7 +120,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(run_active_execution_seconds_bucket[5m])))"
+          "expr": "histogram_quantile(0.95, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or run_active_execution_seconds_bucket))"
         }
       ],
       "fieldConfig": {
@@ -147,7 +147,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (state) (increase(run_terminal_total[5m]))",
+          "expr": "sum by (state) ((increase(run_terminal_total[5m]) and run_terminal_total offset 5m) or run_terminal_total)",
           "legendFormat": "{{state}}"
         }
       ]
@@ -169,7 +169,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(10, sum by (terminal_reason) (increase(run_terminal_total{state!=\"SUCCEEDED\"}[30m])))",
+          "expr": "topk(10, sum by (terminal_reason) ((increase(run_terminal_total{state!=\"SUCCEEDED\"}[30m]) and run_terminal_total{state!=\"SUCCEEDED\"} offset 30m) or run_terminal_total{state!=\"SUCCEEDED\"}))",
           "legendFormat": "{{terminal_reason}}"
         }
       ]
@@ -191,17 +191,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(run_queue_wait_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or run_queue_wait_seconds_bucket))",
           "legendFormat": "P50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(run_queue_wait_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or run_queue_wait_seconds_bucket))",
           "legendFormat": "P95"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(run_queue_wait_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or run_queue_wait_seconds_bucket))",
           "legendFormat": "P99"
         }
       ],
@@ -229,17 +229,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(run_active_execution_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or run_active_execution_seconds_bucket))",
           "legendFormat": "P50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(run_active_execution_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or run_active_execution_seconds_bucket))",
           "legendFormat": "P95"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(run_active_execution_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or run_active_execution_seconds_bucket))",
           "legendFormat": "P99"
         }
       ],
@@ -267,7 +267,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (model_id, provider, status) (rate(llm_provider_attempts_total[5m]))",
+          "expr": "sum by (model_id, provider, status) ((increase(llm_provider_attempts_total[5m]) and llm_provider_attempts_total offset 5m) or llm_provider_attempts_total)",
           "legendFormat": "{{model_id}} / {{provider}} / {{status}}"
         }
       ]
@@ -289,7 +289,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (rate(llm_provider_attempts_total{status!=\"SUCCEEDED\"}[5m]))",
+          "expr": "sum by (status) ((increase(llm_provider_attempts_total{status!=\"SUCCEEDED\"}[5m]) and llm_provider_attempts_total{status!=\"SUCCEEDED\"} offset 5m) or llm_provider_attempts_total{status!=\"SUCCEEDED\"})",
           "legendFormat": "{{status}}"
         }
       ]
@@ -311,7 +311,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (direction) (increase(llm_provider_tokens_total[5m]))",
+          "expr": "sum by (direction) ((increase(llm_provider_tokens_total[5m]) and llm_provider_tokens_total offset 5m) or llm_provider_tokens_total)",
           "legendFormat": "{{direction}}"
         }
       ]
@@ -333,7 +333,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(llm_provider_cost_micro_usd_total[5m])) / 1000000",
+          "expr": "sum((increase(llm_provider_cost_micro_usd_total[5m]) and llm_provider_cost_micro_usd_total offset 5m) or llm_provider_cost_micro_usd_total) / 1000000",
           "legendFormat": "USD"
         }
       ],
@@ -361,7 +361,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (reason) (increase(llm_budget_rejections_total[1h]))",
+          "expr": "sum by (reason) ((increase(llm_budget_rejections_total[1h]) and llm_budget_rejections_total offset 1h) or llm_budget_rejections_total)",
           "legendFormat": "{{reason}}"
         }
       ]
@@ -405,7 +405,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, node_name) (rate(agent_node_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, node_name) ((increase(agent_node_duration_seconds_bucket[5m]) and agent_node_duration_seconds_bucket offset 5m) or agent_node_duration_seconds_bucket))",
           "legendFormat": "{{node_name}}"
         }
       ],
@@ -433,7 +433,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (tool_name, status) (rate(agent_tool_calls_total[5m]))",
+          "expr": "sum by (tool_name, status) ((increase(agent_tool_calls_total[5m]) and agent_tool_calls_total offset 5m) or agent_tool_calls_total)",
           "legendFormat": "{{tool_name}} / {{status}}"
         }
       ]
@@ -455,7 +455,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (model_role, status) (rate(agent_model_calls_total[5m]))",
+          "expr": "sum by (model_role, status) ((increase(agent_model_calls_total[5m]) and agent_model_calls_total offset 5m) or agent_model_calls_total)",
           "legendFormat": "{{model_role}} / {{status}}"
         }
       ]
@@ -477,7 +477,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (graph_name, reason) (increase(agent_recovery_total[1h]))",
+          "expr": "sum by (graph_name, reason) ((increase(agent_recovery_total[1h]) and agent_recovery_total offset 1h) or agent_recovery_total)",
           "legendFormat": "{{graph_name}} / {{reason}}"
         }
       ]
@@ -499,7 +499,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (task_kind, status) (rate(eligibility_gate_results_total[5m]))",
+          "expr": "sum by (task_kind, status) ((increase(eligibility_gate_results_total[5m]) and eligibility_gate_results_total offset 5m) or eligibility_gate_results_total)",
           "legendFormat": "{{task_kind}} / {{status}}"
         }
       ]
@@ -521,7 +521,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (task_kind, reason) (increase(agent_degraded_total[1h]))",
+          "expr": "sum by (task_kind, reason) ((increase(agent_degraded_total[1h]) and agent_degraded_total offset 1h) or agent_degraded_total)",
           "legendFormat": "{{task_kind}} / {{reason}}"
         }
       ]
