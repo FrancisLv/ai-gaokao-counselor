@@ -1,5 +1,9 @@
 # AI Gaokao Counselor · AI 高考志愿智能决策系统
 
+[![CI](https://github.com/FrancisLv/ai-gaokao-counselor/actions/workflows/ci.yml/badge.svg?branch=release)](https://github.com/FrancisLv/ai-gaokao-counselor/actions/workflows/ci.yml)
+[![PostgreSQL Integration](https://github.com/FrancisLv/ai-gaokao-counselor/actions/workflows/postgres-integration.yml/badge.svg?branch=release)](https://github.com/FrancisLv/ai-gaokao-counselor/actions/workflows/postgres-integration.yml)
+[![Offline Evaluation](https://github.com/FrancisLv/ai-gaokao-counselor/actions/workflows/offline-evaluation.yml/badge.svg?branch=release)](https://github.com/FrancisLv/ai-gaokao-counselor/actions/workflows/offline-evaluation.yml)
+
 > 面向需求模糊的考生与家长，提供可解释、可溯源的高考志愿决策支持。
 >
 > 核心原则：**LLM 负责语义理解与生成，确定性代码负责规则、资格门禁、数值与发布治理。**
@@ -10,6 +14,9 @@
 
 本项目不会承诺录取，也不替代考试院或高校发布的信息。数据缺失、规则未覆盖或资格无法判断时，
 系统明确失败关闭，不猜测、不编造结果。
+
+可靠性不变量、故障矩阵、签字评测、CI 门禁和已知限制统一见
+[AI-RELIABILITY.md](AI-RELIABILITY.md)。
 
 ---
 
@@ -155,6 +162,7 @@ DeepSeek（仅调用 release allowlist 中注册的模型）
 
 ```text
 ai-gaokao-counselor/
+├── AI-RELIABILITY.md         # 可靠性不变量、故障矩阵、签字评测与复现入口
 ├── api/                     # proto 单一事实来源（Go / Python 共用）
 ├── cmd/                     # gateway / llm-gateway / algo / 导入与目录工具
 ├── internal/                # Go 服务实现：gateway / llmgw / algo

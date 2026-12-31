@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | 草案，待验收确认 |
+| 状态 | 已实施，待最终验收 |
 | 上游 | `docs/production-and-agent-career-roadmap.md`、`docs/specs/runtime-observability.md`、`docs/specs/evaluation-slo-contract.md` |
 | 关联 | `docs/specs/durable-agent-execution.md`、`docs/specs/report-policy-qa.md`、GitHub issue #151 |
 

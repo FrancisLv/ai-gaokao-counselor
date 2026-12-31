@@ -21608,3 +21608,32 @@ workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复
 - 历史概率 `10/10`、`hard_gate=PASS`、`release_gate=PASS`；
 - 输出校验器验证全部 5 份输出通过，新增 `3` 项脚本回归通过；
 - workflow YAML 和 actionlint 校验通过。
+
+## 636. 收口 AI-RELIABILITY 证据入口与 README
+
+**日期与范围**：2026-12-31。实施 #172。新增根目录 `AI-RELIABILITY.md`，把可靠性
+不变量、分层 CI、故障矩阵、已签核评测、可观测性验收、本地复现和已知限制集中为
+外部入口；不复制易漂移的详细指标。
+
+### 实现
+
+- 新增 `AI-RELIABILITY.md`：
+  - 明确受控 Agentic Workflow 定位和 8 条核心可靠性不变量；
+  - 记录 3 个 workflow、8 个稳定 GitHub check 名称及 branch protection 配置步骤；
+  - 建立故障／竞争到实际测试或自动化命令的矩阵；
+  - 索引 6 个当前 `SIGNED_OFF` 评测 manifest 和签核文件；
+  - 链接 OTel 验收、Prometheus／Grafana、隐私和 Collector 故障演练；
+  - 标记 draft、fixture 和未运行结果不得作为权威质量；
+  - 记录本地复现、三分钟说明和十分钟演示路径；
+  - 如实列出湖南 2025 范围、未运行收费评测、统一报告／消融、限流和 Playwright
+    等已知限制；
+- `README.md` 增加 CI badges、可靠性入口链接和目录说明；
+- `docs/specs/ci-and-reliability-evidence.md` 状态更新为“已实施，待最终验收”。
+
+### 验证
+
+- 文档中的本地 Go、Python、前端、PostgreSQL、可观测性和离线评测命令均已逐项
+  运行或由对应脚本回归验证；
+- `AI-RELIABILITY.md` 链接目标全部存在；
+- workflow YAML 与 `git diff --check` 通过；
+- 未调用真实付费模型，未修改 active release。
