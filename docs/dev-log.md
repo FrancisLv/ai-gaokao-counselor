@@ -21518,3 +21518,35 @@ Prometheus counter 面板，不修改业务数据。
 - 验收人：Francis
 - 已验收实现提交：`b9eb2e20bc0c83611f0c506a4470d11bff6baab5`
 - 契约状态已更新为“已实施；已完成本地故障演练并通过正式验收”
+
+## 633. 建立 PR 快速 CI 与固定运行环境
+
+**日期与范围**：2026-12-31。实施 #169。仓库此前没有 GitHub Actions；proto
+生成物不入库，Go CI 不能直接构建，必须先准备固定版本的 protoc、Kratos CLI
+和 protobuf 插件。本次只增加 PR 快速门禁与可复用代码生成环境，不加入数据库、
+付费模型或部署步骤。
+
+### 实现
+
+- 新增 `.github/workflows/ci.yml`，响应指向 `release` 的 PR、`release` 推送和
+  手动触发；
+- 四个快速 job：
+  - Go 1.25：生成 Go/proto 代码，执行 `make check test`；
+  - Python 3.11：安装 CPU-only PyTorch 后执行 `make py-check py-test`；
+  - Node 24：`npm ci`、前端 309 项测试和生产构建；
+  - 配置：`make obs-check compose-check`、PR diff whitespace 和 workflow YAML 解析；
+- 新增本地 composite action
+  `.github/actions/setup-go-codegen/action.yml`，固定 Go、protoc 36.2、Kratos CLI
+  与 protobuf 插件版本，后续 PostgreSQL／发布 workflow 可复用；
+- 第三方 Action 使用完整 commit SHA，workflow 使用最小权限 `contents: read`、
+  固定超时和并发取消；
+- 快速 job 不读取模型或生产 Secret，不连接共享验收数据库。
+
+### 验证
+
+- `make api-go conf` 通过；
+- `make check test` 通过：sqlc diff、Go build、vet、wireinject 与全仓默认测试；
+- `make py-check py-test` 通过；
+- `npm --prefix frontend ci`、`test`、`run build` 通过，前端 `36` 个测试文件、
+  `309` 项测试全部通过；
+- `make obs-check compose-check`、workflow YAML 解析和 `git diff --check` 通过。
