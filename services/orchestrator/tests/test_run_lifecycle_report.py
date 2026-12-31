@@ -599,14 +599,18 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
             ],
             [
                 "plan",
-                "candidate:U001|01",
                 "qualification",
+                "candidate:U001|01",
                 "advisories",
                 "risk",
                 "data_gaps",
             ],
         )
-        candidate_section = completed.formal_result.report["sections"][1]
+        candidate_section = next(
+            section
+            for section in completed.formal_result.report["sections"]
+            if section["section_key"].startswith("candidate:")
+        )
         self.assertIn("测试大学", candidate_section["body"])
         self.assertIn("测试专业（M01）", candidate_section["body"])
         self.assertIn("67%", candidate_section["body"])
@@ -811,15 +815,20 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
             ],
             [
                 "plan",
-                "candidate:U001|01",
                 "qualification",
+                "candidate:U001|01",
                 "advisories",
                 "risk",
                 "data_gaps",
             ],
         )
+        remote_candidate = next(
+            section
+            for section in reply.formal_result.report.sections
+            if section.section_key.startswith("candidate:")
+        )
         self.assertTrue(
-            reply.formal_result.report.sections[1].citations
+            remote_candidate.citations
         )
         self.assertEqual(
             list(reply.formal_result.report.unverified_facts),
@@ -1210,7 +1219,12 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
             if section["section_key"] == "risk"
         )
         self.assertIn("生成质量降级", risk["body"])
-        self.assertIn("67%", completed.formal_result.report["sections"][1]["body"])
+        candidate_section = next(
+            section
+            for section in completed.formal_result.report["sections"]
+            if section["section_key"].startswith("candidate:")
+        )
+        self.assertIn("67%", candidate_section["body"])
 
     async def test_unsupported_noncritical_narrative_is_stripped(self):
         from app.run_lifecycle import (

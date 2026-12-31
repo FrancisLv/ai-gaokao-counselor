@@ -40,8 +40,6 @@ func ConvertByScore(score float64, table []ScoreRankEntry, controlScore int) (Ra
 	if controlScore <= 0 {
 		return RankResult{}, errs.ErrNoReliableData
 	}
-	// 0. float→int 一次性归整（后续匹配与插值统一用 s）
-	s := int(math.Round(score))
 
 	// 派生表内最高分（ScoreRangeHigh 上限）与全省总人数（CumulativeCount 最大值 = 最低分那行）
 	maxHigh := 0
@@ -55,14 +53,15 @@ func ConvertByScore(score float64, table []ScoreRankEntry, controlScore int) (Ra
 		}
 	}
 
-	// 1. 下界：低于本科线（MVP 仅支持本科批）
-	if s < controlScore {
+	// 先在 float 域做边界判断，避免极端值转 int 时的平台相关溢出。
+	rounded := math.Round(score)
+	if rounded < float64(controlScore) {
 		return RankResult{}, errs.ErrBelowControlLine
 	}
-	// 2. 上界：> 表内最高分（=750）必是脏输入，报错 surface，严禁外推
-	if s > maxHigh {
+	if rounded > float64(maxHigh) {
 		return RankResult{}, errs.ErrScoreAboveMax
 	}
+	s := int(rounded)
 
 	// 3. 精确匹配所在分数区间行
 	rank := 0

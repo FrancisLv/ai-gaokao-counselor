@@ -21518,3 +21518,165 @@ Prometheus counter 面板，不修改业务数据。
 - 验收人：Francis
 - 已验收实现提交：`b9eb2e20bc0c83611f0c506a4470d11bff6baab5`
 - 契约状态已更新为“已实施；已完成本地故障演练并通过正式验收”
+
+## 633. 建立 PR 快速 CI 与固定运行环境
+
+**日期与范围**：2026-12-31。实施 #169。仓库此前没有 GitHub Actions；proto
+生成物不入库，Go CI 不能直接构建，必须先准备固定版本的 protoc、Kratos CLI
+和 protobuf 插件。本次只增加 PR 快速门禁与可复用代码生成环境，不加入数据库、
+付费模型或部署步骤。
+
+### 实现
+
+- 新增 `.github/workflows/ci.yml`，响应指向 `release` 的 PR、`release` 推送和
+  手动触发；
+- 四个快速 job：
+  - Go 1.25：生成 Go/proto 代码，执行 `make check test`；
+  - Python 3.11：安装 CPU-only PyTorch 后执行 `make py-check py-test`；
+  - Node 24：`npm ci`、前端 309 项测试和生产构建；
+  - 配置：`make obs-check compose-check`、PR diff whitespace 和 workflow YAML 解析；
+- 新增本地 composite action
+  `.github/actions/setup-go-codegen/action.yml`，固定 Go、protoc 36.2、Kratos CLI
+  与 protobuf 插件版本，后续 PostgreSQL／发布 workflow 可复用；
+- 第三方 Action 使用完整 commit SHA，workflow 使用最小权限 `contents: read`、
+  固定超时和并发取消；
+- 快速 job 不读取模型或生产 Secret，不连接共享验收数据库。
+
+### 验证
+
+- `make api-go conf` 通过；
+- `make check test` 通过：sqlc diff、Go build、vet、wireinject 与全仓默认测试；
+- `make py-check py-test` 通过；
+- `npm --prefix frontend ci`、`test`、`run build` 通过，前端 `36` 个测试文件、
+  `309` 项测试全部通过；
+- `make obs-check compose-check`、workflow YAML 解析和 `git diff --check` 通过。
+
+## 634. 建立 PostgreSQL 与可靠性集成 CI
+
+**日期与范围**：2026-12-31。实施 #170。新增独立 PostgreSQL 集成
+workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复和可观测性；不调用
+真实模型，不连接验收库或生产数据。
+
+### 实现
+
+- 新增 `.github/workflows/postgres-integration.yml`：
+  - `orchestrator` job 使用独立 `orchestrator_test` 数据库；
+  - `llmgw` job 使用独立 `llmgw_test` 数据库；
+  - PR／release 推送运行稳定关键子集，定时和手动运行完整生命周期模块；
+  - Go 和 Python 数据库重置型测试不共享可变数据库；
+- 两个 job 启动固定 `pgvector/pgvector:pg16` service，并在测试前通过
+  `scripts/ci/check_postgres_extensions.sql` 校验 pgvector `>=0.8` 和 `pg_trgm`；
+- 新增 `.github/actions/setup-python-runtime/action.yml`，供后续离线评测
+  workflow 复用 Python 3.11、CPU-only PyTorch 和项目依赖安装；
+- 修复 `test_run_lifecycle_report` 中 3 处依赖旧 section 顺序的固定下标断言，
+  改为按 `section_key` 查找；业务报告未修改。
+
+### 验证
+
+- 扩展校验 SQL 在隔离测试库执行通过；
+- PR 关键子集 `59` 项 PostgreSQL 测试通过；
+- 定时／手动完整分支 `120` 项 PostgreSQL 测试通过；
+- `make test-integration-llmgw` 通过，耗时约 `21s`；
+- workflow YAML 与 `git diff --check` 通过。
+
+## 635. 接入离线签字评测 CI 门禁
+
+**日期与范围**：2026-12-31。实施 #171。新增无网络、无付费模型、无数据库的
+离线评测 workflow，只接受当前签字数据，并在脚本运行后再次校验 gate 和签核状态。
+
+### 实现
+
+- 新增 `.github/workflows/offline-evaluation.yml`：
+  - Python job 运行画像采集离线测试、规则抽取 v0.9.0、报告解释 v0.2.6、
+    受控只读查询 v0.1.1 和 Agent 轨迹 v0.1.1；
+  - Go job 运行历史概率 v0.1.1 deterministic golden 评测；
+  - 所有 evaluator 使用 `--fixture` 或 deterministic 模式，不读取模型密钥、
+    不连接供应商或数据库；
+- 新增 `scripts/ci/check_signed_eval_datasets.py`，在运行前验证 6 份 manifest：
+  `owner_status=SIGNED_OFF`、`immutable=true`、非 draft、case 数有效且存在
+  `dataset_sha256`；
+- 新增 `scripts/ci/verify_offline_eval_outputs.py`，在运行后再次检查
+  `hard_gate=PASS`、签核版本和 fixture 不得冒充权威质量；历史概率还要求
+  `authoritative_quality=true`；
+- 新增脚本回归覆盖签名、失败 gate、draft 和伪权威质量。
+
+### 验证
+
+- 6 份签字 manifest 校验通过；
+- 画像采集离线测试 `20` 项通过；
+- 规则抽取、报告解释、只读查询和 Agent 轨迹 fixture 输出 `hard_gate=PASS`；
+- 历史概率 `10/10`、`hard_gate=PASS`、`release_gate=PASS`；
+- 输出校验器验证全部 5 份输出通过，新增 `3` 项脚本回归通过；
+- workflow YAML 和 actionlint 校验通过。
+
+## 636. 收口 AI-RELIABILITY 证据入口与 README
+
+**日期与范围**：2026-12-31。实施 #172。新增根目录 `AI-RELIABILITY.md`，把可靠性
+不变量、分层 CI、故障矩阵、已签核评测、可观测性验收、本地复现和已知限制集中为
+外部入口；不复制易漂移的详细指标。
+
+### 实现
+
+- 新增 `AI-RELIABILITY.md`：
+  - 明确受控 Agentic Workflow 定位和 8 条核心可靠性不变量；
+  - 记录 3 个 workflow、8 个稳定 GitHub check 名称及 branch protection 配置步骤；
+  - 建立故障／竞争到实际测试或自动化命令的矩阵；
+  - 索引 6 个当前 `SIGNED_OFF` 评测 manifest 和签核文件；
+  - 链接 OTel 验收、Prometheus／Grafana、隐私和 Collector 故障演练；
+  - 标记 draft、fixture 和未运行结果不得作为权威质量；
+  - 记录本地复现、三分钟说明和十分钟演示路径；
+  - 如实列出湖南 2025 范围、未运行收费评测、统一报告／消融、限流和 Playwright
+    等已知限制；
+- `README.md` 增加 CI badges、可靠性入口链接和目录说明；
+- `docs/specs/ci-and-reliability-evidence.md` 状态更新为“已实施，待最终验收”。
+
+### 验证
+
+- 文档中的本地 Go、Python、前端、PostgreSQL、可观测性和离线评测命令均已逐项
+  运行或由对应脚本回归验证；
+- `AI-RELIABILITY.md` 链接目标全部存在；
+- workflow YAML 与 `git diff --check` 通过；
+- 未调用真实付费模型，未修改 active release。
+
+## 637. 完成 GitHub Actions 真实运行验收与 clean-runner 修复
+
+**日期与范围**：2026-12-31。创建功能分支
+`codex/ci-reliability-evidence` 和 PR #173 后，在真实 GitHub-hosted runner
+上验证三个 workflow；本轮只修复 CI 初始化与由 Linux/Go 1.25 暴露的确定性边界
+问题，不调用真实模型，不修改 active release。
+
+### 首次远端运行发现
+
+- Compose 配置检查引用仓库根目录 `.env`，但 clean checkout 不包含被忽略的
+  `.env`；
+- `make api-py` / `make api-go` 从 Kratos Go module 读取 `third_party` include，
+  Python job 和 Go 代码生成环境未先下载模块；
+- 历史概率 `go run` 除 `api-go` 外还需要生成 `conf/conf.pb.go`；
+- Go checks 在 Linux + Go 1.25 下发现 `ConvertByScore(math.MaxFloat64)` 先转
+  `int` 会平台相关地溢出成负数，导致误报 `ErrBelowControlLine` 而不是
+  `ErrScoreAboveMax`。
+
+### 实现
+
+- 新增本地 composite action `.github/actions/setup-go-modules/action.yml`，
+  固定 Go 版本并预下载 Kratos module；所有需要 `api-py` 的 Python job 复用；
+- `setup-go-codegen` 增加 `go mod download`；
+- 历史概率 Go job 改为 `make api-go conf`；
+- 配置 job 从 `.env.example` 创建无密钥、被忽略的 `.env` 供 Compose 配置解析；
+- `ConvertByScore` 在 float 域完成控制线和最高分边界判断后再安全转换 `int`，
+  避免极端分数触发平台相关的整数溢出。
+
+### 验证
+
+- 初始远行发现配置、Python、离线评测和 PostgreSQL 启动缺口后，依次修复并推送
+  `ce48cde`、`385a7b9`；
+- 最终 PR #173 的 GitHub-hosted checks 全部通过：
+  - `Go checks`：2m24s；
+  - `Python checks`：1m24s；
+  - `Frontend checks`：51s；
+  - `Configuration checks`：15s；
+  - `Orchestrator reliability PostgreSQL`：3m0s；
+  - `LLM Gateway PostgreSQL`：1m15s；
+  - `Signed Python contract evaluations`：1m6s；
+  - `Signed history probability evaluation`：22s；
+- 所有 job 均未读取模型密钥、连接生产数据或调用真实付费模型。
