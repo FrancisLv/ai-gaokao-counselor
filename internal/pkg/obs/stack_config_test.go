@@ -71,9 +71,16 @@ type dashboardDocument struct {
 		URL string `json:"url"`
 	} `json:"links"`
 	Panels []struct {
-		Title   string `json:"title"`
+		ID          int            `json:"id"`
+		Title       string         `json:"title"`
+		Description string         `json:"description"`
+		Options     map[string]any `json:"options"`
+		FieldConfig struct {
+			Defaults map[string]any `json:"defaults"`
+		} `json:"fieldConfig"`
 		Targets []struct {
-			Expression string `json:"expr"`
+			Expression   string `json:"expr"`
+			LegendFormat string `json:"legendFormat"`
 		} `json:"targets"`
 	} `json:"panels"`
 }
@@ -323,6 +330,54 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 				metricName,
 			)
 		}
+	}
+	topPanels := map[int]bool{}
+	for _, panel := range dashboard.Panels {
+		if panel.ID < 1 || panel.ID > 4 {
+			continue
+		}
+		topPanels[panel.ID] = true
+		if panel.Options == nil {
+			t.Errorf("panel %q has no options", panel.Title)
+			continue
+		}
+		if panel.Options["graphMode"] != "none" {
+			t.Errorf(
+				"panel %q graphMode = %#v, want none",
+				panel.Title,
+				panel.Options["graphMode"],
+			)
+		}
+		if panel.Options["textMode"] != "value" {
+			t.Errorf(
+				"panel %q textMode = %#v, want value",
+				panel.Title,
+				panel.Options["textMode"],
+			)
+		}
+		if panel.ID == 1 && len(panel.Targets) != 1 {
+			t.Errorf(
+				"Run total panel has %d targets, want 1",
+				len(panel.Targets),
+			)
+		}
+		if panel.ID >= 2 &&
+			panel.FieldConfig.Defaults["thresholds"] == nil {
+			t.Errorf(
+				"panel %q has no explicit thresholds",
+				panel.Title,
+			)
+		}
+		if panel.ID >= 3 &&
+			!strings.Contains(panel.Description, "直方图近似") {
+			t.Errorf(
+				"panel %q lacks approximation description",
+				panel.Title,
+			)
+		}
+	}
+	if len(topPanels) != 4 {
+		t.Fatalf("top-row panels found = %#v, want 1..4", topPanels)
 	}
 	if len(dashboard.Links) == 0 ||
 		!strings.Contains(

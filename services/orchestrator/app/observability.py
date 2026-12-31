@@ -68,6 +68,7 @@ log = logging.getLogger(__name__)
 _CURRENT_RUN_ATTEMPT: ContextVar[
     tuple[str, str, trace.Span] | None
 ] = ContextVar("run_attempt_trace", default=None)
+_ACTIVE_EXECUTION_BUDGET_MS = 600_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -621,15 +622,29 @@ def _find_run_row(args, kwargs) -> Mapping[str, Any] | None:
 def _active_execution_seconds(row: Mapping[str, Any] | None) -> float:
     if row is None:
         return 0.0
+    prior_seconds = 0.0
+    remaining_ms = row.get("active_execution_remaining_ms")
+    if isinstance(remaining_ms, (int, float)) and not isinstance(
+        remaining_ms,
+        bool,
+    ):
+        clamped_remaining_ms = min(
+            _ACTIVE_EXECUTION_BUDGET_MS,
+            max(0.0, float(remaining_ms)),
+        )
+        prior_seconds = (
+            _ACTIVE_EXECUTION_BUDGET_MS - clamped_remaining_ms
+        ) / 1000
     started_at = row.get("active_execution_started_at")
     if not isinstance(started_at, datetime):
-        return 0.0
+        return prior_seconds
     if started_at.tzinfo is None:
         started_at = started_at.replace(tzinfo=timezone.utc)
-    return max(
+    current_seconds = max(
         0.0,
         (datetime.now(timezone.utc) - started_at).total_seconds(),
     )
+    return prior_seconds + current_seconds
 
 
 def observe_run_publish(task_kind: str | None = None):

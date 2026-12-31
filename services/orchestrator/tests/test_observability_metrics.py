@@ -11,6 +11,18 @@ from app import observability_metrics as runtime_metrics
 
 
 class RuntimeMetricsTests(unittest.TestCase):
+    def test_histogram_buckets_cover_short_and_multi_second_runs(self):
+        buckets = runtime_metrics.HISTOGRAM_BUCKETS
+        self.assertEqual(list(buckets), sorted(set(buckets)))
+        self.assertTrue({
+            0.3,
+            0.4,
+            1.0,
+            2.0,
+            6.0,
+            7.0,
+        }.issubset(buckets))
+
     def test_contract_metrics_use_closed_labels(self):
         reader = InMemoryMetricReader()
         provider = MeterProvider(metric_readers=(reader,))

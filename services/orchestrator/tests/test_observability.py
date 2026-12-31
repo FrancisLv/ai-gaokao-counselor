@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ from opentelemetry.trace import (
 )
 
 from app.observability import (
+    _active_execution_seconds,
     _sampler_from_env,
     capture_run_trace_context,
     client_interceptors,
@@ -40,6 +42,19 @@ from app.run_lifecycle.trajectory import sanitize_tool_arguments
 
 
 class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
+    def test_active_execution_seconds_includes_prior_and_current_segments(
+        self,
+    ):
+        now = datetime.now(timezone.utc)
+        elapsed = _active_execution_seconds({
+            "active_execution_remaining_ms": 599_400,
+            "active_execution_started_at": (
+                now - timedelta(seconds=2)
+            ),
+        })
+        self.assertGreaterEqual(elapsed, 2.5)
+        self.assertLess(elapsed, 2.9)
+
     def test_capture_run_trace_context_uses_active_span(self):
         provider = TracerProvider()
         tracer = provider.get_tracer("test")

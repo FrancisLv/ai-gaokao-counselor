@@ -35,7 +35,8 @@ const (
 var (
 	runtimeMetrics   atomic.Pointer[RuntimeMetrics]
 	histogramBuckets = []float64{
-		0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600,
+		0.1, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1, 1.5, 2, 2.5, 3,
+		5, 6, 7, 10, 30, 60, 120, 300, 600,
 	}
 	reconciliationReasons = []string{
 		"RECONCILIATION_REQUIRED",

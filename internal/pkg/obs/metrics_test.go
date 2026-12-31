@@ -2,6 +2,7 @@ package obs
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +10,27 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
+
+func TestHistogramBucketsCoverShortAndMultiSecondRuns(
+	t *testing.T,
+) {
+	required := []float64{0.3, 0.4, 1, 2, 6, 7}
+	for _, boundary := range required {
+		if !slices.Contains(histogramBuckets, boundary) {
+			t.Fatalf(
+				"histogram buckets missing %.1fs: %v",
+				boundary,
+				histogramBuckets,
+			)
+		}
+	}
+	if !slices.IsSorted(histogramBuckets) {
+		t.Fatalf(
+			"histogram buckets are not sorted: %v",
+			histogramBuckets,
+		)
+	}
+}
 
 func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 	t *testing.T,

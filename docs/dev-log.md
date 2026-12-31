@@ -20983,3 +20983,38 @@ schema 漂移；不修改 active release，不触发模型调用。
 - `make build && make check test` 通过，Go 全量构建、sqlc、vet 与单测通过；
 - `make py-check py-test` 通过，838 项执行、51 项按设计跳过；
 - `make obs-check compose-check` 通过。
+
+## 620. 修正可观测性顶栏与主动执行耗时口径
+
+**日期与范围**：2026-12-31。根据人工流程后的 Dashboard 验收结果，修复顶栏
+重复查询、缺失 options、成功率阈值、P95 解释不足、主动执行累计遗漏和直方图
+分桶过宽六个问题；不修改 active release，不触发真实付费模型。
+
+### 根因与实现
+
+- “近 1 小时 Run 总数”原来同时查询 submitted 与 terminal 两个 counter，
+  stat 面板把两个查询表达式都显示成序列名；现只保留成功受理进入队列的
+  `run_submitted_total` 单一查询。
+- 顶部 4 个 stat 面板统一显式配置 `reduceOptions`、`textMode=value`、
+  `graphMode=none` 和阈值着色；成功率按 0–100 数值设置红/橙/绿阈值，
+  因此 100% 稳定显示绿色，且面板不再出现迷你面积图。
+- 队列等待 P95 与主动执行 P95 的说明明确统计窗口、基于 histogram bucket
+  插值近似的性质，不把近似分位数表述成精确样本分位数。
+- 同一 run 会因画像确认、HITL 等中断多次进入活跃阶段。`obs.run_publish`
+  原先只记录最后一个 `active_execution_started_at` 到发布之间的时长，漏掉
+  先前已消费的主动执行额度；现按
+  `600000ms - active_execution_remaining_ms + 当前活跃阶段耗时` 累计，
+  等待人工处理、排队与退避时间仍不计入。
+- Go 与 Python 的 histogram bucket 扩展并保持一致，细分亚秒、多秒与分钟级
+  区间，降低 P95 落入过宽桶后的插值误差。
+
+### 验证
+
+- 新增 Python/Go 回归覆盖多阶段主动执行累计、统一细桶与 Dashboard 顶栏
+  单查询、无图模式、显式阈值和 P95 近似说明；
+- `make build && make check test` 全部通过；
+- `PY=... make py-check py-test` 通过，838 项执行、51 项按设计跳过；
+- 真实 PostgreSQL 可观测性、正式发布、DURABLE Agent 与生命周期组合回归
+  37 项全部通过；
+- `make obs-check compose-check` 通过，Dashboard JSON 可解析；
+- 修复后在 Grafana/Prometheus 中复核实际渲染值与 20 个面板查询。
