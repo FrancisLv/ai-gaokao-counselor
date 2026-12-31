@@ -53,16 +53,19 @@ GitHub Actions 只运行确定性测试和离线 fixture，不调用真实付费
 
 Workflow 首次在 GitHub 运行后，需要在仓库设置中给 `release` 分支启用保护：
 
-GitHub branch protection 中对应的 8 个 required check 名称为：
+GitHub branch protection 中对应的 8 个 required status check context 为：
 
-- `CI / Go checks`
-- `CI / Python checks`
-- `CI / Frontend checks`
-- `CI / Configuration checks`
-- `PostgreSQL Integration / Orchestrator reliability PostgreSQL`
-- `PostgreSQL Integration / LLM Gateway PostgreSQL`
-- `Offline Evaluation / Signed Python contract evaluations`
-- `Offline Evaluation / Signed history probability evaluation`
+- `Go checks`
+- `Python checks`
+- `Frontend checks`
+- `Configuration checks`
+- `Orchestrator reliability PostgreSQL`
+- `LLM Gateway PostgreSQL`
+- `Signed Python contract evaluations`
+- `Signed history probability evaluation`
+
+GitHub UI 可能按 workflow 分组显示为 `CI / Go checks` 等形式，但 branch
+protection API 使用的 context 是上面的 job 名称。
 
 配置步骤：
 

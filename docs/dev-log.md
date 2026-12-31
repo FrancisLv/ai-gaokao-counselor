@@ -21671,12 +21671,12 @@ workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复
 - 初始远行发现配置、Python、离线评测和 PostgreSQL 启动缺口后，依次修复并推送
   `ce48cde`、`385a7b9`；
 - 最终 PR #173 的 GitHub-hosted checks 全部通过：
-  - `CI / Go checks`：2m24s；
-  - `CI / Python checks`：1m24s；
-  - `CI / Frontend checks`：51s；
-  - `CI / Configuration checks`：15s；
-  - `PostgreSQL Integration / Orchestrator reliability PostgreSQL`：3m0s；
-  - `PostgreSQL Integration / LLM Gateway PostgreSQL`：1m15s；
-  - `Offline Evaluation / Signed Python contract evaluations`：1m6s；
-  - `Offline Evaluation / Signed history probability evaluation`：22s；
+  - `Go checks`：2m24s；
+  - `Python checks`：1m24s；
+  - `Frontend checks`：51s；
+  - `Configuration checks`：15s；
+  - `Orchestrator reliability PostgreSQL`：3m0s；
+  - `LLM Gateway PostgreSQL`：1m15s；
+  - `Signed Python contract evaluations`：1m6s；
+  - `Signed history probability evaluation`：22s；
 - 所有 job 均未读取模型密钥、连接生产数据或调用真实付费模型。
