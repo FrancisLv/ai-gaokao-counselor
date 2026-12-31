@@ -21,6 +21,11 @@ class RuntimeMetricsTests(unittest.TestCase):
             2.0,
             6.0,
             7.0,
+            8.0,
+            12.0,
+            15.0,
+            20.0,
+            25.0,
         }.issubset(buckets))
 
     def test_contract_metrics_use_closed_labels(self):

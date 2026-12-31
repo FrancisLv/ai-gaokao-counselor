@@ -14,7 +14,7 @@ import (
 func TestHistogramBucketsCoverShortAndMultiSecondRuns(
 	t *testing.T,
 ) {
-	required := []float64{0.3, 0.4, 1, 2, 6, 7}
+	required := []float64{0.3, 0.4, 1, 2, 6, 7, 8, 12, 15, 20, 25}
 	for _, boundary := range required {
 		if !slices.Contains(histogramBuckets, boundary) {
 			t.Fatalf(

@@ -325,6 +325,21 @@ def _requests_unsupported_special_plan(text: str) -> bool:
     )
 
 
+def _eligibility_result_status_name(status: Any) -> str:
+    try:
+        status_code = int(status)
+    except (TypeError, ValueError):
+        return "UNKNOWN"
+    return {
+        algo_pb2.EligibilityResultStatus
+        .ELIGIBILITY_RESULT_STATUS_COMPLETE: "COMPLETE",
+        algo_pb2.EligibilityResultStatus
+        .ELIGIBILITY_RESULT_STATUS_PARTIAL: "PARTIAL",
+        algo_pb2.EligibilityResultStatus
+        .ELIGIBILITY_RESULT_STATUS_BLOCKED: "BLOCKED",
+    }.get(status_code, "UNKNOWN")
+
+
 def _require_estimate_prob_identity(
     estimate,
     source_candidates,
@@ -9487,15 +9502,8 @@ class RunLifecycle:
                     ),
                 )
             )
-            eligibility_status = getattr(
-                eligibility.status,
-                "name",
-                "",
-            )
-            eligibility_status = (
-                eligibility_status.rsplit("_", 1)[-1]
-                if eligibility_status
-                else "UNKNOWN"
+            eligibility_status = _eligibility_result_status_name(
+                eligibility.status
             )
             runtime_metrics.record_eligibility_gate_result(
                 str(row.get("task_kind") or ""),

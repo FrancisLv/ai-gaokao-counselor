@@ -164,7 +164,7 @@ run.otel_trace_sampled            BOOLEAN NULL
 | `llm_provider_tokens_total` | Counter | `model_role,model_id,provider,direction` | 已结算输入/输出 token |
 | `llm_budget_rejections_total` | Counter | `reason` | 预算拒绝和耗尽 |
 | `llm_reconciliation_pending` | Gauge | `reason` | 待对账数量 |
-| `eligibility_gate_results_total` | Counter | `task_kind,status` | 资格门禁结果 |
+| `eligibility_gate_results_total` | Counter | `task_kind,status` | 每次资格门禁的真实结果；有效状态为 `COMPLETE/PARTIAL/BLOCKED`，`ERROR/UNKNOWN` 仅用于无效或不可用结果 |
 
 ### 5.2 基数与更新规则
 

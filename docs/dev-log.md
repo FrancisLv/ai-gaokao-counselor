@@ -21018,3 +21018,41 @@ schema 漂移；不修改 active release，不触发模型调用。
   37 项全部通过；
 - `make obs-check compose-check` 通过，Dashboard JSON 可解析；
 - 修复后在 Grafana/Prometheus 中复核实际渲染值与 20 个面板查询。
+
+## 621. 修复资格门禁指标状态与主动执行插值精度
+
+**日期与范围**：2026-12-31。复核最近一次 `GENERATE_PLAN` 后的 Prometheus
+数据，修正资格门禁状态误记为 `UNKNOWN`，并补足主动执行 P95 的大跨度直方图
+桶；不修改 active release，不触发真实付费模型。
+
+### 根因与实现
+
+- 最近一次正式报告的验证结果是 `PASS`，算法资格响应枚举只包含
+  `COMPLETE/PARTIAL/BLOCKED`，但 Dashboard 记录成了
+  `GENERATE_PLAN / UNKNOWN`。
+- Python protobuf 的枚举字段在消息对象中是整数；原实现对该整数调用
+  `getattr(..., "name", "")` 必然返回空字符串，再统一回落为 `UNKNOWN`。
+  现在通过显式枚举值映射生成 `COMPLETE/PARTIAL/BLOCKED`，未定义或无效值才
+  记为 `UNKNOWN`。
+- 在真实 `RunLifecycle` 发布链路回归中断言
+  `record_eligibility_gate_result("GENERATE_PLAN", "COMPLETE")`，并增加
+  纯函数覆盖全部有效状态与未知值。
+- 实测 4 个主动执行样本均约 5–10 秒，但 P95 显示约 26 秒；原因是样本落在
+  `(10, 30]` 宽桶时，`histogram_quantile` 插值被扩大到接近桶上界。Go 与
+  Python 同步补入 4、8、12、15、20、25 秒边界，降低多秒级 run 的近似误差。
+- 同步核对本次指标：
+  - 近 1 小时 4 个 run（两次请求各含 `GENERATE_PLAN` 与
+    `EXPLAIN_RESULT`），成功率 100%，与数据库一致；
+  - LLM Gateway 自启动以来的账本为 `report=4`、`report_explain=10`，
+    与逻辑模型调用和 Provider Attempts 指标一致；
+  - 队列等待与主动执行直方图样本数均为 4，与成功发布次数一致。
+
+### 验证
+
+- 新增资格门禁状态映射失败回归，修复前因缺少正确映射返回 `UNKNOWN`；
+- 新增主动执行直方图边界回归，修复前缺少 8/12/15/20/25 秒桶；
+- `make build && make check test` 全部通过；
+- `PY=... make py-check py-test` 通过，838 项执行、51 项按设计跳过；
+- 真实 PostgreSQL 的资格门禁与运行指标组合回归 24 项全部通过；
+- 部署后新产生的资格门禁指标将按 `COMPLETE/PARTIAL/BLOCKED` 记录；旧的
+  `UNKNOWN` 历史样本在 Prometheus 短期查询窗口及陈旧标记过期后自动消失。

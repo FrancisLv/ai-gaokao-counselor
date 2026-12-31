@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from uuid import UUID
+import unittest
+from unittest.mock import patch
 
 from api.algo.v1 import algo_pb2
 
@@ -129,6 +131,46 @@ class EligibilityAlgo(FakeAlgoClient):
                     safe_guard_ok=False,
                 ),
             )
+        )
+
+
+class EligibilityResultStatusMetricLabelTests(unittest.TestCase):
+    def test_maps_protobuf_status_codes_to_metric_labels(self):
+        from app.run_lifecycle.service import (
+            _eligibility_result_status_name,
+        )
+
+        self.assertEqual(
+            _eligibility_result_status_name(
+                algo_pb2.EligibilityResultStatus
+                .ELIGIBILITY_RESULT_STATUS_COMPLETE
+            ),
+            "COMPLETE",
+        )
+        self.assertEqual(
+            _eligibility_result_status_name(
+                algo_pb2.EligibilityResultStatus
+                .ELIGIBILITY_RESULT_STATUS_PARTIAL
+            ),
+            "PARTIAL",
+        )
+        self.assertEqual(
+            _eligibility_result_status_name(
+                algo_pb2.EligibilityResultStatus
+                .ELIGIBILITY_RESULT_STATUS_BLOCKED
+            ),
+            "BLOCKED",
+        )
+        self.assertEqual(
+            _eligibility_result_status_name(
+                algo_pb2.EligibilityResultStatus
+                .ELIGIBILITY_RESULT_STATUS_UNSPECIFIED
+            ),
+            "UNKNOWN",
+        )
+        self.assertEqual(
+            _eligibility_result_status_name(999),
+            "UNKNOWN",
         )
 
 
@@ -284,9 +326,20 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
         )
         algo = EligibilityAlgo([source], reply)
 
-        _, _, release_id, completed = await self._run_preview(algo, "eligible")
+        with patch(
+            "app.run_lifecycle.service.runtime_metrics."
+            "record_eligibility_gate_result"
+        ) as eligibility_metric:
+            _, _, release_id, completed = await self._run_preview(
+                algo,
+                "eligible",
+            )
 
         self.assertEqual(completed.state, "SUCCEEDED", completed.terminal_reason)
+        eligibility_metric.assert_called_once_with(
+            "GENERATE_PLAN",
+            "COMPLETE",
+        )
         self.assertEqual(
             [name for name, _ in algo.calls],
             [
