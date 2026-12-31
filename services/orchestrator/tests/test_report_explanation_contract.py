@@ -2357,6 +2357,29 @@ class ReportExplanationContractTests(unittest.TestCase):
                     limitations=(),
                     suggested_followups=(),
                 ),
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "资格核验：PASS；组内专业均通过正式"
+                                "资格核验。"
+                                "[[fact:candidate.5001.203.eligibility]]"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                f"{evidence_fact}"
+                                "[[fact:policy.evidence."
+                                "evidence-recover-copy.source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
             ),
         )
         outcome = asyncio.run(
@@ -2472,6 +2495,33 @@ class ReportExplanationContractTests(unittest.TestCase):
                     limitations=(),
                     suggested_followups=(),
                 ),
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "硬性资格要求：不招色盲的专业包括"
+                                "美术学、环境设计、建筑学、城乡规划。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "北京工业大学 203专业组包含建筑学专业。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "资格核验：PASS；组内专业均通过正式"
+                                "资格核验。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
             ),
         )
         outcome = asyncio.run(
@@ -2513,7 +2563,105 @@ class ReportExplanationContractTests(unittest.TestCase):
             output["fact_refs"],
         )
 
-    def test_policy_answer_does_not_recover_ungrounded_numbers(self):
+    def test_policy_answer_binds_grounded_digits_without_model_retry(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportExplanationAgent,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-digit-retry",
+                            release_id=release_id,
+                            school_id="30",
+                            title="北京工业大学2025年本科招生章程",
+                            section_path="第四章 录取 > 第十五条",
+                            excerpt=(
+                                "该学院录取考生的外语单科高考成绩"
+                                "不得低于110分（满分150分）。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(action="READY_TO_ANSWER"),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "北京工业大学 203专业组的外语单科"
+                                "高考成绩不得低于110分"
+                                "（满分150分）。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question="北京工业大学 203专业组有哪些资格限制？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        output = outcome.payload
+
+        self.assertEqual(output["status"], "ANSWERED")
+        self.assertFalse(output["degraded"], output)
+        self.assertEqual(output["degradation_reason"], "")
+        self.assertIn("110", output["answer"])
+        self.assertIn(
+            "candidate.5001.203.identity",
+            output["fact_refs"],
+        )
+        self.assertIn(
+            "policy.evidence.evidence-digit-retry.source",
+            output["fact_refs"],
+        )
+        self.assertEqual(len(model.answer_requests), 1)
+        self.assertEqual(model.answer_requests[0].answer_attempt, 1)
+
+    def test_policy_answer_falls_back_after_single_digit_retry(self):
         from app.run_lifecycle.report_explain_agent import (
             ReportAnswerBlockDraft,
             ReportAnswerDraft,
@@ -2567,6 +2715,17 @@ class ReportExplanationContractTests(unittest.TestCase):
                     limitations=(),
                     suggested_followups=(),
                 ),
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text="该专业组每学年学费固定为5000元。",
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
             ),
         )
         outcome = asyncio.run(
@@ -2599,6 +2758,103 @@ class ReportExplanationContractTests(unittest.TestCase):
             "MODEL_OUTPUT_CONTAINS_DIGITS",
         )
         self.assertNotIn("5000", output["answer"])
+        self.assertEqual(len(model.answer_requests), 2)
+        self.assertEqual(model.answer_requests[0].answer_attempt, 1)
+        self.assertEqual(model.answer_requests[1].answer_attempt, 2)
+        self.assertIn(
+            "5000",
+            model.answer_requests[1].answer_retry_feedback,
+        )
+
+    def test_direct_digit_binding_ignores_aggregate_candidate_index(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportFactBundle,
+            ReportOverviewFact,
+            _bind_report_answer_fact_references,
+        )
+
+        identity = ReportOverviewFact(
+            fact_id="candidate.5001.203.identity",
+            text="北京工业大学 203专业组（院校代码 5001）",
+        )
+        index = ReportOverviewFact(
+            fact_id="report.candidate_index",
+            text=(
+                "1. 中南大学 03专业组（冲档）；"
+                "2. 北京工业大学 203专业组（稳档）"
+            ),
+        )
+        draft = ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                ReportAnswerBlockDraft(
+                    kind="SUMMARY",
+                    text="北京工业大学 203专业组有哪些限制？",
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+        )
+
+        repaired = _bind_report_answer_fact_references(
+            draft=draft,
+            fact_bundle=ReportFactBundle(
+                facts=(identity, index),
+                citations=(),
+                forbidden_names=(),
+            ),
+        )
+
+        self.assertEqual(
+            repaired.blocks[0].text,
+            "[[fact:candidate.5001.203.identity]]",
+        )
+
+    def test_direct_digit_binding_rejects_ambiguous_facts(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportFactBundle,
+            ReportOverviewFact,
+            _bind_report_answer_fact_references,
+        )
+
+        draft = ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                ReportAnswerBlockDraft(
+                    kind="SUMMARY",
+                    text="03专业组有哪些资格限制？",
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+        )
+        repaired = _bind_report_answer_fact_references(
+            draft=draft,
+            fact_bundle=ReportFactBundle(
+                facts=(
+                    ReportOverviewFact(
+                        fact_id="candidate.5001.03.identity",
+                        text="甲大学 03专业组",
+                    ),
+                    ReportOverviewFact(
+                        fact_id="candidate.5002.03.identity",
+                        text="乙大学 03专业组",
+                    ),
+                ),
+                citations=(),
+                forbidden_names=(),
+            ),
+        )
+
+        self.assertEqual(repaired, draft)
+        self.assertEqual(
+            repaired.blocks[0].text,
+            "03专业组有哪些资格限制？",
+        )
 
     def test_policy_recovery_rejects_guarantee_even_with_digits(self):
         from app.run_lifecycle.report_explain_agent import (

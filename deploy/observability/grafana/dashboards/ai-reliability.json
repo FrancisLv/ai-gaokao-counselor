@@ -144,7 +144,7 @@
       "id": 3,
       "type": "stat",
       "title": "队列等待 P95",
-      "description": "近 5 分钟内首次领取前排队等待耗时的 P95；基于直方图近似（桶插值），不是精确样本分位数。",
+      "description": "近 5 分钟内首次领取前排队等待耗时的精确 P95，由 run 创建时间与首次 RUNNING 状态事件计算。",
       "gridPos": {
         "h": 6,
         "w": 6,
@@ -152,13 +152,15 @@
         "y": 0
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.95, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and on (service_instance_id, task_kind) (time() - run_queue_wait_series_start_time_seconds >= 300)) or (run_queue_wait_seconds_bucket and on (service_instance_id, task_kind) (time() - run_queue_wait_series_start_time_seconds < 300)))) > -1)"
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH candidate_runs AS (SELECT r.run_id, r.created_at FROM run r WHERE EXISTS (SELECT 1 FROM run_event e WHERE e.run_id=r.run_id AND e.event_type='STATE_CHANGED' AND e.payload->>'to_state'='RUNNING' AND e.occurred_at > NOW() - INTERVAL '5 minutes' AND e.occurred_at <= NOW())), queue_samples AS (SELECT r.run_id, r.created_at, MIN(e.occurred_at) FILTER (WHERE e.event_type='STATE_CHANGED' AND e.payload->>'to_state'='RUNNING') AS observed_at FROM candidate_runs r JOIN run_event e ON e.run_id=r.run_id GROUP BY r.run_id, r.created_at), durations AS (SELECT EXTRACT(EPOCH FROM (observed_at - created_at))::double precision AS duration_seconds FROM queue_samples WHERE observed_at IS NOT NULL AND observed_at > NOW() - INTERVAL '5 minutes' AND observed_at <= NOW()) SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_seconds)::double precision AS value FROM durations"
         }
       ],
       "options": {
@@ -207,7 +209,7 @@
       "id": 4,
       "type": "stat",
       "title": "主动执行 P95",
-      "description": "近 5 分钟内 run 全部活跃执行阶段的累计耗时 P95，不含等待人工处理时间；基于直方图近似（桶插值），不是精确样本分位数。",
+      "description": "近 5 分钟内 run 全部活跃执行阶段的累计耗时精确 P95，由 RUNNING 状态区间计算，不含等待人工处理时间。",
       "gridPos": {
         "h": 6,
         "w": 6,
@@ -215,13 +217,15 @@
         "y": 0
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.95, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and on (service_instance_id, task_kind, state) (time() - run_active_execution_series_start_time_seconds >= 300)) or (run_active_execution_seconds_bucket and on (service_instance_id, task_kind, state) (time() - run_active_execution_series_start_time_seconds < 300)))) > -1)"
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH state_transitions AS (SELECT run_id, event_seq, occurred_at, payload->>'to_state' AS to_state, LEAD(occurred_at) OVER (PARTITION BY run_id ORDER BY event_seq) AS next_at FROM run_event WHERE event_type='STATE_CHANGED' AND occurred_at >= NOW() - INTERVAL '60 minutes'), active_samples AS (SELECT run_id, SUM(EXTRACT(EPOCH FROM (next_at - occurred_at))) FILTER (WHERE to_state='RUNNING' AND next_at IS NOT NULL)::double precision AS duration_seconds, MAX(occurred_at) FILTER (WHERE to_state IN ('SUCCEEDED','FAILED','CANCELLED','EXPIRED','STALE','BLOCKED')) AS observed_at FROM state_transitions GROUP BY run_id) SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_seconds)::double precision AS value FROM active_samples WHERE observed_at > NOW() - INTERVAL '5 minutes' AND observed_at <= NOW()"
         }
       ],
       "options": {
@@ -316,6 +320,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "队列等待 P50 / P95 / P99",
+      "description": "近 5 分钟滚动窗口；直接基于 run 创建时间与首次 RUNNING 事件计算精确样本分位数。",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -323,24 +328,15 @@
         "y": 14
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.50, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and on (service_instance_id, task_kind) (time() - run_queue_wait_series_start_time_seconds >= 300)) or (run_queue_wait_seconds_bucket and on (service_instance_id, task_kind) (time() - run_queue_wait_series_start_time_seconds < 300)))) > -1)",
-          "legendFormat": "P50"
-        },
-        {
-          "refId": "B",
-          "expr": "(histogram_quantile(0.95, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and on (service_instance_id, task_kind) (time() - run_queue_wait_series_start_time_seconds >= 300)) or (run_queue_wait_seconds_bucket and on (service_instance_id, task_kind) (time() - run_queue_wait_series_start_time_seconds < 300)))) > -1)",
-          "legendFormat": "P95"
-        },
-        {
-          "refId": "C",
-          "expr": "(histogram_quantile(0.99, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and on (service_instance_id, task_kind) (time() - run_queue_wait_series_start_time_seconds >= 300)) or (run_queue_wait_seconds_bucket and on (service_instance_id, task_kind) (time() - run_queue_wait_series_start_time_seconds < 300)))) > -1)",
-          "legendFormat": "P99"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), candidate_runs AS (SELECT r.run_id, r.created_at FROM run r WHERE EXISTS (SELECT 1 FROM run_event e WHERE e.run_id=r.run_id AND e.event_type='STATE_CHANGED' AND e.payload->>'to_state'='RUNNING' AND e.occurred_at >= NOW() - INTERVAL '60 minutes')), queue_samples AS (SELECT r.run_id, r.created_at, MIN(e.occurred_at) FILTER (WHERE e.event_type='STATE_CHANGED' AND e.payload->>'to_state'='RUNNING') AS observed_at FROM candidate_runs r JOIN run_event e ON e.run_id=r.run_id GROUP BY r.run_id, r.created_at), durations AS (SELECT observed_at, EXTRACT(EPOCH FROM (observed_at - created_at))::double precision AS duration_seconds FROM queue_samples WHERE observed_at IS NOT NULL), metrics AS (SELECT b.time, s.observed_at, s.duration_seconds FROM bounds b JOIN durations s ON s.observed_at > b.time - INTERVAL '5 minutes' AND s.observed_at <= b.time) SELECT time, 'P50' AS metric, percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_seconds)::double precision AS value FROM metrics GROUP BY time UNION ALL SELECT time, 'P95', percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_seconds)::double precision FROM metrics GROUP BY time UNION ALL SELECT time, 'P99', percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_seconds)::double precision FROM metrics GROUP BY time ORDER BY 1, 2"
         }
       ],
       "fieldConfig": {
@@ -354,6 +350,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "主动执行 P50 / P95 / P99",
+      "description": "近 5 分钟滚动窗口；直接基于同一 run 全部 RUNNING 状态区间累计耗时计算精确样本分位数。",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -361,24 +358,15 @@
         "y": 14
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.50, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and on (service_instance_id, task_kind, state) (time() - run_active_execution_series_start_time_seconds >= 300)) or (run_active_execution_seconds_bucket and on (service_instance_id, task_kind, state) (time() - run_active_execution_series_start_time_seconds < 300)))) > -1)",
-          "legendFormat": "P50"
-        },
-        {
-          "refId": "B",
-          "expr": "(histogram_quantile(0.95, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and on (service_instance_id, task_kind, state) (time() - run_active_execution_series_start_time_seconds >= 300)) or (run_active_execution_seconds_bucket and on (service_instance_id, task_kind, state) (time() - run_active_execution_series_start_time_seconds < 300)))) > -1)",
-          "legendFormat": "P95"
-        },
-        {
-          "refId": "C",
-          "expr": "(histogram_quantile(0.99, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and on (service_instance_id, task_kind, state) (time() - run_active_execution_series_start_time_seconds >= 300)) or (run_active_execution_seconds_bucket and on (service_instance_id, task_kind, state) (time() - run_active_execution_series_start_time_seconds < 300)))) > -1)",
-          "legendFormat": "P99"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), state_transitions AS (SELECT run_id, event_seq, occurred_at, payload->>'to_state' AS to_state, LEAD(occurred_at) OVER (PARTITION BY run_id ORDER BY event_seq) AS next_at FROM run_event WHERE event_type='STATE_CHANGED' AND occurred_at >= NOW() - INTERVAL '60 minutes'), active_samples AS (SELECT run_id, SUM(EXTRACT(EPOCH FROM (next_at - occurred_at))) FILTER (WHERE to_state='RUNNING' AND next_at IS NOT NULL)::double precision AS duration_seconds, MAX(occurred_at) FILTER (WHERE to_state IN ('SUCCEEDED','FAILED','CANCELLED','EXPIRED','STALE','BLOCKED')) AS observed_at FROM state_transitions GROUP BY run_id), metrics AS (SELECT b.time, s.observed_at, s.duration_seconds FROM bounds b JOIN active_samples s ON s.observed_at > b.time - INTERVAL '5 minutes' AND s.observed_at <= b.time) SELECT time, 'P50' AS metric, percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_seconds)::double precision AS value FROM metrics GROUP BY time UNION ALL SELECT time, 'P95', percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_seconds)::double precision FROM metrics GROUP BY time UNION ALL SELECT time, 'P99', percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_seconds)::double precision FROM metrics GROUP BY time ORDER BY 1, 2"
         }
       ],
       "fieldConfig": {
@@ -512,7 +500,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (reason) (increase(llm_budget_rejections_total[1h]))",
+          "expr": "sum by (reason) ((increase(llm_budget_rejections_total[1h]) and on (reason, service_instance_id) (time() - llm_budget_rejections_series_start_time_seconds >= 3600)) or (llm_budget_rejections_total and on (reason, service_instance_id) (time() - llm_budget_rejections_series_start_time_seconds < 3600))) or on() label_replace(vector(0), \"reason\", \"无拒绝\", \"\", \"\")",
           "legendFormat": "{{reason}}"
         }
       ]
@@ -528,13 +516,15 @@
         "y": 38
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (reason) (llm_reconciliation_pending)",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), pending_intervals AS (SELECT CASE WHEN btrim(upper(COALESCE(a.error_code, audit.previous_error_code, ''))) IN ('PROVIDER_TIMEOUT','RECONCILIATION_REQUIRED','STREAM_INTERRUPTED') THEN btrim(upper(COALESCE(a.error_code, audit.previous_error_code, ''))) ELSE 'other' END AS reason, COALESCE(a.finished_at, a.created_at) AS pending_at, CASE WHEN a.status='PENDING_RECONCILIATION' THEN NULL ELSE audit.reconciled_at END AS resolved_at FROM llm_provider_attempt a LEFT JOIN LATERAL (SELECT ar.previous_error_code, ar.reconciled_at FROM llm_attempt_reconciliation ar WHERE ar.attempt_id=a.attempt_id AND ar.previous_attempt_status='PENDING_RECONCILIATION' ORDER BY ar.reconciled_at ASC LIMIT 1) audit ON TRUE WHERE a.status='PENDING_RECONCILIATION' OR audit.reconciled_at IS NOT NULL), groups AS (SELECT DISTINCT reason FROM pending_intervals) SELECT b.time, g.reason AS metric, (SELECT COUNT(*) FROM pending_intervals p WHERE p.reason=g.reason AND p.pending_at <= b.time AND (p.resolved_at IS NULL OR p.resolved_at > b.time))::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1,2",
           "legendFormat": "{{reason}}"
         }
       ]
@@ -543,6 +533,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Agent 节点 P95",
+      "description": "近 5 分钟滚动窗口；直接基于持久化的 Agent 节点耗时样本计算精确样本分位数。",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -550,14 +541,15 @@
         "y": 38
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.95, sum by (le, node_name) ((increase(agent_node_duration_seconds_bucket[5m]) and on (service_instance_id, graph_name, node_name, status) (time() - agent_node_duration_series_start_time_seconds >= 300)) or (agent_node_duration_seconds_bucket and on (service_instance_id, graph_name, node_name, status) (time() - agent_node_duration_series_start_time_seconds < 300)))) > -1)",
-          "legendFormat": "{{node_name}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), samples AS (SELECT item->>'node_name' AS node_name, (item->>'duration_ms')::double precision / 1000.0 AS duration_seconds, (item->>'completed_at')::timestamptz AS observed_at FROM run_event e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'samples') AS item WHERE e.event_type='PROGRESS' AND e.payload->>'kind'='agent_node_duration_samples' AND e.occurred_at >= NOW() - INTERVAL '60 minutes') SELECT b.time, s.node_name AS metric, percentile_cont(0.95) WITHIN GROUP (ORDER BY s.duration_seconds)::double precision AS value FROM bounds b JOIN samples s ON s.observed_at > b.time - INTERVAL '5 minutes' AND s.observed_at <= b.time GROUP BY b.time, s.node_name ORDER BY 1, 2"
         }
       ],
       "fieldConfig": {
@@ -640,7 +632,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (graph_name, reason) (increase(agent_recovery_total[1h]))",
+          "expr": "sum by (graph_name, reason) ((increase(agent_recovery_total[1h]) and on (graph_name, reason, service_instance_id) (time() - agent_recovery_series_start_time_seconds >= 3600)) or (agent_recovery_total and on (graph_name, reason, service_instance_id) (time() - agent_recovery_series_start_time_seconds < 3600))) or on() label_replace(label_replace(vector(0), \"graph_name\", \"无接管\", \"\", \"\"), \"reason\", \"NONE\", \"\", \"\")",
           "legendFormat": "{{graph_name}} / {{reason}}"
         }
       ]

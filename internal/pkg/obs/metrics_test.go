@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric"
@@ -195,11 +196,13 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		MetricAgentToolCalls,
 		MetricAgentModelCalls,
 		MetricAgentRecovery,
+		MetricAgentRecoverySeriesStart,
 		MetricAgentDegraded,
 		MetricLLMProviderAttempts,
 		MetricLLMProviderCostMicroUSD,
 		MetricLLMProviderTokens,
 		MetricLLMBudgetRejections,
+		MetricLLMBudgetRejectionsSeriesStart,
 		MetricLLMReconciliationPending,
 		MetricEligibilityGateResults,
 	} {
@@ -207,6 +210,99 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 			t.Errorf("missing metric %q", name)
 		}
 	}
+}
+
+func TestEventCountersPublishStableSeriesStartTimes(
+	t *testing.T,
+) {
+	reader := metric.NewManualReader()
+	provider := metric.NewMeterProvider(
+		metric.WithReader(reader),
+	)
+	defer provider.Shutdown(context.Background())
+	metrics := NewRuntimeMetrics(provider.Meter("metrics-test"))
+	ctx := context.Background()
+
+	metrics.LLMBudgetRejection(ctx, "BUDGET_EXCEEDED")
+	budgetStart := seriesStartTime(
+		t,
+		reader,
+		ctx,
+		"llm_budget_rejections_series_start_time_seconds",
+	)
+	time.Sleep(time.Millisecond)
+	metrics.LLMBudgetRejection(ctx, "BUDGET_EXCEEDED")
+	budgetStartAgain := seriesStartTime(
+		t,
+		reader,
+		ctx,
+		"llm_budget_rejections_series_start_time_seconds",
+	)
+	if budgetStart <= 0 || budgetStartAgain != budgetStart {
+		t.Fatalf(
+			"budget series start changed: %v -> %v",
+			budgetStart,
+			budgetStartAgain,
+		)
+	}
+
+	metrics.AgentRecovery(
+		ctx,
+		"policy_answer_agent",
+		"WORKER_TAKEOVER",
+	)
+	recoveryStart := seriesStartTime(
+		t,
+		reader,
+		ctx,
+		"agent_recovery_series_start_time_seconds",
+	)
+	time.Sleep(time.Millisecond)
+	metrics.AgentRecovery(
+		ctx,
+		"policy_answer_agent",
+		"WORKER_TAKEOVER",
+	)
+	recoveryStartAgain := seriesStartTime(
+		t,
+		reader,
+		ctx,
+		"agent_recovery_series_start_time_seconds",
+	)
+	if recoveryStart <= 0 || recoveryStartAgain != recoveryStart {
+		t.Fatalf(
+			"recovery series start changed: %v -> %v",
+			recoveryStart,
+			recoveryStartAgain,
+		)
+	}
+}
+
+func seriesStartTime(
+	t *testing.T,
+	reader *metric.ManualReader,
+	ctx context.Context,
+	name string,
+) float64 {
+	t.Helper()
+	var resourceMetrics metricdata.ResourceMetrics
+	if err := reader.Collect(ctx, &resourceMetrics); err != nil {
+		t.Fatalf("collect metrics: %v", err)
+	}
+	for _, scope := range resourceMetrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			if recorded.Name != name {
+				continue
+			}
+			typed, ok := recorded.Data.(metricdata.Gauge[float64])
+			if !ok || len(typed.DataPoints) == 0 {
+				t.Fatalf("metric %s has no float gauge samples", name)
+			}
+			return typed.DataPoints[0].Value
+		}
+	}
+	t.Fatalf("missing series start metric %s", name)
+	return 0
 }
 
 func metricAttributeSets(

@@ -72,35 +72,39 @@ type dashboardProvisioningDocument struct {
 	} `yaml:"providers"`
 }
 
+type dashboardTarget struct {
+	Datasource struct {
+		Type string `json:"type"`
+		UID  string `json:"uid"`
+	} `json:"datasource"`
+	Format       string `json:"format"`
+	RawQuery     bool   `json:"rawQuery"`
+	RawSQL       string `json:"rawSql"`
+	Expression   string `json:"expr"`
+	LegendFormat string `json:"legendFormat"`
+}
+
+type dashboardPanel struct {
+	ID          int    `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Datasource  struct {
+		Type string `json:"type"`
+		UID  string `json:"uid"`
+	} `json:"datasource"`
+	Options     map[string]any `json:"options"`
+	FieldConfig struct {
+		Defaults map[string]any `json:"defaults"`
+	} `json:"fieldConfig"`
+	Targets []dashboardTarget `json:"targets"`
+}
+
 type dashboardDocument struct {
 	Title string `json:"title"`
 	Links []struct {
 		URL string `json:"url"`
 	} `json:"links"`
-	Panels []struct {
-		ID          int    `json:"id"`
-		Title       string `json:"title"`
-		Description string `json:"description"`
-		Datasource  struct {
-			Type string `json:"type"`
-			UID  string `json:"uid"`
-		} `json:"datasource"`
-		Options     map[string]any `json:"options"`
-		FieldConfig struct {
-			Defaults map[string]any `json:"defaults"`
-		} `json:"fieldConfig"`
-		Targets []struct {
-			Datasource struct {
-				Type string `json:"type"`
-				UID  string `json:"uid"`
-			} `json:"datasource"`
-			Format       string `json:"format"`
-			RawQuery     bool   `json:"rawQuery"`
-			RawSQL       string `json:"rawSql"`
-			Expression   string `json:"expr"`
-			LegendFormat string `json:"legendFormat"`
-		} `json:"targets"`
-	} `json:"panels"`
+	Panels []dashboardPanel `json:"panels"`
 }
 
 func TestObservabilityStackConfiguration(t *testing.T) {
@@ -377,56 +381,10 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 			}
 		}
 	}
-	for _, panel := range dashboard.Panels {
-		switch panel.ID {
-		case 3, 4, 7, 8, 15:
-			for _, target := range panel.Targets {
-				if !strings.Contains(
-					target.Expression,
-					"> -1",
-				) {
-					t.Errorf(
-						"quantile panel %q does not filter NaN: %q",
-						panel.Title,
-						target.Expression,
-					)
-				}
-				var requiredSeriesStart string
-				switch panel.ID {
-				case 3, 7:
-					requiredSeriesStart =
-						"run_queue_wait_series_start_time_seconds"
-				case 4, 8:
-					requiredSeriesStart =
-						"run_active_execution_series_start_time_seconds"
-				case 15:
-					requiredSeriesStart =
-						"agent_node_duration_series_start_time_seconds"
-				}
-				if !strings.Contains(
-					target.Expression,
-					requiredSeriesStart,
-				) {
-					t.Errorf(
-						"histogram panel %q lacks series-start guard %q",
-						panel.Title,
-						requiredSeriesStart,
-					)
-				}
-			}
-		}
-	}
 	queryText := expressions.String()
 	for _, metricName := range []string{
-		MetricRunQueueWait + "_bucket",
-		MetricRunActiveExecution + "_bucket",
-		MetricAgentNodeDuration + "_bucket",
 		MetricAgentRecovery,
 		MetricLLMBudgetRejections,
-		MetricLLMReconciliationPending,
-		"run_queue_wait_series_start_time_seconds",
-		"run_active_execution_series_start_time_seconds",
-		"agent_node_duration_series_start_time_seconds",
 	} {
 		if !strings.Contains(queryText, metricName) {
 			t.Errorf(
@@ -486,6 +444,12 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 		{
 			id:       12,
 			label:    "Provider cost",
+			sqlTable: "FROM llm_provider_attempt",
+			format:   "time_series",
+		},
+		{
+			id:       14,
+			label:    "Pending reconciliation",
 			sqlTable: "FROM llm_provider_attempt",
 			format:   "time_series",
 		},
@@ -621,9 +585,9 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 			)
 		}
 		if panel.ID >= 3 &&
-			!strings.Contains(panel.Description, "直方图近似") {
+			!strings.Contains(panel.Description, "精确") {
 			t.Errorf(
-				"panel %q lacks approximation description",
+				"panel %q lacks exact percentile description",
 				panel.Title,
 			)
 		}
@@ -637,6 +601,185 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 			"16686",
 		) {
 		t.Fatal("dashboard lacks Jaeger link")
+	}
+}
+
+func TestRuntimeReliabilityDashboardAvoidsDuplicatePendingAndBlankZeros(
+	t *testing.T,
+) {
+	root := filepath.Join("..", "..", "..")
+	dashboard := readJSONFile[dashboardDocument](
+		t,
+		filepath.Join(
+			root,
+			"deploy",
+			"observability",
+			"grafana",
+			"dashboards",
+			"ai-reliability.json",
+		),
+	)
+	panels := make(map[int]dashboardPanel, len(dashboard.Panels))
+	for _, panel := range dashboard.Panels {
+		panels[panel.ID] = panel
+	}
+
+	pending := panels[14]
+	if pending.Datasource.UID != "application-postgres" {
+		t.Fatalf(
+			"pending panel datasource = %q",
+			pending.Datasource.UID,
+		)
+	}
+	if len(pending.Targets) != 1 ||
+		!pending.Targets[0].RawQuery ||
+		pending.Targets[0].Format != "time_series" {
+		t.Fatalf("pending panel target is invalid: %#v", pending.Targets)
+	}
+	pendingSQL := pending.Targets[0].RawSQL
+	for _, required := range []string{
+		"FROM llm_provider_attempt",
+		"llm_attempt_reconciliation",
+		"PENDING_RECONCILIATION",
+		"generate_series",
+	} {
+		if !strings.Contains(pendingSQL, required) {
+			t.Errorf(
+				"pending panel SQL lacks %q: %s",
+				required,
+				pendingSQL,
+			)
+		}
+	}
+
+	for _, panelID := range []int{13, 18} {
+		panel := panels[panelID]
+		if len(panel.Targets) != 1 ||
+			!strings.Contains(
+				panel.Targets[0].Expression,
+				"or on() label_replace(",
+			) {
+			t.Errorf(
+				"panel %d lacks explicit zero fallback: %#v",
+				panelID,
+				panel.Targets,
+			)
+		}
+	}
+	if expression := panels[13].Targets[0].Expression; !strings.Contains(
+		expression,
+		"llm_budget_rejections_series_start_time_seconds",
+	) || !strings.Contains(
+		expression,
+		"increase(llm_budget_rejections_total[1h])",
+	) || !strings.Contains(
+		expression,
+		"llm_budget_rejections_total and on (reason, service_instance_id)",
+	) || strings.Count(
+		expression,
+		"and on (reason, service_instance_id)",
+	) != 2 {
+		t.Errorf(
+			"budget rejection panel lacks per-instance first-sample window logic: %s",
+			expression,
+		)
+	}
+	if expression := panels[18].Targets[0].Expression; !strings.Contains(
+		expression,
+		"agent_recovery_series_start_time_seconds",
+	) || !strings.Contains(
+		expression,
+		"increase(agent_recovery_total[1h])",
+	) || !strings.Contains(
+		expression,
+		"agent_recovery_total and on (graph_name, reason, service_instance_id)",
+	) || strings.Count(
+		expression,
+		"and on (graph_name, reason, service_instance_id)",
+	) != 2 {
+		t.Errorf(
+			"worker takeover panel lacks per-instance first-sample window logic: %s",
+			expression,
+		)
+	}
+}
+
+func TestRuntimeReliabilityDashboardUsesExactRunDurationQuantiles(
+	t *testing.T,
+) {
+	root := filepath.Join("..", "..", "..")
+	dashboard := readJSONFile[dashboardDocument](
+		t,
+		filepath.Join(
+			root,
+			"deploy",
+			"observability",
+			"grafana",
+			"dashboards",
+			"ai-reliability.json",
+		),
+	)
+	expectedFormats := map[int]string{
+		3:  "table",
+		4:  "table",
+		7:  "time_series",
+		8:  "time_series",
+		15: "time_series",
+	}
+	for _, panel := range dashboard.Panels {
+		format, checked := expectedFormats[panel.ID]
+		if !checked {
+			continue
+		}
+		if panel.Datasource.UID != "application-postgres" {
+			t.Errorf(
+				"panel %d datasource = %q",
+				panel.ID,
+				panel.Datasource.UID,
+			)
+		}
+		if len(panel.Targets) != 1 {
+			t.Errorf(
+				"panel %d has %d targets",
+				panel.ID,
+				len(panel.Targets),
+			)
+			continue
+		}
+		target := panel.Targets[0]
+		if !target.RawQuery ||
+			target.Format != format ||
+			!strings.Contains(
+				target.RawSQL,
+				"percentile_cont(0.95)",
+			) ||
+			!strings.Contains(target.RawSQL, "FROM run_event") {
+			t.Errorf(
+				"panel %d is not an exact run_event percentile: %#v",
+				panel.ID,
+				target,
+			)
+		}
+		if format == "time_series" &&
+			!strings.Contains(target.RawSQL, "generate_series") {
+			t.Errorf(
+				"panel %d lacks rolling minute bounds",
+				panel.ID,
+			)
+		}
+		if panel.ID == 15 &&
+			!strings.Contains(
+				target.RawSQL,
+				"agent_node_duration_samples",
+			) {
+			t.Errorf(
+				"panel 15 lacks persisted node duration samples",
+			)
+		}
+		delete(expectedFormats, panel.ID)
+	}
+	if len(expectedFormats) != 0 {
+		t.Fatalf("missing exact duration panels: %#v", expectedFormats)
 	}
 }
 

@@ -21252,3 +21252,235 @@ schema 漂移；不修改 active release，不触发模型调用。
   `make obs-check compose-check` 全部通过；
 - 新代码部署后，后续 histogram 观测会从正确序列起始时间开始；历史异常累计
   不会继续被当作当前窗口样本。
+
+## 627. 修复协议 UUID 误判并增加数字格式一次自动恢复
+
+**日期与范围**：2026-12-31。核对
+`EXPLAIN_RESULT / POLICY_QA` 的降级记录后发现，`SENSITIVE_DATA_NOT_ALLOWED`
+是协议元数据误判；`MODEL_OUTPUT_CONTAINS_DIGITS` 则说明模型未遵守受控事实
+占位符协议。本次修复两条路径；不关闭数字门禁，不修改 active release，不调用
+真实付费模型。
+
+### 根因
+
+- `report_explain` 把 `run_id` 作为 `trace_id`。手机号扫描会先移除连字符，
+  UUID `15816759-281f-4b51-ab7f-279be08977fa` 的前 11 位因此被误判成
+  手机号，模型在预检阶段尚未被调用。
+- 模型回答若直接写出 `110分（满分150分）`，会正确触发
+  `MODEL_OUTPUT_CONTAINS_DIGITS`；原流程没有把校验原因反馈给模型并重试，
+  而是直接进入确定性降级。
+
+### 实现
+
+- LLM Gateway 对严格 UUID 规范形式的协议 `trace_id` 不再执行手机号、
+  证件号和健康敏感词扫描；用户问题、上下文、工具事实和非 UUID trace 值等
+  现有保护保持不变。
+- 报告解释与政策问答共用一个有界恢复入口：只在首次
+  `MODEL_OUTPUT_CONTAINS_DIGITS` 时自动调用模型一次，向模型追加明确反馈，
+  要求所有数字和候选身份使用 `[[fact:<fact_id>]]`；最多次数为 1，第二次仍
+  违规才进入原有确定性回退。
+- 自动重试使用新的 `answer:retry:1` logical call ID，普通与 durable 路径均
+  使用相同语义，避免被调用账本误当成供应商网络重试或复用首次违规结果。
+
+### 验证
+
+- Go 回归覆盖问题 UUID 可通过且真实手机号 trace 仍被拒绝；
+- Python 契约回归覆盖首次数字违规后重试成功不降级、第二次仍违规仅重试一次；
+- PostgreSQL durable 回归覆盖政策问答两次模型调用、最终 `ANSWERED` 且不降级；
+- `make build`、`make check test`、`make py-check py-test` 全部通过；
+- 额外真实测试库回归：
+  - `test_policy_answer_durable + test_report_explain_durable` 23 项通过；
+  - `test_policy_qa_lifecycle` 18 项通过；
+  - `test_run_lifecycle_conversation` 82 项通过。
+
+## 628. 修正 Dashboard 重复待对账、小样本 P95 与零值展示
+
+**日期与范围**：2026-12-31。按人工流程快照逐项复核 20 个面板后，修复待对账
+重复计算、短窗口低样本 P95 失真、无事件面板空白和旧进程未加载修复等问题；
+重新部署 Orchestrator 与 LLM Gateway 并等待 Grafana 加载新版 Dashboard。
+
+### 根因与实现
+
+- `llm_reconciliation_pending` 在每个 LLM Gateway 进程内都上报数据库全局待对账
+  数量；旧进程的 OTel 序列仍被 Collector 保留，Dashboard 再按 reason 求和，
+  把实际 11 条放大成 22。
+  - 面板改为直接查询 PostgreSQL，以
+    `llm_provider_attempt.status='PENDING_RECONCILIATION'` 为当前未解决区间，
+    结合 `llm_attempt_reconciliation` 的首次解决时间重建最近一小时数量。
+- 队列等待、主动执行和 Agent 节点 P95 在只有 3～5 个样本时使用
+  `histogram_quantile()` 会产生高于全部样本总和的桶插值结果。
+  - 队列等待与主动执行面板改查 PostgreSQL：分别使用 run 创建到首次 `RUNNING`
+    的时间、以及同一 run 全部 `RUNNING` 状态区间累计时间，再以
+    `percentile_cont` 计算滚动窗口分位数；
+  - `trace_agent_node` 将每个节点的安全耗时样本写入 LangGraph 状态；Durable
+    Report Explanation 和 Policy Answer 完成后，将样本作为一条带
+    `agent_execution_id` 的脱敏 `PROGRESS`
+    `agent_node_duration_samples` 事件幂等落库；Agent 节点 P95 面板直接查询该
+    事件；
+  - Prometheus histogram 继续保留用于实时告警和外部观测，但不再作为 Dashboard
+    的精确验收值。
+- 预算拒绝和 Worker 接管在无事件时将缺失序列显式补为 0；待对账、预算拒绝和
+  Worker 接管不会再因无数据而让人误以为采集失败。
+- 将 Observatory 决策记录为 ADR-0137，并更新运行手册中的精确查询与多实例
+  待对账说明。
+
+### 验证
+
+- `make build`、`make check test`、`make py-check py-test` 全部通过；
+- Python 离线测试 838 项通过，51 项按设计跳过；
+- 真实 PostgreSQL 回归 57 项通过；
+- `test_run_lifecycle_conversation` 82 项通过；
+- 新版 Dashboard 已加载至 Grafana version 17，仍为 20 个面板；
+- 待对账面板经 Grafana 实际数据源查询返回：
+  `PROVIDER_TIMEOUT=6`、`RECONCILIATION_REQUIRED=5`，合计 11；
+- 无事件时预算拒绝和 Worker 接管均返回显式 0；
+- 历史流程回放中，精确队列等待 P95 为 `0.287386s`，主动执行 P95 为
+  `6.5710032s`，不再由宽直方图桶抬高；
+- Durable 图测试确认：
+  - Report Explanation 按
+    `prepare → plan → execute_tools → plan → compose_answer → finalize`
+    记录 6 个样本；
+  - Policy Answer 按 `prepare → compose_answer → finalize` 记录 3 个样本；
+  - 最终 checkpoint 重放不重复追加耗时事件；
+- 新的 Orchestrator 与 LLM Gateway 已由本机进程管理器在 `16:33:40` 重新拉起，
+  分别使用验收库 `ai_gaokao_spec135_acceptance_20261225`，旧进程已停止。
+- 本次部署未自动触发真实付费模型；新的 `agent_node_duration_samples` 和
+  回答降级修复需由下一轮人工验收流程产生新的 run 后复核。
+
+## 629. 修复预算拒绝与 Worker 接管首次事件漏计
+
+**日期与范围**：2026-12-31。新流程实际发生一次 `BUDGET_EXCEEDED` 后，
+原始 counter 为 1，但面板 13 仍显示 `0`，并额外出现一条 `无拒绝=0`。
+本次修复首次事件计数的序列起点与零值兜底；不修改模型预算规则。
+
+### 根因与实现
+
+- OTel Counter 在首次 `Add(1)` 时才产生标签序列；Prometheus 未见更早的
+  `0` 基线，`increase(counter[1h])` 会把首个 `1` 算成 `0`。Panel 18 的
+  `agent_recovery_total` 存在相同问题。
+- Go 与 Python 指标模块分别为以下 counter 增加首次观测时间 gauge：
+  - `llm_budget_rejections_series_start_time_seconds`；
+  - `agent_recovery_series_start_time_seconds`。
+- Panel 13/18 改为：
+  - 序列在最近 1 小时内首次出现时直接使用当前 counter；
+  - 序列已跨过窗口起点时使用 `increase(...[1h])`；
+  - 无真实序列时显示一条 0。
+- 零值兜底改为 `or on()`，只判断是否存在任意真实序列，避免真实序列和
+  `无拒绝/无接管` 静态零线因标签集不同而同时显示。
+
+### 验证
+
+- Go 指标回归确认预算拒绝和 Agent 恢复序列的首次观测时间固定不变；
+- Python 指标回归确认相同行为，并纳入低基数/敏感标签契约；
+- Dashboard 配置回归确认 Panel 13/18 使用预期 `series_start` 分支和
+  `or on()`，且禁止退回直接 `increase + sum`；
+- `make build`、`make check test`、`make py-check py-test` 和
+  `make obs-check` 全部通过；
+- Python 离线测试 838 项通过，51 项按设计跳过；
+- 新版进程已部署并由进程管理器在 `16:50:05` 拉起；
+- Grafana 已加载 Dashboard version 18；
+- 无新预算拒绝/接管时，Panel 13 只返回一条 `无拒绝=0`，Panel 18 只返回一条
+  `无接管 / NONE=0`；Panel 14 仍为 `PROVIDER_TIMEOUT=6` +
+  `RECONCILIATION_REQUIRED=5`，合计 11；
+- 修复前 `16:39` 的那次预算拒绝没有序列起点标签，重启后按设计不会回填；
+  修复后的新事件进入首次样本分支并准确计数。
+
+## 630. 修复数字门禁的确定性事实回绑
+
+**日期与范围**：2026-12-31。人工验收中
+`EXPLAIN_RESULT / POLICY_QA` 的模型回答正确复述了
+`203 / 110 / 150 / 2年` 等已注册事实，但未使用 `[[fact:...]]` 占位符，
+两次模型调用后仍触发 `MODEL_OUTPUT_CONTAINS_DIGITS` 并降级。本次只修复
+确定性安全回绑，不关闭数字门禁，不修改 active release，不调用真实付费模型。
+
+### 根因
+
+- 既有逻辑只在数字门禁失败后要求模型重试一次；对模型已经准确复述注册事实的
+  数字，没有利用服务端事实做确定性回绑。
+- 报告事实包同时包含“当前候选身份”和“整份报告候选索引”。两者都包含
+  `203`，且规范化上下文得分相同，若把索引作为原子事实参与回绑，会把本应
+  唯一的候选身份误判为歧义。
+- 独立政策问答的检索事实包只有章程条款，不含已解析的学校/专业组身份；
+  模型复述 `203` 时没有可绑定的身份事实。
+- 回绑把含数字块改成纯事实占位符后，若原稿还违反“必须有 SUMMARY 块”等
+  结构约束，原有安全政策恢复需要原始语义文本判断事实相似度。
+
+### 实现
+
+- 报告解释与政策问答共用确定性数字回绑：对原稿中每个直接数字片段做
+  NFKC 规范化，并以最多 32 字符的左右上下文匹配事实；只有唯一命中且相对
+  第二候选有明确优势时才替换为事实占位符。
+- `report.candidate_index` 不参与直接数字回绑，仍允许模型显式引用该事实；
+  未知数字、歧义数字和两个具体事实冲突均不猜测，继续进入一次模型重试和
+  原确定性降级。
+- 独立政策问答在已命中 `policy.evidence.*` 后，补充一条由确定性解析结果
+  生成的 `candidate.policy.identity`（学校/专业组/院校代码）；该事实无新增
+  证据，不改变政策范围校验，也不允许模型自行生成身份。
+- 自动回绑后若暴露非数字校验错误，向外层返回原始语义稿，让既有
+  `_recoverable_policy_fact_id` 再次检查安全词、事实相似度和白名单；只有
+  安全恢复条件满足时才产出正常政策答案，否则仍降级。
+
+### 验证
+
+- 契约回归覆盖：
+  - `北京工业大学 203专业组...不得低于110分（满分150分）` 一次模型调用
+    完成回绑，不降级；
+  - 候选索引不再制造 `203` 假歧义；
+  - 两个候选身份同等匹配同一数字时拒绝猜测；
+  - 未知数字 `5000` 仍只重试一次并确定性降级；
+  - 独立政策问答可绑定已解析的 `203`，不触发第二次模型调用；
+  - 既有“直接复述注册章程事实”恢复路径仍通过。
+- `make py-check` 通过；`make py-test`（沙箱外）838 项通过、51 项按设计跳过；
+- 本地测试 PostgreSQL：
+  - `test_policy_answer_durable` 11 项通过；
+  - `test_report_explain_durable` 12 项通过。
+- 重启前确认验收库没有 `QUEUED / RUNNING` 任务；launchd 已重新拉起
+  Orchestrator（PID `18208`），监听 `9100`。本轮仅修改 Orchestrator Python
+  代码，LLM Gateway 未重启，也未触发真实付费模型。
+
+## 631. 修复预算拒绝与接管面板误计旧进程 counter
+
+**日期与范围**：2026-12-31。人工复验新一轮流程时，面板 13 显示
+`BUDGET_EXCEEDED=4`，但同一时刻近 1 小时 PostgreSQL 结果只有 3 条新的
+预算耗尽，旧的 `16:39` 记录已经滚出窗口。本次修复 Grafana 的两个
+Prometheus counter 面板，不修改业务数据。
+
+### 根因
+
+- llm-gateway 重启后，Collector 仍保留旧进程的
+  `llm_budget_rejections_total{exported_instance=...}` 序列；
+- 面板查询只用 `on (reason)` 把 counter 与当前进程的
+  `llm_budget_rejections_series_start_time_seconds` 匹配。旧 counter 即使
+  没有对应的系列起点，也会因 `reason` 相同被当前进程的起点分支带入汇总；
+- 旧记录超出 1 小时后，面板因此仍显示 `4`，而数据库和面板 20 都已经
+  正确降为 `3`；
+- `agent_recovery_total` 采用相同的 `on (graph_name, reason)` 结构，
+  存在同样的跨进程风险。
+
+### 实现
+
+- 两个分支都改为按 `service_instance_id` 绑定 counter 与各自的系列起点：
+  - `llm_budget_rejections_total`：
+    `on (reason, service_instance_id)`；
+  - `agent_recovery_total`：
+    `on (graph_name, reason, service_instance_id)`。
+- 保留无事件时的显式零值兜底；已退出进程没有对应起点，不再被当前进程
+  带入 1 小时窗口；
+- Dashboard 配置回归要求两条 PromQL 的两个分支都使用完整实例标签，
+  防止退回 reason 级匹配。
+
+### 验证
+
+- `go test ./internal/pkg/obs -run TestRuntimeReliabilityDashboard -count=1`
+  通过；
+- `make obs-check` 与 `git diff --check` 通过；
+- Grafana 自动加载 Dashboard version 19；
+- 真实 Prometheus 中修正后的面板 13 返回 `BUDGET_EXCEEDED=3`，与近 1 小时
+  三条新预算耗尽一致；旧进程的陈旧 counter 被排除；
+- `17:40:40` 完整复验时，20 个面板均与 PostgreSQL／Prometheus 权威账本一致：
+  - 近 1 小时 19 个 run，19 个全部成功；
+  - 近 5 分钟 5 次 Provider Attempt、5,576 Token、`$0.011076`；
+  - 6 次工具调用，全部成功；
+  - 面板 13 预算拒绝 `3`，面板 18 Worker 接管 `0`；
+  - 面板 14 仍为 6 条 `PROVIDER_TIMEOUT` + 5 条
+    `RECONCILIATION_REQUIRED`，本轮没有新增待对账记录。

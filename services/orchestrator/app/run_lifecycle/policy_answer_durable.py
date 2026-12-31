@@ -32,6 +32,7 @@ from app.run_lifecycle.agent_execution import (
 from app.run_lifecycle.agent_execution_store import (
     AgentExecutionRepository,
     RunLeaseFence,
+    persist_agent_node_duration_samples,
 )
 from app.run_lifecycle import policy_answer as pa
 from app.run_lifecycle import report_explain_agent as rea
@@ -69,6 +70,7 @@ class _DurablePolicyAnswerState(TypedDict, total=False):
     search_outcome: dict[str, Any] | None
     tool_trace: dict[str, Any] | None
     result_payload: dict[str, Any] | None
+    node_duration_samples: list[dict[str, Any]]
 
 
 class _DurablePolicyToolLedger:
@@ -303,6 +305,7 @@ def _initial_state() -> _DurablePolicyAnswerState:
         "search_outcome": None,
         "tool_trace": None,
         "result_payload": None,
+        "node_duration_samples": [],
     }
 
 
@@ -471,13 +474,20 @@ async def run_durable_policy_answer(
                     label="policy answer payload",
                 ),
             }
+        policy_bundle = (
+            pa._policy_answer_bundle_with_candidate_identity(
+                outcome.bundle,
+                resolution=resolution,
+                school_name=school_name,
+            )
+        )
         return {
             "prepared": True,
             "search_outcome": _json_object(
                 {
                     "status": outcome.status,
                     "bundle": encode_fact_bundle(
-                        outcome.bundle
+                        policy_bundle
                     ),
                     "limitation": outcome.limitation,
                     "failure_reason": (
@@ -651,8 +661,9 @@ async def run_durable_policy_answer(
             )
         else:
             try:
-                draft = await model.answer(
-                    rea.ReportAnswerRequest(
+                answer_result = await rea._answer_and_render_model_answer(
+                    model=model,
+                    request=rea.ReportAnswerRequest(
                         principal_id=principal_id,
                         session_id=str(session_id),
                         run_id=str(run_id),
@@ -674,22 +685,35 @@ async def run_durable_policy_answer(
                         agent_execution_id=str(
                             execution.agent_execution_id
                         ),
+                    ),
+                        fact_bundle=outcome.bundle,
+                    prepare_draft=lambda draft: draft,
+                    render_answer=lambda prepared: (
+                        rea._render_model_answer(
+                            draft=prepared,
+                            fact_bundle=outcome.bundle,
+                            result_version=result_version,
+                            parent_result_version=(
+                                pa._UNKNOWN_PARENT_VERSION
+                            ),
+                            require_policy_evidence=True,
+                            extra_limitations=(
+                                (outcome.limitation,)
+                                if outcome.limitation
+                                else ()
+                            ),
+                        )
+                    ),
+                )
+                if answer_result.failure_reason:
+                    raise rea.ReportExplainRejected(
+                        answer_result.failure_reason
                     )
-                )
-                rendered = rea._render_model_answer(
-                    draft=draft,
-                    fact_bundle=outcome.bundle,
-                    result_version=result_version,
-                    parent_result_version=(
-                        pa._UNKNOWN_PARENT_VERSION
-                    ),
-                    require_policy_evidence=True,
-                    extra_limitations=(
-                        (outcome.limitation,)
-                        if outcome.limitation
-                        else ()
-                    ),
-                )
+                rendered = answer_result.payload
+                if rendered is None:
+                    raise AssertionError(
+                        "valid policy answer missing payload"
+                    )
                 if (
                     policy_scope_kind
                     == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
@@ -988,6 +1012,20 @@ async def run_durable_policy_answer(
         await tools.assert_lease()
     else:
         await tools.assert_active()
+    duration_samples = final_state.get(
+        "node_duration_samples"
+    )
+    await persist_agent_node_duration_samples(
+        dsn,
+        run_id=run_id,
+        agent_execution_id=execution.agent_execution_id,
+        graph_name=execution.graph_name,
+        samples=(
+            duration_samples
+            if isinstance(duration_samples, list)
+            else ()
+        ),
+    )
     raw_trace = final_state.get("tool_trace")
     trace = (
         decode_tool_trace(raw_trace)

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 )
 
@@ -153,7 +154,8 @@ func reportExplainFactPromptUnsafe(value string) bool {
 }
 
 func rejectUnsafeReportExplainInput(req governedRequest) error {
-	if reportExplainStringUnsafe(req.TraceID) {
+	if !isStrictProtocolUUID(req.TraceID) &&
+		reportExplainStringUnsafe(req.TraceID) {
 		return sensitiveInputNotAllowed()
 	}
 	for _, message := range req.Messages {
@@ -191,7 +193,9 @@ func rejectUnsafeInput(req governedRequest) error {
 		return rejectUnsafeReportExplainInput(req)
 	}
 	values := make([]string, 0, len(req.Messages)+len(req.PromptVariables)+2)
-	values = append(values, req.TraceID)
+	if !isStrictProtocolUUID(req.TraceID) {
+		values = append(values, req.TraceID)
+	}
 	for _, message := range req.Messages {
 		values = append(values, message.Role, message.Content)
 	}
@@ -227,6 +231,14 @@ func rejectUnsafeInput(req governedRequest) error {
 		return sensitiveInputNotAllowed()
 	}
 	return nil
+}
+
+func isStrictProtocolUUID(value string) bool {
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.String(), value)
 }
 
 func rejectUnsafeRenderedMessages(

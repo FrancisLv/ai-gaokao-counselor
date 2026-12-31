@@ -19,7 +19,8 @@
 
 Grafana 默认使用 `admin / admin`。该默认值仅用于本地，非本地环境必须通过
 `GRAFANA_ADMIN_USER`、`GRAFANA_ADMIN_PASSWORD` 覆盖。Dashboard 自动加载，UID 为
-`ai-gaokao-runtime-reliability`，数据源 UID 为 `prometheus` 和 `jaeger`。
+`ai-gaokao-runtime-reliability`，数据源 UID 为 `prometheus`、`jaeger` 和
+`application-postgres`。
 
 ## 2. 启动、关闭与配置校验
 
@@ -253,20 +254,43 @@ sum by (state, terminal_reason) (
 )
 ```
 
-队列等待 P95：
+队列等待精确 P95（Dashboard 口径，PostgreSQL）：
 
-```promql
-histogram_quantile(
-  0.95,
-  sum by (le) (rate(run_queue_wait_seconds_bucket[5m]))
+```sql
+WITH first_running AS (
+  SELECT r.run_id, r.created_at,
+         MIN(e.occurred_at) FILTER (
+           WHERE e.event_type = 'STATE_CHANGED'
+             AND e.payload->>'to_state' = 'RUNNING'
+         ) AS running_at
+  FROM run r
+  JOIN run_event e ON e.run_id = r.run_id
+  GROUP BY r.run_id, r.created_at
 )
+SELECT percentile_cont(0.95) WITHIN GROUP (
+  ORDER BY EXTRACT(EPOCH FROM (running_at - created_at))
+) AS p95_seconds
+FROM first_running
+WHERE running_at > NOW() - INTERVAL '5 minutes'
+  AND running_at <= NOW();
 ```
 
-待对账数量：
+Prometheus 的 `histogram_quantile(run_queue_wait_seconds_bucket)` 继续用于实时
+告警，但它是桶插值近似值，不作为 Dashboard 精确验收值。
 
-```promql
-sum(llm_reconciliation_pending)
+当前待对账数量（PostgreSQL 权威账本）：
+
+```sql
+SELECT COALESCE(NULLIF(error_code, ''), 'other') AS reason,
+       COUNT(*) AS pending
+FROM llm_provider_attempt
+WHERE status = 'PENDING_RECONCILIATION'
+GROUP BY 1
+ORDER BY 1;
 ```
+
+不要对 `llm_reconciliation_pending` 直接做多实例 `sum()`；每个网关进程上报的
+都是数据库全局快照，进程重启留下的旧序列会造成重复计数。
 
 ## 9. Langfuse 可选接入
 

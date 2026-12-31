@@ -1,13 +1,14 @@
 """报告概览受控解释 Agent：白名单工具、有限轮次和事实槽位渲染。"""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 import json
 import re
 from time import perf_counter
 from typing import Any, Protocol, TypedDict
+import unicodedata
 from uuid import UUID
 
 import grpc
@@ -80,6 +81,17 @@ _MIXED_READONLY_ALLOWED_TOOLS = ALLOWED_TOOL_NAMES
 
 _FACT_PLACEHOLDER = re.compile(r"\[\[fact:([A-Za-z0-9_.:-]+)\]\]")
 _DIGIT = re.compile(r"[0-9０-９]")
+_DIRECT_DIGIT_FRAGMENT = re.compile(
+    r"[0-9０-９]+(?:[.．][0-9０-９]+)?[%％]?"
+    r"(?:年|名|分|秒|天|周|组|档)?"
+)
+_FACT_BINDING_CONTEXT_WINDOW = 32
+_FACT_BINDING_MIN_CONTEXT = 4
+_FACT_BINDING_CONTEXT_MARGIN = 2
+_FACT_BINDING_BOUNDARY_FILLERS = frozenset("为是约达")
+_FACT_BINDING_AGGREGATE_FACT_IDS = frozenset({
+    "report.candidate_index",
+})
 _CHINESE_KEY_NUMBER_PATTERN = re.compile(
     r"(?:第[零〇一二三四五六七八九十百]+位|"
     r"百分之[零〇一二三四五六七八九十百]+|"
@@ -418,6 +430,13 @@ _RECOVERABLE_POLICY_MODEL_REASONS = frozenset({
     "CANDIDATE_BUNDLE_REQUIRED",
     "MODEL_SUMMARY_REQUIRED",
 })
+_REPORT_ANSWER_DIGIT_RETRY_REASON = "MODEL_OUTPUT_CONTAINS_DIGITS"
+_REPORT_ANSWER_DIGIT_RETRY_FEEDBACK = (
+    "上一次回答未通过事实引用校验：正文直接写入了阿拉伯或全角数字。"
+    "请重新生成完整回答。所有关键数字和具体候选身份只能使用 facts_json "
+    "中已存在的 fact_id 写成 [[fact:<fact_id>]] 占位符；正文不得直接写"
+    "阿拉伯或全角数字，也不要复述这条校验提示。"
+)
 _POLICY_STATUS_RECOVERY_REASONS = frozenset({
     "POLICY_ANSWER_STATUS_INVALID",
 })
@@ -581,6 +600,13 @@ class ReportAnswerDraft:
 
 
 @dataclass(frozen=True, slots=True)
+class _ReportAnswerRenderResult:
+    payload: dict[str, Any] | None
+    draft: ReportAnswerDraft
+    failure_reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class ReportPlanRequest:
     principal_id: str
     session_id: str
@@ -614,6 +640,8 @@ class ReportAnswerRequest:
         CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
     )
     agent_execution_id: str = ""
+    answer_attempt: int = 1
+    answer_retry_feedback: str = ""
 
 
 class ReportExplanationModel(Protocol):
@@ -1528,6 +1556,8 @@ class GrpcReportExplanationModel:
         contract = report_explain_prompt_contract(
             request.report_explain_contract_version
         )
+        if request.answer_attempt < 1:
+            raise ValueError("报告解释回答 attempt 必须从 1 开始")
         prompt_variables = {
             "parent_result_version": request.parent_result_version,
             "facts_json": request.facts_json,
@@ -1539,6 +1569,25 @@ class GrpcReportExplanationModel:
             prompt_variables["answer_skeleton_json"] = (
                 request.answer_skeleton_json
             )
+        messages = [
+            llmgw_pb2.Msg(
+                role="user",
+                content=request.question,
+            )
+        ]
+        retry_feedback = request.answer_retry_feedback.strip()
+        if retry_feedback:
+            messages.append(
+                llmgw_pb2.Msg(
+                    role="user",
+                    content=retry_feedback,
+                )
+            )
+        answer_suffix = "answer"
+        if request.answer_attempt > 1:
+            answer_suffix = (
+                f"answer:retry:{request.answer_attempt - 1}"
+            )
         response = await self._chat(
             llmgw_pb2.ChatRequest(
                 trace=common_pb2.Trace(
@@ -1547,12 +1596,7 @@ class GrpcReportExplanationModel:
                     node="report-explain-answer",
                 ),
                 role=REPORT_EXPLAIN_ROLE,
-                messages=(
-                    llmgw_pb2.Msg(
-                        role="user",
-                        content=request.question,
-                    ),
-                ),
+                messages=messages,
                 json_schema=json.dumps(
                     answer_schema(),
                     ensure_ascii=False,
@@ -1567,11 +1611,13 @@ class GrpcReportExplanationModel:
                 logical_call_id=(
                     (
                         "agent-execution:"
-                        f"{request.agent_execution_id}:answer"
+                        f"{request.agent_execution_id}:"
+                        f"{answer_suffix}"
                     )
                     if request.agent_execution_id
                     else (
-                        f"report-explain:{request.run_id}:answer"
+                        f"report-explain:{request.run_id}:"
+                        f"{answer_suffix}"
                     )
                 ),
                 prompt_template_key=contract.answer_prompt_key,
@@ -2948,8 +2994,9 @@ class ReportExplanationAgent:
                     and fact_bundle is not None
                     else fact_bundle
                 )
-                draft = await model.answer(
-                    ReportAnswerRequest(
+                answer_result = await _answer_and_render_model_answer(
+                    model=model,
+                    request=ReportAnswerRequest(
                         **base_identity,
                         facts_json=(
                             answer_fact_bundle.facts_json()
@@ -2961,44 +3008,60 @@ class ReportExplanationAgent:
                             if tier_skeleton is not None
                             else "[]"
                         ),
-                    )
+                    ),
+                    fact_bundle=answer_fact_bundle,
+                    allowed_fact_ids=(
+                        tuple(tier_skeleton.required_fact_ids)
+                        if tier_skeleton is not None
+                        else None
+                    ),
+                    prepare_draft=lambda draft: (
+                        _without_candidate_eligibility_policy_blocks(
+                            draft,
+                            fact_bundle,
+                        )
+                        if policy_attempted
+                        else draft
+                    ),
+                    render_answer=lambda prepared: (
+                        _render_model_answer(
+                            draft=prepared,
+                            fact_bundle=answer_fact_bundle,
+                            result_version=result_version,
+                            parent_result_version=(
+                                parent_result_version
+                            ),
+                            required_fact_prefix=(
+                                _candidate_fact_prefix(
+                                    candidate_resolution
+                                    .candidate_ref
+                                )
+                                if candidate_resolution.status
+                                == "RESOLVED"
+                                else None
+                            ),
+                            require_policy_evidence=(
+                                policy_attempted
+                            ),
+                            extra_limitations=tuple(
+                                state.get(
+                                    "policy_limitations",
+                                    (),
+                                )
+                            ),
+                            tier_skeleton=tier_skeleton,
+                        )
+                    ),
                 )
-                policy_draft = (
-                    _without_candidate_eligibility_policy_blocks(
-                        draft,
-                        fact_bundle,
-                    )
-                    if policy_attempted
-                    else draft
-                )
-                try:
-                    payload = _render_model_answer(
-                        draft=policy_draft,
-                        fact_bundle=answer_fact_bundle,
-                        result_version=result_version,
-                        parent_result_version=(
-                            parent_result_version
-                        ),
-                        required_fact_prefix=(
-                            _candidate_fact_prefix(
-                                candidate_resolution.candidate_ref
-                            )
-                            if candidate_resolution.status
-                            == "RESOLVED"
-                            else None
-                        ),
-                        require_policy_evidence=policy_attempted,
-                        extra_limitations=tuple(
-                            state.get("policy_limitations", ())
-                        ),
-                        tier_skeleton=tier_skeleton,
-                    )
-                except ReportExplainRejected as exc:
+                policy_draft = answer_result.draft
+                if answer_result.failure_reason:
                     recovered_fact_id = (
                         _recoverable_policy_fact_id(
                             draft=policy_draft,
                             fact_bundle=answer_fact_bundle,
-                            failure_reason=exc.reason,
+                            failure_reason=(
+                                answer_result.failure_reason
+                            ),
                         )
                         if policy_attempted
                         else ""
@@ -3011,7 +3074,7 @@ class ReportExplanationAgent:
                         and policy_evidence_found
                         and (
                             bool(recovered_fact_id)
-                            or exc.reason
+                            or answer_result.failure_reason
                             in _POLICY_STATUS_RECOVERY_REASONS
                         )
                     )
@@ -3038,8 +3101,16 @@ class ReportExplanationAgent:
                         else None
                     )
                     if recovered is None:
-                        raise
+                        raise ReportExplainRejected(
+                            answer_result.failure_reason
+                        )
                     payload = recovered
+                else:
+                    if answer_result.payload is None:
+                        raise AssertionError(
+                            "valid model answer missing payload"
+                        )
+                    payload = answer_result.payload
             except ReportExplainUnavailable as exc:
                 payload = failed_payload(exc.reason)
             except ReportExplainRejected as exc:
@@ -6454,6 +6525,430 @@ def _validate_policy_model_claims(
         raise ReportExplainRejected(
             "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
         )
+
+
+def _normalized_fact_binding_text(
+    value: str,
+) -> tuple[str, tuple[int, ...]]:
+    normalized: list[str] = []
+    offsets: list[int] = []
+    for index, character in enumerate(str(value or "")):
+        folded = unicodedata.normalize(
+            "NFKC",
+            character,
+        ).casefold()
+        for item in folded:
+            if item.isalnum() or item in ".%":
+                normalized.append(item)
+                offsets.append(index)
+    return "".join(normalized), tuple(offsets)
+
+
+def _strip_fact_binding_left_fillers(value: str) -> str:
+    end = len(value)
+    while (
+        end > 0
+        and value[end - 1] in _FACT_BINDING_BOUNDARY_FILLERS
+    ):
+        end -= 1
+    return value[:end]
+
+
+def _strip_fact_binding_right_fillers(value: str) -> str:
+    start = 0
+    while (
+        start < len(value)
+        and value[start] in _FACT_BINDING_BOUNDARY_FILLERS
+    ):
+        start += 1
+    return value[start:]
+
+
+def _common_suffix_length(left: str, right: str) -> int:
+    length = min(len(left), len(right))
+    matched = 0
+    while (
+        matched < length
+        and left[-1 - matched] == right[-1 - matched]
+    ):
+        matched += 1
+    return matched
+
+
+def _common_prefix_length(left: str, right: str) -> int:
+    length = min(len(left), len(right))
+    matched = 0
+    while (
+        matched < length
+        and left[matched] == right[matched]
+    ):
+        matched += 1
+    return matched
+
+
+def _fact_binding_token_positions(
+    text: str,
+    token: str,
+) -> tuple[int, ...]:
+    if not token:
+        return ()
+    positions: list[int] = []
+    cursor = 0
+    while True:
+        position = text.find(token, cursor)
+        if position < 0:
+            break
+        end = position + len(token)
+        left_boundary_ok = not (
+            token[0].isdigit()
+            and position > 0
+            and text[position - 1].isdigit()
+        )
+        right_boundary_ok = not (
+            token[-1].isdigit()
+            and end < len(text)
+            and text[end].isdigit()
+        )
+        if left_boundary_ok and right_boundary_ok:
+            positions.append(position)
+        cursor = position + 1
+    return tuple(positions)
+
+
+def _unique_fact_for_direct_digit(
+    *,
+    segment: str,
+    digit_match: re.Match[str],
+    facts: Sequence[
+        tuple[str, ReportOverviewFact, str]
+    ],
+) -> str:
+    model_normalized, offsets = (
+        _normalized_fact_binding_text(segment)
+    )
+    normalized_indexes = [
+        index
+        for index, offset in enumerate(offsets)
+        if digit_match.start() <= offset < digit_match.end()
+    ]
+    if not normalized_indexes:
+        return ""
+    model_start = min(normalized_indexes)
+    model_end = max(normalized_indexes) + 1
+    token = model_normalized[model_start:model_end]
+    if not token or not _DIGIT.search(token):
+        return ""
+    left_model = _strip_fact_binding_left_fillers(
+        model_normalized[
+            max(
+                0,
+                model_start - _FACT_BINDING_CONTEXT_WINDOW,
+            ):model_start
+        ]
+    )
+    right_model = _strip_fact_binding_right_fillers(
+        model_normalized[
+            model_end:min(
+                len(model_normalized),
+                model_end + _FACT_BINDING_CONTEXT_WINDOW,
+            )
+        ]
+    )
+    scored: list[tuple[int, str]] = []
+    for fact_id, _fact, fact_normalized in facts:
+        best_context = 0
+        for position in _fact_binding_token_positions(
+            fact_normalized,
+            token,
+        ):
+            fact_left = _strip_fact_binding_left_fillers(
+                fact_normalized[
+                    max(
+                        0,
+                        position
+                        - _FACT_BINDING_CONTEXT_WINDOW,
+                    ):position
+                ]
+            )
+            fact_right = _strip_fact_binding_right_fillers(
+                fact_normalized[
+                    position + len(token):min(
+                        len(fact_normalized),
+                        position
+                        + len(token)
+                        + _FACT_BINDING_CONTEXT_WINDOW,
+                    )
+                ]
+            )
+            context = (
+                _common_suffix_length(
+                    left_model,
+                    fact_left,
+                )
+                + _common_prefix_length(
+                    right_model,
+                    fact_right,
+                )
+            )
+            best_context = max(best_context, context)
+        if best_context >= _FACT_BINDING_MIN_CONTEXT:
+            scored.append((best_context, fact_id))
+    if not scored:
+        return ""
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    best_context, best_fact_id = scored[0]
+    if (
+        len(scored) > 1
+        and best_context - scored[1][0]
+        < _FACT_BINDING_CONTEXT_MARGIN
+    ):
+        return ""
+    return best_fact_id
+
+
+def _bind_report_answer_block(
+    block: ReportAnswerBlockDraft,
+    *,
+    facts: Sequence[
+        tuple[str, ReportOverviewFact, str]
+    ],
+) -> ReportAnswerBlockDraft | None:
+    placeholder_matches = list(
+        _FACT_PLACEHOLDER.finditer(block.text)
+    )
+    events: list[tuple[int, str]] = []
+    has_direct_digits = False
+    cursor = 0
+    for placeholder_match in placeholder_matches:
+        segment = block.text[cursor:placeholder_match.start()]
+        for digit_match in _DIRECT_DIGIT_FRAGMENT.finditer(
+            segment
+        ):
+            has_direct_digits = True
+            fact_id = _unique_fact_for_direct_digit(
+                segment=segment,
+                digit_match=digit_match,
+                facts=facts,
+            )
+            if not fact_id:
+                return None
+            events.append((
+                cursor + digit_match.start(),
+                fact_id,
+            ))
+        events.append((
+            placeholder_match.start(),
+            placeholder_match.group(1),
+        ))
+        cursor = placeholder_match.end()
+    tail = block.text[cursor:]
+    for digit_match in _DIRECT_DIGIT_FRAGMENT.finditer(tail):
+        has_direct_digits = True
+        fact_id = _unique_fact_for_direct_digit(
+            segment=tail,
+            digit_match=digit_match,
+            facts=facts,
+        )
+        if not fact_id:
+            return None
+        events.append((cursor + digit_match.start(), fact_id))
+    if not has_direct_digits:
+        return block
+    ordered_ids: list[str] = []
+    for _position, fact_id in sorted(
+        events,
+        key=lambda item: item[0],
+    ):
+        if fact_id not in ordered_ids:
+            ordered_ids.append(fact_id)
+    if not ordered_ids:
+        return None
+    return ReportAnswerBlockDraft(
+        kind=block.kind,
+        text="；".join(
+            f"[[fact:{fact_id}]]"
+            for fact_id in ordered_ids
+        ),
+    )
+
+
+def _bind_report_answer_fact_references(
+    *,
+    draft: ReportAnswerDraft,
+    fact_bundle: ReportFactBundle | None,
+    allowed_fact_ids: Sequence[str] | None = None,
+) -> ReportAnswerDraft:
+    """把模型直接写出的数字安全地绑定回唯一注册事实。"""
+    if fact_bundle is None or not fact_bundle.facts:
+        return draft
+    allowed = (
+        frozenset(allowed_fact_ids)
+        if allowed_fact_ids is not None
+        else None
+    )
+    facts: list[
+        tuple[str, ReportOverviewFact, str]
+    ] = []
+    for fact in fact_bundle.facts:
+        if allowed is not None and fact.fact_id not in allowed:
+            continue
+        # 候选索引只是复用所有候选身份的汇总视图，不能为直接写出的
+        # 数字提供独立事实权威；否则它会与当前候选身份形成假歧义。
+        # 显式 [[fact:report.candidate_index]] 仍可正常渲染。
+        if fact.fact_id in _FACT_BINDING_AGGREGATE_FACT_IDS:
+            continue
+        normalized, _ = _normalized_fact_binding_text(
+            fact.text
+        )
+        if normalized:
+            facts.append((
+                fact.fact_id,
+                fact,
+                normalized,
+            ))
+    if not facts:
+        return draft
+    repaired_blocks: list[ReportAnswerBlockDraft] = []
+    changed = False
+    for block in draft.blocks:
+        repaired = _bind_report_answer_block(
+            block,
+            facts=facts,
+        )
+        if repaired is None:
+            return draft
+        if repaired != block:
+            changed = True
+        repaired_blocks.append(repaired)
+    if not changed:
+        return draft
+    return ReportAnswerDraft(
+        status=draft.status,
+        blocks=tuple(repaired_blocks),
+        limitations=draft.limitations,
+        suggested_followups=draft.suggested_followups,
+    )
+
+
+def _report_answer_digit_fragments(
+    draft: ReportAnswerDraft,
+) -> tuple[str, ...]:
+    fragments: list[str] = []
+    texts = (
+        *(block.text for block in draft.blocks),
+        *draft.limitations,
+        *draft.suggested_followups,
+    )
+    for text in texts:
+        residual = _FACT_PLACEHOLDER.sub("", text)
+        for match in _DIRECT_DIGIT_FRAGMENT.finditer(residual):
+            fragment = match.group(0)
+            if fragment not in fragments:
+                fragments.append(fragment)
+    return tuple(fragments)
+
+
+def _report_answer_digit_retry_feedback(
+    draft: ReportAnswerDraft,
+) -> str:
+    fragments = _report_answer_digit_fragments(draft)
+    if not fragments:
+        return _REPORT_ANSWER_DIGIT_RETRY_FEEDBACK
+    shown = "、".join(fragments[:8])
+    if len(fragments) > 8:
+        shown += " 等"
+    return (
+        "上一次回答未通过受控事实引用校验：正文直接出现了这些"
+        f"数字片段：{shown}。请重新生成完整回答。所有关键数字和"
+        "具体候选身份只能使用 facts_json 中已存在的 fact_id 写成 "
+        "[[fact:<fact_id>]] 占位符；正文不得直接写阿拉伯或全角数字，"
+        "也不要复述这条校验提示。"
+    )
+
+
+async def _answer_and_render_model_answer(
+    *,
+    model: ReportExplanationModel,
+    request: ReportAnswerRequest,
+    fact_bundle: ReportFactBundle | None = None,
+    allowed_fact_ids: Sequence[str] | None = None,
+    prepare_draft: Callable[
+        [ReportAnswerDraft],
+        ReportAnswerDraft,
+    ],
+    render_answer: Callable[
+        [ReportAnswerDraft],
+        dict[str, Any],
+    ],
+) -> _ReportAnswerRenderResult:
+    """数字违规最多纠正一次；重试仍违规时交给调用方显式降级。"""
+    extra_attempts = 1 if request.answer_attempt == 1 else 0
+    current_request = request
+    for retry_index in range(extra_attempts + 1):
+        draft = await model.answer(current_request)
+        prepared = prepare_draft(draft)
+        original_prepared = prepared
+        try:
+            payload = render_answer(prepared)
+        except ReportExplainRejected as exc:
+            if exc.reason != _REPORT_ANSWER_DIGIT_RETRY_REASON:
+                return _ReportAnswerRenderResult(
+                    payload=None,
+                    draft=prepared,
+                    failure_reason=exc.reason,
+                )
+            repaired = _bind_report_answer_fact_references(
+                draft=prepared,
+                fact_bundle=fact_bundle,
+                allowed_fact_ids=allowed_fact_ids,
+            )
+            if repaired != prepared:
+                prepared = repaired
+                try:
+                    payload = render_answer(prepared)
+                except ReportExplainRejected as repaired_exc:
+                    if (
+                        repaired_exc.reason
+                        != _REPORT_ANSWER_DIGIT_RETRY_REASON
+                        or retry_index == extra_attempts
+                    ):
+                        return _ReportAnswerRenderResult(
+                            payload=None,
+                            # 若数字绑定后暴露结构问题，外层仍需用原始
+                            # 语义文本做受控政策事实恢复；该恢复会再次
+                            # 检查安全词、事实相似度和白名单。
+                            draft=(
+                                original_prepared
+                                if repaired_exc.reason
+                                != _REPORT_ANSWER_DIGIT_RETRY_REASON
+                                else prepared
+                            ),
+                            failure_reason=repaired_exc.reason,
+                        )
+                else:
+                    return _ReportAnswerRenderResult(
+                        payload=payload,
+                        draft=prepared,
+                    )
+            elif retry_index == extra_attempts:
+                return _ReportAnswerRenderResult(
+                    payload=None,
+                    draft=prepared,
+                    failure_reason=exc.reason,
+                )
+        else:
+            return _ReportAnswerRenderResult(
+                payload=payload,
+                draft=prepared,
+            )
+        current_request = replace(
+            request,
+            answer_attempt=request.answer_attempt + retry_index + 1,
+            answer_retry_feedback=(
+                _report_answer_digit_retry_feedback(prepared)
+            ),
+        )
+    raise AssertionError("unreachable report answer retry state")
 
 
 def _render_model_answer(

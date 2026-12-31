@@ -587,6 +587,7 @@ def trace_agent_node(
             }
             started = perf_counter()
             status = "SUCCEEDED"
+            duration_seconds = 0.0
             with observed_span("agent.node", attributes) as span:
                 try:
                     result = await func(*args, **kwargs)
@@ -595,14 +596,45 @@ def trace_agent_node(
                     raise
                 else:
                     mark_span_success(span)
-                    return result
                 finally:
+                    duration_seconds = max(
+                        0.0,
+                        perf_counter() - started,
+                    )
                     runtime_metrics.record_agent_node_duration(
                         graph_name,
                         node_name,
                         status,
-                        perf_counter() - started,
+                        duration_seconds,
                     )
+            if not isinstance(result, Mapping):
+                return result
+            raw_samples = state.get("node_duration_samples")
+            samples = (
+                [
+                    dict(sample)
+                    for sample in raw_samples
+                    if isinstance(sample, Mapping)
+                ]
+                if isinstance(raw_samples, Sequence)
+                and not isinstance(
+                    raw_samples,
+                    (str, bytes, bytearray),
+                )
+                else []
+            )
+            samples.append({
+                "node_name": node_name,
+                "status": status,
+                "duration_ms": duration_seconds * 1000.0,
+                "completed_at": datetime.now(
+                    timezone.utc
+                ).isoformat(),
+            })
+            return {
+                **dict(result),
+                "node_duration_samples": samples,
+            }
 
         return wrapped
 

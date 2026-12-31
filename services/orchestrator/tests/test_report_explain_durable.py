@@ -528,11 +528,44 @@ class DurableReportExplanationTests(
                     ),
                 )
             ).fetchone()
+            duration_events = await (
+                await conn.execute(
+                    """
+                    SELECT payload
+                    FROM run_event
+                    WHERE run_id = %s
+                      AND event_type = 'PROGRESS'
+                      AND payload->>'kind' =
+                          'agent_node_duration_samples'
+                    """,
+                    (seeded.run_id,),
+                )
+            ).fetchall()
         finally:
             await conn.close()
         self.assertEqual(operation["status"], "SUCCEEDED")
         self.assertEqual(operation["attempt_count"], 1)
         self.assertGreater(checkpoint["count"], 0)
+        self.assertEqual(len(duration_events), 1)
+        samples = duration_events[0]["payload"]["samples"]
+        self.assertEqual(
+            [sample["node_name"] for sample in samples],
+            [
+                "prepare",
+                "plan",
+                "execute_tools",
+                "plan",
+                "compose_answer",
+                "finalize",
+            ],
+        )
+        self.assertTrue(
+            all(
+                sample["duration_ms"] >= 0
+                and isinstance(sample["completed_at"], str)
+                for sample in samples
+            )
+        )
 
     async def test_crash_after_tool_commit_reuses_terminal_operation(
         self,

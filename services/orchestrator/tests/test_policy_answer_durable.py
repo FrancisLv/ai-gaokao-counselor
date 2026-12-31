@@ -90,6 +90,37 @@ class _CachedPolicyAnswerModel:
         )
 
 
+class _DigitRetryPolicyAnswerModel(_CachedPolicyAnswerModel):
+    async def answer(self, request):
+        self.answer_requests.append(request)
+        if request.answer_attempt == 1:
+            return ReportAnswerDraft(
+                status="ANSWERED",
+                blocks=(
+                    ReportAnswerBlockDraft(
+                        kind="SUMMARY",
+                        text="外语单科成绩不得低于110分。",
+                    ),
+                ),
+                limitations=(),
+                suggested_followups=(),
+            )
+        return ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                ReportAnswerBlockDraft(
+                    kind="SUMMARY",
+                    text=(
+                        "[[fact:policy.evidence."
+                        "evidence-policy-1.source]]"
+                    ),
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+        )
+
+
 class _FailingPolicyAnswerModel:
     def __init__(self, reason: str) -> None:
         self.reason = reason
@@ -390,6 +421,71 @@ class DurablePolicyAnswerTests(
         self.assertEqual(second.payload, first.payload)
         self.assertEqual(len(retriever.queries), 1)
         self.assertEqual(len(model.answer_requests), 1)
+        conn = await self._connect()
+        try:
+            duration_events = await (
+                await conn.execute(
+                    """
+                    SELECT payload
+                    FROM run_event
+                    WHERE run_id = %s
+                      AND event_type = 'PROGRESS'
+                      AND payload->>'kind' =
+                          'agent_node_duration_samples'
+                    """,
+                    (seeded.run_id,),
+                )
+            ).fetchall()
+        finally:
+            await conn.close()
+        self.assertEqual(len(duration_events), 1)
+        self.assertEqual(
+            [
+                sample["node_name"]
+                for sample in duration_events[0]["payload"]["samples"]
+            ],
+            [
+                "prepare",
+                "compose_answer",
+                "finalize",
+            ],
+        )
+
+    async def test_digit_violation_retries_once_without_degrading(self):
+        seeded = await self._seed_policy_execution()
+        retriever = self._found_retriever(
+            seeded.release_id
+        )
+        model = _DigitRetryPolicyAnswerModel()
+
+        outcome = await self._answer(
+            seeded,
+            model,
+            retriever,
+        )
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertFalse(
+            outcome.payload["degraded"],
+            outcome.payload,
+        )
+        self.assertEqual(
+            len(model.answer_requests),
+            2,
+        )
+        self.assertEqual(
+            [
+                request.answer_attempt
+                for request in model.answer_requests
+            ],
+            [1, 2],
+        )
+        self.assertIn(
+            "[[fact:<fact_id>]]",
+            model.answer_requests[
+                1
+            ].answer_retry_feedback,
+        )
 
     async def test_crash_after_search_commit_reuses_operation(
         self,

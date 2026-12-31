@@ -4,7 +4,7 @@
 | --- | --- |
 | 版本 | v0.1 |
 | 状态 | 已实施；已完成本地故障演练 |
-| 上游 | [PRD v1.3](../prd.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md) |
+| 上游 | [PRD v1.3](../prd.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md)、[ADR-0137](../adr/0137-exact-dashboard-latency-quantiles.md) |
 | 关联 | [Run Lifecycle Contract](./run-lifecycle.md)、[Durable Agent Execution Contract](./durable-agent-execution.md)、[Controlled Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Security and Retention Contract](./security-retention-contract.md) |
 
 ## 1. 目标与边界
@@ -158,11 +158,13 @@ run.otel_trace_sampled            BOOLEAN NULL
 | `agent_tool_calls_total` | Counter | `tool_name,effect_class,status` | 工具调用与终态 |
 | `agent_model_calls_total` | Counter | `model_role,model_id,status` | Agent 模型逻辑调用 |
 | `agent_recovery_total` | Counter | `graph_name,reason` | 真实 worker 接管 |
+| `agent_recovery_series_start_time_seconds` | Gauge | `graph_name,reason` | 恢复 counter 某标签序列首次被观测的时间 |
 | `agent_degraded_total` | Counter | `task_kind,reason` | Agent 降级结果 |
 | `llm_provider_attempts_total` | Counter | `model_role,model_id,provider,status` | 供应商 attempt |
 | `llm_provider_cost_micro_usd_total` | Counter | `model_role,model_id,provider` | 已结算费用 |
 | `llm_provider_tokens_total` | Counter | `model_role,model_id,provider,direction` | 已结算输入/输出 token |
 | `llm_budget_rejections_total` | Counter | `reason` | 预算拒绝和耗尽 |
+| `llm_budget_rejections_series_start_time_seconds` | Gauge | `reason` | 预算拒绝 counter 某标签序列首次被观测的时间 |
 | `llm_reconciliation_pending` | Gauge | `reason` | 待对账数量 |
 | `eligibility_gate_results_total` | Counter | `task_kind,status` | 每次资格门禁的真实结果；有效状态为 `COMPLETE/PARTIAL/BLOCKED`，`ERROR/UNKNOWN` 仅用于无效或不可用结果 |
 | `run_queue_wait_series_start_time_seconds` | Gauge | `task_kind` | 队列等待 histogram 某标签序列首次被观测的时间 |
@@ -179,6 +181,9 @@ run.otel_trace_sampled            BOOLEAN NULL
 - 费用只在 LLM Gateway 完成结算时累加一次；预算预占、缓存 replay 和重试不得
   重复计入；
 - attempt、工具、恢复指标按实际发生次数累加；
+- `llm_reconciliation_pending` 表示单个实例从数据库读取的全局快照，不是本实例
+  局部计数；多实例查询不得直接 `sum`，Dashboard 使用 PostgreSQL 历史账本，
+  外部 PromQL 至少应使用 `max by (reason)`；
 - 指标更新不能等待数据库或 Collector，必须有超时和有界内存；
 - Histogram bucket 使用秒，Go 与 Python 必须保持同一组有序、无重复边界；
   至少覆盖 0.1 到 600 秒并包含无穷大桶。耗时类指标需对亚秒、多秒和分钟级
@@ -212,21 +217,37 @@ Dashboard 的业务计数与结果以 PostgreSQL 权威账本为准，通过独�
 Agent 工具调用在 14:26 与 14:29 各发生一次时，14:30 的 5 分钟窗口应显示
 累计 2 次，而不是因跨分钟各显示 1 次。
 
-Prometheus 继续负责耗时分布、P50/P95/P99、预算拒绝、worker 接管、待对账
-gauge，以及后续实时趋势。histogram 窗口查询必须通过对应
-`*_series_start_time_seconds` 判断该标签序列是否首次出现在窗口内：
-只有序列首次观测时间晚于窗口起点时，才允许直接使用当前累计
-histogram；否则只使用 `increase(metric[窗口])`。禁止因为进程刚启动、
-Collector 仍有保留值就无条件回退到累计值，因为中间导出断档可能让累计值
-包含更早的业务事件。
+Prometheus 继续暴露耗时 histogram、预算拒绝、worker 接管和待对账 gauge，
+供实时告警及外部观测工具消费；这些 histogram 分位数是桶内近似值，不作为
+Dashboard 的精确 SLO 数字。
+
+Dashboard 的延迟分布以 PostgreSQL 中的实际样本为准：
+
+- 队列等待使用 `run.created_at` 到该 run 首次进入 `RUNNING` 的事件时间；
+- 主动执行累计同一 run 全部 `RUNNING` 状态区间，不含排队和 `WAITING_HITL`；
+- Durable Report Explanation 与 Policy Answer 图完成后，为本次
+  `agent_execution_id` 追加一条脱敏 `PROGRESS`
+  `agent_node_duration_samples` 事件，记录节点名、状态、耗时和完成时间；
+  同一执行重放不得重复追加；
+- P50/P95/P99 使用 PostgreSQL `percentile_cont` 计算 5 分钟滚动窗口的精确样本
+  分位数，不再由低样本 histogram 桶插值；
+- 待对账数量使用 `llm_provider_attempt` 当前 `PENDING_RECONCILIATION` 与
+  `llm_attempt_reconciliation` 的已解决时间重建小时区间，不能对多个进程重复
+  上报的全局 gauge 求和；
+- 预算拒绝和 worker 接管等事件计数在无事件时显式显示 `0`，不把“无采集序列”
+  与“真实零值”混为一谈；counter 系列首次出现时没有零基线，因此必须记录
+  `*_series_start_time_seconds`：序列在窗口内首次出现时使用当前 counter，
+  已跨过窗口起点时才使用 `increase`。counter 与系列起点必须按
+  `service_instance_id` 绑定，避免已退出进程的陈旧 counter 被当前进程的起点
+  带入汇总。兜底表达式必须使用 `or on()`，避免真实序列存在时仍同时显示
+  “无拒绝/无接管”的静态零线。
 
 顶部 stat 面板只展示最终数值，不展示迷你趋势图或重复查询标签。成功率按
-0–100 的值域显式着色；队列等待和主动执行 P95 必须说明统计窗口，并明确标注
-它们是基于 histogram bucket 插值得到的近似分位数，不是精确样本分位数。
-`run_active_execution_seconds` 在成功发布时记录同一 run 先前已消费额度与当前
-活跃阶段的累计值；等待 HITL、排队和退避时间不计入。
-`LLM Provider Attempts` 与 `Agent 模型逻辑调用` 直接按业务账本统计近 5 分钟
-记录数，不再从 counter 增量估算。
+0–100 的值域显式着色；队列等待和主动执行 P95 必须说明统计窗口和精确样本
+来源。`run_active_execution_seconds` Prometheus 指标仍按同一 run 先前已消费
+额度与当前活跃阶段累计，等待 HITL、排队和退避时间不计入。
+`LLM Provider Attempts`、`Agent 模型逻辑调用`、延迟分位数与待对账数量直接按
+PostgreSQL 权威账本或持久化事件统计，不再从 counter/gauge 多实例结果估算。
 
 ## 7. 隐私、采样与保留
 

@@ -33,14 +33,17 @@ from app.run_lifecycle.report_explain_agent import (
     ReportExplainRejected,
     ReportExplainUnavailable,
     ReportFactBundle,
+    ReportOverviewFact,
     ReportPolicyRetriever,
     ReportPolicyTool,
     ReportToolCall,
     ReportToolTrace,
+    _answer_and_render_model_answer,
     _POLICY_CHARTER_SCOPE_LIMITATION,
     _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
     _POLICY_NO_EVIDENCE_SUMMARY,
     _POLICY_UNAVAILABLE_SUMMARY,
+    _clean_major_group,
     _deterministic_policy_answer_payload,
     _elapsed_ms,
     _policy_trace_status,
@@ -79,6 +82,66 @@ _MODEL_BLOCK_KIND_MAP = {
     "FACT": "POLICY_EXPLANATION",
 }
 _UNKNOWN_PARENT_VERSION = UUID(int=0)
+
+
+def _policy_answer_bundle_with_candidate_identity(
+    bundle: ReportFactBundle,
+    *,
+    resolution: ReadonlyInquiryResolution,
+    school_name: str = "",
+) -> ReportFactBundle:
+    """给已命中的政策事实补充确定性解析出的候选身份。"""
+    if not any(
+        fact.fact_id.startswith("policy.evidence.")
+        for fact in bundle.facts
+    ):
+        return bundle
+    name = str(
+        resolution.resolved_university_name or school_name or ""
+    ).strip()
+    group = _clean_major_group(
+        resolution.resolved_major_group
+    )
+    university_code = str(
+        resolution.resolved_university_code or ""
+    ).strip()
+    parts = [
+        part
+        for part in (
+            name,
+            f"{group}专业组" if group else "",
+        )
+        if part
+    ]
+    if not parts:
+        return bundle
+    identity = " ".join(parts)
+    if university_code:
+        identity += f"（院校代码 {university_code}）"
+    if not any(character.isdigit() for character in identity):
+        return bundle
+    fact_id = "candidate.policy.identity"
+    if any(fact.fact_id == fact_id for fact in bundle.facts):
+        return bundle
+    candidate_ref = str(
+        resolution.resolved_candidate_ref or ""
+    ).strip()
+    identity_fact = ReportOverviewFact(
+        fact_id=fact_id,
+        text=identity,
+        candidate_refs=(
+            (candidate_ref,)
+            if candidate_ref.startswith("candidate:")
+            else ()
+        ),
+    )
+    return bundle.merged_with(
+        ReportFactBundle(
+            facts=(identity_fact,),
+            citations=(),
+            forbidden_names=(),
+        )
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,7 +327,11 @@ class PolicyAnswerAgent:
                 tool_trace=(trace,),
             )
 
-        bundle = outcome.bundle
+        bundle = _policy_answer_bundle_with_candidate_identity(
+            outcome.bundle,
+            resolution=resolution,
+            school_name=school_name,
+        )
         if not bundle.facts:
             payload = _insufficient_policy_answer(
                 result_version=result_version,
@@ -292,8 +359,9 @@ class PolicyAnswerAgent:
             failure_reason = "READONLY_MODEL_NOT_CONFIGURED"
         else:
             try:
-                draft = await self._model.answer(
-                    ReportAnswerRequest(
+                answer_result = await _answer_and_render_model_answer(
+                    model=self._model,
+                    request=ReportAnswerRequest(
                         principal_id=principal_id,
                         session_id=str(session_id),
                         run_id=str(run_id),
@@ -310,20 +378,35 @@ class PolicyAnswerAgent:
                         report_explain_contract_version=(
                             report_explain_contract_version
                         ),
-                    )
-                )
-                rendered = _render_model_answer(
-                    draft=draft,
+                    ),
                     fact_bundle=bundle,
-                    result_version=result_version,
-                    parent_result_version=_UNKNOWN_PARENT_VERSION,
-                    require_policy_evidence=True,
-                    extra_limitations=(
-                        (outcome.limitation,)
-                        if outcome.limitation
-                        else ()
+                    prepare_draft=lambda draft: draft,
+                    render_answer=lambda prepared: (
+                        _render_model_answer(
+                            draft=prepared,
+                            fact_bundle=bundle,
+                            result_version=result_version,
+                            parent_result_version=(
+                                _UNKNOWN_PARENT_VERSION
+                            ),
+                            require_policy_evidence=True,
+                            extra_limitations=(
+                                (outcome.limitation,)
+                                if outcome.limitation
+                                else ()
+                            ),
+                        )
                     ),
                 )
+                if answer_result.failure_reason:
+                    raise ReportExplainRejected(
+                        answer_result.failure_reason
+                    )
+                rendered = answer_result.payload
+                if rendered is None:
+                    raise AssertionError(
+                        "valid policy answer missing payload"
+                    )
                 if (
                     policy_scope_kind
                     == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION

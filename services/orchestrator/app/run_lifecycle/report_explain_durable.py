@@ -33,6 +33,7 @@ from app.run_lifecycle.agent_execution import (
 from app.run_lifecycle.agent_execution_store import (
     AgentExecutionRepository,
     RunLeaseFence,
+    persist_agent_node_duration_samples,
 )
 from app.run_lifecycle.models import ReportExplanationCitationView
 from app.run_lifecycle.policy_scope import POLICY_SCOPE_TARGETED_POLICY
@@ -77,6 +78,7 @@ class _DurableReportState(TypedDict, total=False):
     planner_failure_reason: str
     failure_reason: str
     result_payload: dict[str, Any] | None
+    node_duration_samples: list[dict[str, Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -547,6 +549,7 @@ def _initial_state() -> _DurableReportState:
         "planner_failure_reason": "",
         "failure_reason": "",
         "result_payload": None,
+        "node_duration_samples": [],
     }
 
 
@@ -2071,82 +2074,105 @@ async def run_durable_report_explanation(
                             and answer_bundle is not None
                             else answer_bundle
                         )
-                        draft = await model.answer(
-                            rea.ReportAnswerRequest(
-                                principal_id=principal_id,
-                                session_id=str(session_id),
-                                run_id=str(run_id),
-                                release_id=release_id,
-                                parent_result_version=str(
-                                    parent_result_version
+                        answer_result = await (
+                            rea._answer_and_render_model_answer(
+                                model=model,
+                                request=rea.ReportAnswerRequest(
+                                    principal_id=principal_id,
+                                    session_id=str(session_id),
+                                    run_id=str(run_id),
+                                    release_id=release_id,
+                                    parent_result_version=str(
+                                        parent_result_version
+                                    ),
+                                    question=question,
+                                    facts_json=(
+                                        answer_fact_bundle.facts_json()
+                                        if answer_fact_bundle is not None
+                                        else "[]"
+                                    ),
+                                    conversation_context_json=(
+                                        conversation_context_json
+                                    ),
+                                    answer_skeleton_json=(
+                                        rea._tier_skeleton_json(
+                                            tier_skeleton
+                                        )
+                                        if tier_skeleton is not None
+                                        else "[]"
+                                    ),
+                                    report_explain_contract_version=(
+                                        contract.contract_version
+                                    ),
+                                    agent_execution_id=str(
+                                        execution.agent_execution_id
+                                    ),
                                 ),
-                                question=question,
-                                facts_json=(
-                                    answer_fact_bundle.facts_json()
-                                    if answer_fact_bundle is not None
-                                    else "[]"
-                                ),
-                                conversation_context_json=(
-                                    conversation_context_json
-                                ),
-                                answer_skeleton_json=(
-                                    rea._tier_skeleton_json(
+                                fact_bundle=answer_fact_bundle,
+                                allowed_fact_ids=(
+                                    tuple(
                                         tier_skeleton
+                                        .required_fact_ids
                                     )
                                     if tier_skeleton is not None
-                                    else "[]"
-                                ),
-                                report_explain_contract_version=(
-                                    contract.contract_version
-                                ),
-                                agent_execution_id=str(
-                                    execution.agent_execution_id
-                                ),
-                            )
-                        )
-                        policy_draft = (
-                            rea._without_candidate_eligibility_policy_blocks(
-                                draft,
-                                answer_bundle,
-                            )
-                            if policy_attempted
-                            else draft
-                        )
-                        try:
-                            payload = rea._render_model_answer(
-                                draft=policy_draft,
-                                fact_bundle=answer_fact_bundle,
-                                result_version=result_version,
-                                parent_result_version=(
-                                    parent_result_version
-                                ),
-                                required_fact_prefix=(
-                                    rea._candidate_fact_prefix(
-                                        candidate_resolution
-                                        .candidate_ref
-                                    )
-                                    if candidate_resolution.status
-                                    == "RESOLVED"
                                     else None
                                 ),
-                                require_policy_evidence=(
-                                    policy_attempted
+                                prepare_draft=lambda draft: (
+                                    rea
+                                    ._without_candidate_eligibility_policy_blocks(
+                                        draft,
+                                        answer_bundle,
+                                    )
+                                    if policy_attempted
+                                    else draft
                                 ),
-                                extra_limitations=tuple(
-                                    state.get(
-                                        "policy_limitations", ()
+                                render_answer=lambda prepared: (
+                                    rea._render_model_answer(
+                                        draft=prepared,
+                                        fact_bundle=(
+                                            answer_fact_bundle
+                                        ),
+                                        result_version=(
+                                            result_version
+                                        ),
+                                        parent_result_version=(
+                                            parent_result_version
+                                        ),
+                                        required_fact_prefix=(
+                                            rea._candidate_fact_prefix(
+                                                candidate_resolution
+                                                .candidate_ref
+                                            )
+                                            if candidate_resolution.status
+                                            == "RESOLVED"
+                                            else None
+                                        ),
+                                        require_policy_evidence=(
+                                            policy_attempted
+                                        ),
+                                        extra_limitations=tuple(
+                                            state.get(
+                                                "policy_limitations",
+                                                (),
+                                            )
+                                        ),
+                                        tier_skeleton=tier_skeleton,
                                     )
                                 ),
-                                tier_skeleton=tier_skeleton,
                             )
-                        except rea.ReportExplainRejected as exc:
+                        )
+                        policy_draft = answer_result.draft
+                        if answer_result.failure_reason:
                             recovered_fact_id = (
                                 rea._recoverable_policy_fact_id(
                                     draft=policy_draft,
                                     fact_bundle=(
                                         answer_fact_bundle
                                     ),
-                                    failure_reason=exc.reason,
+                                    failure_reason=(
+                                        answer_result
+                                        .failure_reason
+                                    ),
                                 )
                                 if policy_attempted
                                 else ""
@@ -2156,7 +2182,7 @@ async def run_durable_report_explanation(
                                 and policy_found
                                 and (
                                     bool(recovered_fact_id)
-                                    or exc.reason
+                                    or answer_result.failure_reason
                                     in rea._POLICY_STATUS_RECOVERY_REASONS
                                 )
                             )
@@ -2191,8 +2217,16 @@ async def run_durable_report_explanation(
                                 else None
                             )
                             if recovered is None:
-                                raise
+                                raise rea.ReportExplainRejected(
+                                    answer_result.failure_reason
+                                )
                             payload = recovered
+                        else:
+                            if answer_result.payload is None:
+                                raise AssertionError(
+                                    "valid model answer missing payload"
+                                )
+                            payload = answer_result.payload
                     except AgentCallInProgress:
                         raise
                     except rea.ReportExplainUnavailable as exc:
@@ -2457,6 +2491,20 @@ async def run_durable_report_explanation(
         await tools.assert_lease()
     else:
         await tools.assert_active()
+    duration_samples = final_state.get(
+        "node_duration_samples"
+    )
+    await persist_agent_node_duration_samples(
+        dsn,
+        run_id=run_id,
+        agent_execution_id=execution.agent_execution_id,
+        graph_name=execution.graph_name,
+        samples=(
+            duration_samples
+            if isinstance(duration_samples, list)
+            else ()
+        ),
+    )
     traces = tuple(
         decode_tool_trace(item)
         for item in final_state.get("tool_traces") or ()

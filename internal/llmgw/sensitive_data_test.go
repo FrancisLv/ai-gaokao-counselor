@@ -116,6 +116,29 @@ func TestReportExplainAllowsPolicyTermsButRejectsPersonalFacts(t *testing.T) {
 	}
 }
 
+func TestProtocolUUIDTraceIDIsNotScannedAsUserText(t *testing.T) {
+	const uuidTraceID = "15816759-281f-4b51-ab7f-279be08977fa"
+	for _, role := range []string{"report_explain", "profile"} {
+		req := governedRequest{
+			Role:               role,
+			DataClassification: dataClassPrincipalData,
+			Messages: []ProviderMessage{{
+				Role:    "user",
+				Content: "北京工业大学 203专业组有哪些资格限制？",
+			}},
+			TraceID: uuidTraceID,
+		}
+		if err := rejectUnsafeInput(req); err != nil {
+			t.Fatalf("%s 的可信 UUID trace_id 被误判为用户敏感文本: %v", role, err)
+		}
+
+		req.TraceID = "13800138000"
+		if err := rejectUnsafeInput(req); err == nil {
+			t.Fatalf("%s 的自由文本 trace_id 手机号未被拦截", role)
+		}
+	}
+}
+
 func TestReportExplainProviderOutputKeepsPublicPolicyTerms(t *testing.T) {
 	allowed := providerResult{
 		Content: `{"blocks":[{"text":"色盲、色弱考生谨慎填报相关专业。"}]}`,

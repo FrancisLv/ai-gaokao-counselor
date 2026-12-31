@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -15,21 +16,23 @@ import (
 const (
 	metricOther = "other"
 
-	MetricRunSubmitted             = "run_submitted_total"
-	MetricRunTerminal              = "run_terminal_total"
-	MetricRunQueueWait             = "run_queue_wait_seconds"
-	MetricRunActiveExecution       = "run_active_execution_seconds"
-	MetricAgentNodeDuration        = "agent_node_duration_seconds"
-	MetricAgentToolCalls           = "agent_tool_calls_total"
-	MetricAgentModelCalls          = "agent_model_calls_total"
-	MetricAgentRecovery            = "agent_recovery_total"
-	MetricAgentDegraded            = "agent_degraded_total"
-	MetricLLMProviderAttempts      = "llm_provider_attempts_total"
-	MetricLLMProviderCostMicroUSD  = "llm_provider_cost_micro_usd_total"
-	MetricLLMProviderTokens        = "llm_provider_tokens_total"
-	MetricLLMBudgetRejections      = "llm_budget_rejections_total"
-	MetricLLMReconciliationPending = "llm_reconciliation_pending"
-	MetricEligibilityGateResults   = "eligibility_gate_results_total"
+	MetricRunSubmitted                   = "run_submitted_total"
+	MetricRunTerminal                    = "run_terminal_total"
+	MetricRunQueueWait                   = "run_queue_wait_seconds"
+	MetricRunActiveExecution             = "run_active_execution_seconds"
+	MetricAgentNodeDuration              = "agent_node_duration_seconds"
+	MetricAgentToolCalls                 = "agent_tool_calls_total"
+	MetricAgentModelCalls                = "agent_model_calls_total"
+	MetricAgentRecovery                  = "agent_recovery_total"
+	MetricAgentRecoverySeriesStart       = "agent_recovery_series_start_time_seconds"
+	MetricAgentDegraded                  = "agent_degraded_total"
+	MetricLLMProviderAttempts            = "llm_provider_attempts_total"
+	MetricLLMProviderCostMicroUSD        = "llm_provider_cost_micro_usd_total"
+	MetricLLMProviderTokens              = "llm_provider_tokens_total"
+	MetricLLMBudgetRejections            = "llm_budget_rejections_total"
+	MetricLLMBudgetRejectionsSeriesStart = "llm_budget_rejections_series_start_time_seconds"
+	MetricLLMReconciliationPending       = "llm_reconciliation_pending"
+	MetricEligibilityGateResults         = "eligibility_gate_results_total"
 )
 
 var (
@@ -50,24 +53,29 @@ var (
 // Label values are normalized inside its recording methods so callers cannot
 // accidentally add unbounded identity or free-text labels.
 type RuntimeMetrics struct {
-	runSubmitted             metric.Int64Counter
-	runTerminal              metric.Int64Counter
-	runQueueWait             metric.Float64Histogram
-	runActiveExecution       metric.Float64Histogram
-	agentNodeDuration        metric.Float64Histogram
-	agentToolCalls           metric.Int64Counter
-	agentModelCalls          metric.Int64Counter
-	agentRecovery            metric.Int64Counter
-	agentDegraded            metric.Int64Counter
-	llmProviderAttempts      metric.Int64Counter
-	llmProviderCostMicroUSD  metric.Int64Counter
-	llmProviderTokens        metric.Int64Counter
-	llmBudgetRejections      metric.Int64Counter
-	llmReconciliationPending metric.Int64Gauge
-	eligibilityGateResults   metric.Int64Counter
+	runSubmitted                   metric.Int64Counter
+	runTerminal                    metric.Int64Counter
+	runQueueWait                   metric.Float64Histogram
+	runActiveExecution             metric.Float64Histogram
+	agentNodeDuration              metric.Float64Histogram
+	agentToolCalls                 metric.Int64Counter
+	agentModelCalls                metric.Int64Counter
+	agentRecovery                  metric.Int64Counter
+	agentRecoverySeriesStart       metric.Float64Gauge
+	agentDegraded                  metric.Int64Counter
+	llmProviderAttempts            metric.Int64Counter
+	llmProviderCostMicroUSD        metric.Int64Counter
+	llmProviderTokens              metric.Int64Counter
+	llmBudgetRejections            metric.Int64Counter
+	llmBudgetRejectionsSeriesStart metric.Float64Gauge
+	llmReconciliationPending       metric.Int64Gauge
+	eligibilityGateResults         metric.Int64Counter
 
-	reconciliationMu     sync.Mutex
-	reconciliationCounts map[string]int64
+	reconciliationMu      sync.Mutex
+	reconciliationCounts  map[string]int64
+	seriesStartMu         sync.Mutex
+	agentRecoveryStarts   map[string]float64
+	budgetRejectionStarts map[string]float64
 }
 
 // NewRuntimeMetrics creates instruments on an already configured meter.
@@ -119,6 +127,14 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 			MetricAgentRecovery,
 			metric.WithDescription("real worker recoveries"),
 		),
+		agentRecoverySeriesStart: float64Gauge(
+			meter,
+			MetricAgentRecoverySeriesStart,
+			metric.WithUnit("s"),
+			metric.WithDescription(
+				"first recovery observation time for a series",
+			),
+		),
 		agentDegraded: int64Counter(
 			meter,
 			MetricAgentDegraded,
@@ -147,6 +163,14 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 			MetricLLMBudgetRejections,
 			metric.WithDescription("budget gate rejections"),
 		),
+		llmBudgetRejectionsSeriesStart: float64Gauge(
+			meter,
+			MetricLLMBudgetRejectionsSeriesStart,
+			metric.WithUnit("s"),
+			metric.WithDescription(
+				"first budget rejection observation time for a series",
+			),
+		),
 		llmReconciliationPending: int64Gauge(
 			meter,
 			MetricLLMReconciliationPending,
@@ -159,7 +183,9 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 			MetricEligibilityGateResults,
 			metric.WithDescription("eligibility gate results"),
 		),
-		reconciliationCounts: map[string]int64{},
+		reconciliationCounts:  map[string]int64{},
+		agentRecoveryStarts:   map[string]float64{},
+		budgetRejectionStarts: map[string]float64{},
 	}
 	return runtime
 }
@@ -338,16 +364,27 @@ func (m *RuntimeMetrics) AgentRecovery(
 	if m == nil || m.agentRecovery == nil {
 		return
 	}
+	normalizedGraph := normalizeGraphName(graphName)
+	normalizedReason := normalizeReason(reason)
+	attributes := attribute.NewSet(
+		attribute.String(
+			"graph_name",
+			normalizedGraph,
+		),
+		attribute.String("reason", normalizedReason),
+	)
+	recordSeriesStart(
+		ctx,
+		&m.seriesStartMu,
+		m.agentRecoveryStarts,
+		normalizedGraph+"\x00"+normalizedReason,
+		m.agentRecoverySeriesStart,
+		attributes,
+	)
 	m.agentRecovery.Add(
 		ctx,
 		1,
-		metric.WithAttributes(
-			attribute.String(
-				"graph_name",
-				normalizeGraphName(graphName),
-			),
-			attribute.String("reason", normalizeReason(reason)),
-		),
+		metric.WithAttributeSet(attributes),
 	)
 }
 
@@ -469,15 +506,25 @@ func (m *RuntimeMetrics) LLMBudgetRejection(
 	if m == nil || m.llmBudgetRejections == nil {
 		return
 	}
+	normalizedReason := normalizeBudgetReason(reason)
+	attributes := attribute.NewSet(
+		attribute.String(
+			"reason",
+			normalizedReason,
+		),
+	)
+	recordSeriesStart(
+		ctx,
+		&m.seriesStartMu,
+		m.budgetRejectionStarts,
+		normalizedReason,
+		m.llmBudgetRejectionsSeriesStart,
+		attributes,
+	)
 	m.llmBudgetRejections.Add(
 		ctx,
 		1,
-		metric.WithAttributes(
-			attribute.String(
-				"reason",
-				normalizeBudgetReason(reason),
-			),
-		),
+		metric.WithAttributeSet(attributes),
 	)
 }
 
@@ -575,12 +622,50 @@ func int64Counter(
 	return instrument
 }
 
+func recordSeriesStart(
+	ctx context.Context,
+	mu *sync.Mutex,
+	store map[string]float64,
+	key string,
+	gauge metric.Float64Gauge,
+	attributes attribute.Set,
+) {
+	if gauge == nil || store == nil {
+		return
+	}
+	mu.Lock()
+	startedAt, exists := store[key]
+	if !exists {
+		startedAt = float64(time.Now().UnixNano()) / 1e9
+		store[key] = startedAt
+	}
+	mu.Unlock()
+	gauge.Record(
+		ctx,
+		startedAt,
+		metric.WithAttributeSet(attributes),
+	)
+}
+
 func float64Histogram(
 	meter metric.Meter,
 	name string,
 	options ...metric.Float64HistogramOption,
 ) metric.Float64Histogram {
 	instrument, err := meter.Float64Histogram(name, options...)
+	if err != nil {
+		otel.Handle(err)
+		return nil
+	}
+	return instrument
+}
+
+func float64Gauge(
+	meter metric.Meter,
+	name string,
+	options ...metric.Float64GaugeOption,
+) metric.Float64Gauge {
+	instrument, err := meter.Float64Gauge(name, options...)
 	if err != nil {
 		otel.Handle(err)
 		return nil

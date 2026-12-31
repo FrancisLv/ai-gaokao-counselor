@@ -1,12 +1,16 @@
 """持久化 Agent 执行与工具操作账本的 PostgreSQL 仓库。"""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
+import logging
+import math
 from typing import Any
 from uuid import UUID
 
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.run_lifecycle.agent_execution import (
@@ -35,6 +39,9 @@ from app.run_lifecycle.agent_execution import (
     normalize_tool_result,
     validate_agent_execution_identity,
 )
+from app.run_lifecycle.events import append_event
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +239,88 @@ class AgentExecutionRepository:
             )
         ).fetchone()
         return _execution_from_row(row) if row is not None else None
+
+    async def record_node_duration_samples(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        run_id: UUID,
+        agent_execution_id: UUID,
+        graph_name: str,
+        samples: Sequence[Mapping[str, Any]],
+    ) -> bool:
+        normalized = _normalize_node_duration_samples(samples)
+        if not normalized:
+            return False
+        async with conn.transaction():
+            run_row = await (
+                await conn.execute(
+                    """
+                    SELECT stage, state_version
+                    FROM run
+                    WHERE run_id = %s
+                    """,
+                    (run_id,),
+                )
+            ).fetchone()
+            if run_row is None:
+                raise AgentExecutionError(
+                    "RUN_NOT_FOUND",
+                    "run for node duration samples is missing",
+                )
+            execution_row = await (
+                await conn.execute(
+                    """
+                    SELECT 1
+                    FROM run_agent_execution
+                    WHERE agent_execution_id = %s
+                      AND run_id = %s
+                    """,
+                    (agent_execution_id, run_id),
+                )
+            ).fetchone()
+            if execution_row is None:
+                raise AgentExecutionError(
+                    "AGENT_EXECUTION_NOT_FOUND",
+                    "agent execution for node duration samples is missing",
+                )
+            existing = await (
+                await conn.execute(
+                    """
+                    SELECT 1
+                    FROM run_event
+                    WHERE run_id = %s
+                      AND event_type = 'PROGRESS'
+                      AND payload->>'kind' =
+                          'agent_node_duration_samples'
+                      AND payload->>'agent_execution_id' = %s
+                    LIMIT 1
+                    """,
+                    (
+                        run_id,
+                        str(agent_execution_id),
+                    ),
+                )
+            ).fetchone()
+            if existing is not None:
+                return False
+            await append_event(
+                conn,
+                run_id=run_id,
+                event_type="PROGRESS",
+                stage=str(run_row["stage"]),
+                state_version=int(run_row["state_version"]),
+                payload={
+                    "kind": "agent_node_duration_samples",
+                    "schema_version": 1,
+                    "agent_execution_id": str(
+                        agent_execution_id
+                    ),
+                    "graph_name": graph_name,
+                    "samples": normalized,
+                },
+            )
+        return True
 
     async def mark_completed(
         self,
@@ -684,6 +773,81 @@ class AgentExecutionRepository:
             )
         ).fetchone()
         return bool(row is not None and row["present"])
+
+
+def _normalize_node_duration_samples(
+    samples: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for sample in samples:
+        if not isinstance(sample, Mapping):
+            continue
+        node_name = str(sample.get("node_name") or "").strip()
+        if not node_name:
+            continue
+        status = str(sample.get("status") or "").strip().upper()
+        if not status:
+            continue
+        raw_duration = sample.get("duration_ms")
+        if isinstance(raw_duration, bool):
+            continue
+        try:
+            duration_ms = float(raw_duration)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(duration_ms) or duration_ms < 0:
+            continue
+        completed_at = str(
+            sample.get("completed_at") or ""
+        ).strip()
+        if not completed_at:
+            continue
+        try:
+            datetime.fromisoformat(
+                completed_at.replace("Z", "+00:00")
+            )
+        except ValueError:
+            continue
+        normalized.append({
+            "node_name": node_name,
+            "status": status,
+            "duration_ms": duration_ms,
+            "completed_at": completed_at,
+        })
+    return normalized
+
+
+async def persist_agent_node_duration_samples(
+    dsn: str,
+    *,
+    run_id: UUID,
+    agent_execution_id: UUID,
+    graph_name: str,
+    samples: Sequence[Mapping[str, Any]],
+) -> bool:
+    if not samples:
+        return False
+    try:
+        async with await psycopg.AsyncConnection.connect(
+            dsn,
+            autocommit=True,
+            prepare_threshold=0,
+            row_factory=dict_row,
+        ) as conn:
+            return await AgentExecutionRepository(
+            ).record_node_duration_samples(
+                conn,
+                run_id=run_id,
+                agent_execution_id=agent_execution_id,
+                graph_name=graph_name,
+                samples=samples,
+            )
+    except Exception:
+        logger.warning(
+            "agent node duration samples persistence failed",
+            exc_info=True,
+        )
+        return False
 
 
 def _require_executable_request(

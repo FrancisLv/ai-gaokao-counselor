@@ -5971,20 +5971,24 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             ),
         )
         for index, (expected_reason, text) in enumerate(cases):
+            answer = ReportAnswerDraft(
+                status="ANSWERED",
+                blocks=(
+                    ReportAnswerBlockDraft(
+                        kind="SUMMARY",
+                        text=text,
+                    ),
+                ),
+                limitations=(),
+                suggested_followups=(),
+            )
             model = ScriptedReportExplanationModel(
                 plans=legal_plans,
                 answers=(
-                    ReportAnswerDraft(
-                        status="ANSWERED",
-                        blocks=(
-                            ReportAnswerBlockDraft(
-                                kind="SUMMARY",
-                                text=text,
-                            ),
-                        ),
-                        limitations=(),
-                        suggested_followups=(),
-                    ),
+                    (answer, answer)
+                    if expected_reason
+                    == "MODEL_OUTPUT_CONTAINS_DIGITS"
+                    else (answer,)
                 ),
             )
             lifecycle = RunLifecycle(
@@ -6012,6 +6016,13 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             self.assertEqual(
                 view.report_explanation.degradation_reason,
                 expected_reason,
+            )
+            self.assertEqual(
+                len(model.answer_requests),
+                2
+                if expected_reason
+                == "MODEL_OUTPUT_CONTAINS_DIGITS"
+                else 1,
             )
 
     async def test_explain_agent_returns_valid_clarification_without_tool(self):
@@ -6527,6 +6538,17 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 "MODEL_OUTPUT_CONTAINS_DIGITS",
                 legal_plans,
                 (
+                    ReportAnswerDraft(
+                        status="ANSWERED",
+                        blocks=(
+                            ReportAnswerBlockDraft(
+                                kind="SUMMARY",
+                                text="报告共有 1 个院校专业组。",
+                            ),
+                        ),
+                        limitations=(),
+                        suggested_followups=(),
+                    ),
                     ReportAnswerDraft(
                         status="ANSWERED",
                         blocks=(

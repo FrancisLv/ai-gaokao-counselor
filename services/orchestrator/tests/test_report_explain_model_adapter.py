@@ -198,6 +198,46 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
             "[]",
         )
 
+    def test_answer_retry_uses_unique_logical_call_and_feedback_message(self):
+        import asyncio
+
+        channel = FakeChannel([
+            chat_response({
+                "status": "ANSWERED",
+                "blocks": [{
+                    "kind": "SUMMARY",
+                    "text": "回答 [[fact:report.total_groups]]。",
+                }],
+                "limitations": [],
+                "suggested_followups": [],
+            }),
+        ])
+        model = GrpcReportExplanationModel(channel)
+        asyncio.run(model.answer(ReportAnswerRequest(
+            principal_id="principal-1",
+            session_id="session-1",
+            run_id="run-1",
+            release_id="release-1",
+            parent_result_version="parent-1",
+            question="这份方案有哪些风险？",
+            facts_json='[{"fact_id":"report.total_groups","text":"1 个院校专业组"}]',
+            conversation_context_json='{"recent_messages":[]}',
+            answer_attempt=2,
+            answer_retry_feedback="请仅使用受控事实占位符。",
+            agent_execution_id="execution-1",
+        )))
+
+        answer_request = channel.chat.requests[0][0]
+        self.assertEqual(
+            answer_request.logical_call_id,
+            "agent-execution:execution-1:answer:retry:1",
+        )
+        self.assertEqual(len(answer_request.messages), 2)
+        self.assertEqual(
+            answer_request.messages[1].content,
+            "请仅使用受控事实占位符。",
+        )
+
     def test_missing_structured_output_is_rejected(self):
         import asyncio
 

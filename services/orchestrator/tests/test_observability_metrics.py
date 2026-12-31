@@ -35,6 +35,60 @@ class RuntimeMetricsTests(unittest.TestCase):
                 {("GENERATE_PLAN",): 100.0},
             )
 
+    def test_event_counter_series_start_is_stable(self):
+        with patch.dict(
+            runtime_metrics._AGENT_RECOVERY_SERIES_START,
+            {},
+            clear=True,
+        ), patch(
+            "app.observability_metrics.time.time",
+            side_effect=[100.0, 200.0],
+        ) as agent_clock:
+            runtime_metrics.record_agent_recovery(
+                "policy_answer_agent",
+                "WORKER_TAKEOVER",
+            )
+            runtime_metrics.record_agent_recovery(
+                "policy_answer_agent",
+                "WORKER_TAKEOVER",
+            )
+            self.assertEqual(agent_clock.call_count, 1)
+            self.assertEqual(
+                dict(
+                    runtime_metrics
+                    ._AGENT_RECOVERY_SERIES_START
+                ),
+                {
+                    (
+                        "policy_answer_agent",
+                        "WORKER_TAKEOVER",
+                    ): 100.0,
+                },
+            )
+
+        with patch.dict(
+            runtime_metrics._LLM_BUDGET_REJECTIONS_SERIES_START,
+            {},
+            clear=True,
+        ), patch(
+            "app.observability_metrics.time.time",
+            side_effect=[100.0, 200.0],
+        ) as budget_clock:
+            runtime_metrics.record_llm_budget_rejection(
+                "BUDGET_EXCEEDED",
+            )
+            runtime_metrics.record_llm_budget_rejection(
+                "BUDGET_EXCEEDED",
+            )
+            self.assertEqual(budget_clock.call_count, 1)
+            self.assertEqual(
+                dict(
+                    runtime_metrics
+                    ._LLM_BUDGET_REJECTIONS_SERIES_START
+                ),
+                {("BUDGET_EXCEEDED",): 100.0},
+            )
+
     def test_histogram_buckets_cover_short_and_multi_second_runs(self):
         buckets = runtime_metrics.HISTOGRAM_BUCKETS
         self.assertEqual(list(buckets), sorted(set(buckets)))
@@ -238,6 +292,8 @@ class RuntimeMetricsTests(unittest.TestCase):
                 runtime_metrics.RUN_QUEUE_WAIT_SERIES_START_TIME_SECONDS,
                 runtime_metrics.RUN_ACTIVE_EXECUTION_SERIES_START_TIME_SECONDS,
                 runtime_metrics.AGENT_NODE_DURATION_SERIES_START_TIME_SECONDS,
+                runtime_metrics.AGENT_RECOVERY_SERIES_START_TIME_SECONDS,
+                runtime_metrics.LLM_BUDGET_REJECTIONS_SERIES_START_TIME_SECONDS,
             },
         )
 

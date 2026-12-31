@@ -19,6 +19,9 @@ AGENT_NODE_DURATION_SECONDS = "agent_node_duration_seconds"
 AGENT_TOOL_CALLS_TOTAL = "agent_tool_calls_total"
 AGENT_MODEL_CALLS_TOTAL = "agent_model_calls_total"
 AGENT_RECOVERY_TOTAL = "agent_recovery_total"
+AGENT_RECOVERY_SERIES_START_TIME_SECONDS = (
+    "agent_recovery_series_start_time_seconds"
+)
 AGENT_DEGRADED_TOTAL = "agent_degraded_total"
 LLM_PROVIDER_ATTEMPTS_TOTAL = "llm_provider_attempts_total"
 LLM_PROVIDER_COST_MICRO_USD_TOTAL = (
@@ -26,6 +29,9 @@ LLM_PROVIDER_COST_MICRO_USD_TOTAL = (
 )
 LLM_PROVIDER_TOKENS_TOTAL = "llm_provider_tokens_total"
 LLM_BUDGET_REJECTIONS_TOTAL = "llm_budget_rejections_total"
+LLM_BUDGET_REJECTIONS_SERIES_START_TIME_SECONDS = (
+    "llm_budget_rejections_series_start_time_seconds"
+)
 LLM_RECONCILIATION_PENDING = "llm_reconciliation_pending"
 ELIGIBILITY_GATE_RESULTS_TOTAL = "eligibility_gate_results_total"
 RUN_QUEUE_WAIT_SERIES_START_TIME_SECONDS = (
@@ -186,6 +192,11 @@ _AGENT_NODE_DURATION_SERIES_START_TIME = _METER.create_gauge(
     unit="s",
     description="first agent-node observation time for a series",
 )
+_AGENT_RECOVERY_SERIES_START_TIME = _METER.create_gauge(
+    AGENT_RECOVERY_SERIES_START_TIME_SECONDS,
+    unit="s",
+    description="first recovery observation time for a series",
+)
 _RUN_SUBMITTED = _METER.create_counter(
     RUN_SUBMITTED_TOTAL,
     description="accepted runs",
@@ -244,6 +255,11 @@ _LLM_BUDGET_REJECTIONS = _METER.create_counter(
     LLM_BUDGET_REJECTIONS_TOTAL,
     description="LLM budget rejections",
 )
+_LLM_BUDGET_REJECTIONS_SERIES_START_TIME = _METER.create_gauge(
+    LLM_BUDGET_REJECTIONS_SERIES_START_TIME_SECONDS,
+    unit="s",
+    description="first budget rejection observation time for a series",
+)
 _LLM_RECONCILIATION_PENDING_GAUGE = _METER.create_gauge(
     LLM_RECONCILIATION_PENDING,
     description="provider attempts pending reconciliation",
@@ -263,6 +279,14 @@ _RUN_ACTIVE_EXECUTION_SERIES_START: dict[
 ] = {}
 _AGENT_NODE_DURATION_SERIES_START: dict[
     tuple[str, str, str],
+    float,
+] = {}
+_AGENT_RECOVERY_SERIES_START: dict[
+    tuple[str, str],
+    float,
+] = {}
+_LLM_BUDGET_REJECTIONS_SERIES_START: dict[
+    tuple[str],
     float,
 ] = {}
 
@@ -491,18 +515,28 @@ def record_agent_recovery(
     graph_name: str,
     reason: str,
 ) -> None:
+    attributes = {
+        "graph_name": _normalize_known(
+            graph_name,
+            _GRAPH_NAMES,
+        ),
+        "reason": _normalize_identifier(
+            reason,
+            upper=True,
+        ),
+    }
+    _record_series_start(
+        _AGENT_RECOVERY_SERIES_START,
+        (
+            attributes["graph_name"],
+            attributes["reason"],
+        ),
+        _AGENT_RECOVERY_SERIES_START_TIME,
+        attributes,
+    )
     _AGENT_RECOVERY.add(
         1,
-        {
-            "graph_name": _normalize_known(
-                graph_name,
-                _GRAPH_NAMES,
-            ),
-            "reason": _normalize_identifier(
-                reason,
-                upper=True,
-            ),
-        },
+        attributes,
     )
 
 
@@ -608,15 +642,22 @@ def record_llm_provider_tokens(
 
 
 def record_llm_budget_rejection(reason: str) -> None:
+    attributes = {
+        "reason": _normalize_known(
+            reason,
+            _BUDGET_REASONS,
+            upper=True,
+        )
+    }
+    _record_series_start(
+        _LLM_BUDGET_REJECTIONS_SERIES_START,
+        (attributes["reason"],),
+        _LLM_BUDGET_REJECTIONS_SERIES_START_TIME,
+        attributes,
+    )
     _LLM_BUDGET_REJECTIONS.add(
         1,
-        {
-            "reason": _normalize_known(
-                reason,
-                _BUDGET_REASONS,
-                upper=True,
-            )
-        },
+        attributes,
     )
 
 

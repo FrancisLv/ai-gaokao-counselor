@@ -1095,6 +1095,91 @@ class ReportExplanationFailureTests(
 class PolicyAnswerFailureTests(
     unittest.IsolatedAsyncioTestCase
 ):
+    async def test_policy_answer_binds_resolved_group_code_without_retry(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+        )
+
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        evidence = conversation_support.policy_evidence(
+            evidence_id="evidence-bju-policy-digit-binding",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十五条",
+            excerpt=(
+                "该学院录取考生的外语单科高考成绩"
+                "不得低于110分（满分150分）。"
+            ),
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            def __init__(self):
+                self.requests = []
+
+            async def answer(self, request):
+                self.requests.append(request)
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "北京工业大学 203专业组的外语单科"
+                                "高考成绩不得低于110分"
+                                "（满分150分）。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        model = Model()
+        resolution = replace(
+            _policy_resolution(school_id="30"),
+            resolved_university_code="5001",
+            resolved_university_name="北京工业大学",
+            resolved_major_group="203",
+        )
+        outcome = await PolicyAnswerAgent(
+            model,
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-policy-digit",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text="北京工业大学 203专业组有哪些资格限制？",
+            resolution=resolution,
+            school_name="北京工业大学",
+        )
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertFalse(outcome.payload["degraded"])
+        self.assertEqual(len(model.requests), 1)
+        self.assertIn("110", outcome.payload["answer"])
+        self.assertIn(
+            "candidate.policy.identity",
+            outcome.payload["fact_refs"],
+        )
+
     async def test_school_wide_rules_use_sections_and_merge_facts(self):
         from dataclasses import replace
 
