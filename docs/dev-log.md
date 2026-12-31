@@ -21578,3 +21578,33 @@ workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复
 - 定时／手动完整分支 `120` 项 PostgreSQL 测试通过；
 - `make test-integration-llmgw` 通过，耗时约 `21s`；
 - workflow YAML 与 `git diff --check` 通过。
+
+## 635. 接入离线签字评测 CI 门禁
+
+**日期与范围**：2026-12-31。实施 #171。新增无网络、无付费模型、无数据库的
+离线评测 workflow，只接受当前签字数据，并在脚本运行后再次校验 gate 和签核状态。
+
+### 实现
+
+- 新增 `.github/workflows/offline-evaluation.yml`：
+  - Python job 运行画像采集离线测试、规则抽取 v0.9.0、报告解释 v0.2.6、
+    受控只读查询 v0.1.1 和 Agent 轨迹 v0.1.1；
+  - Go job 运行历史概率 v0.1.1 deterministic golden 评测；
+  - 所有 evaluator 使用 `--fixture` 或 deterministic 模式，不读取模型密钥、
+    不连接供应商或数据库；
+- 新增 `scripts/ci/check_signed_eval_datasets.py`，在运行前验证 6 份 manifest：
+  `owner_status=SIGNED_OFF`、`immutable=true`、非 draft、case 数有效且存在
+  `dataset_sha256`；
+- 新增 `scripts/ci/verify_offline_eval_outputs.py`，在运行后再次检查
+  `hard_gate=PASS`、签核版本和 fixture 不得冒充权威质量；历史概率还要求
+  `authoritative_quality=true`；
+- 新增脚本回归覆盖签名、失败 gate、draft 和伪权威质量。
+
+### 验证
+
+- 6 份签字 manifest 校验通过；
+- 画像采集离线测试 `20` 项通过；
+- 规则抽取、报告解释、只读查询和 Agent 轨迹 fixture 输出 `hard_gate=PASS`；
+- 历史概率 `10/10`、`hard_gate=PASS`、`release_gate=PASS`；
+- 输出校验器验证全部 5 份输出通过，新增 `3` 项脚本回归通过；
+- workflow YAML 和 actionlint 校验通过。

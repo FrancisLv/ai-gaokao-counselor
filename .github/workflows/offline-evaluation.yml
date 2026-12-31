@@ -1,0 +1,103 @@
+name: Offline Evaluation
+
+on:
+  pull_request:
+    branches: [release]
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-evaluation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Signed Python contract evaluations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: ${{ github.workspace }}/services/orchestrator:${{ github.workspace }}/services/orchestrator/pb:${{ github.workspace }}/services/orchestrator/tests
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python runtime
+        uses: ./.github/actions/setup-python-runtime
+
+      - name: Generate Python protocol stubs
+        run: make api-py PY=python
+
+      - name: Validate signed dataset manifests
+        run: python scripts/ci/check_signed_eval_datasets.py
+
+      - name: Run signed deterministic evaluations
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/offline-evaluation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$out"
+
+          python -m unittest test_profile_intake -v
+
+          python scripts/run_charter_rule_extraction_eval.py \
+            --dataset data/golden/charter-rule-extraction-hunan-2025-v0.9.0 \
+            --fixture \
+            --output "$out/charter-rule-extraction.json"
+
+          python scripts/run_report_explain_eval.py \
+            --dataset data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3 \
+            --fixture \
+            --output "$out/report-explain.json"
+
+          python scripts/run_readonly_inquiry_eval.py \
+            --dataset data/golden/readonly-inquiry-hunan-2025-v0.1.1-rel_vp_235c2554254305a01f673ece \
+            --fixture \
+            --output "$out/readonly-inquiry.json"
+
+          python scripts/run_readonly_inquiry_eval.py \
+            --dataset data/golden/agent-trajectory-hunan-2025-v0.1.1 \
+            --fixture \
+            --output "$out/agent-trajectory.json"
+
+          python scripts/ci/verify_offline_eval_outputs.py \
+            "$out" --kind python
+
+  history-probability:
+    name: Signed history probability evaluation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go code generation
+        uses: ./.github/actions/setup-go-codegen
+
+      - name: Generate Go protocol code
+        run: make api-go
+
+      - name: Run signed probability evaluation
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -e \
+            '.owner_status == "SIGNED_OFF"
+             and .immutable == true
+             and (.case_count | type == "number" and . > 0)
+             and (.dataset_version | test("draft") | not)' \
+            data/golden/history-probability-hunan-2025-v0.1.1/manifest.json
+          out="${RUNNER_TEMP}/offline-evaluation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$out"
+          go run ./cmd/history-probability-eval \
+            --dataset data/golden/history-probability-hunan-2025-v0.1.1 \
+            --output "$out/history-probability.json"
+          jq -e \
+            '.owner_status == "SIGNED_OFF"
+             and (.dataset_version | test("draft") | not)
+             and .hard_gate_status == "PASS"
+             and .authoritative_quality == true' \
+            "$out/history-probability.json"
