@@ -30,6 +30,7 @@ runs:
     - name: Install pinned Kratos and protobuf generators
       shell: bash
       run: |
+        go mod download
         go install github.com/go-kratos/kratos/cmd/kratos/v2@v2.0.0-20260404020628-f149714c1d54
         go install github.com/go-kratos/kratos/cmd/protoc-gen-go-http/v2@v2.0.0-20260404020628-f149714c1d54
         go install github.com/go-kratos/kratos/cmd/protoc-gen-go-errors/v2@v2.0.0-20260404020628-f149714c1d54

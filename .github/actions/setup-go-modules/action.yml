@@ -1,0 +1,22 @@
+name: Setup Go module metadata
+description: Install Go and fetch the Kratos proto include path.
+
+inputs:
+  go-version:
+    description: Go toolchain version.
+    required: false
+    default: "1.25.x"
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: true
+        cache-dependency-path: go.sum
+
+    - name: Download Kratos proto include module
+      shell: bash
+      run: go mod download github.com/go-kratos/kratos/v2
