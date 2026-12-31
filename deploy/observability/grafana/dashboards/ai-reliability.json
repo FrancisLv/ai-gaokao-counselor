@@ -385,7 +385,7 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "LLM Provider Attempts",
+      "title": "LLM Provider Attempts（近 5 分钟估算）",
       "description": "近 5 分钟估算的供应商调用次数；由 counter 增量四舍五入为整数，窗口边界可能存在约一次误差。",
       "gridPos": {
         "h": 8,
@@ -582,7 +582,8 @@
     {
       "id": 17,
       "type": "timeseries",
-      "title": "Agent 模型逻辑调用",
+      "title": "Agent 模型逻辑调用（近 5 分钟估算）",
+      "description": "近 5 分钟估算的 Agent 模型逻辑调用次数；由 counter 增量四舍五入为整数，窗口边界可能存在约一次误差。",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -596,10 +597,18 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (model_role, status) ((increase(agent_model_calls_total[5m]) and agent_model_calls_total offset 5m) or agent_model_calls_total)",
+          "expr": "round(sum by (model_role, status) ((increase(agent_model_calls_total[5m]) and agent_model_calls_total offset 5m) or agent_model_calls_total))",
           "legendFormat": "{{model_role}} / {{status}}"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      }
     },
     {
       "id": 18,

@@ -21057,25 +21057,26 @@ schema 漂移；不修改 active release，不触发模型调用。
 - 部署后新产生的资格门禁指标将按 `COMPLETE/PARTIAL/BLOCKED` 记录；旧的
   `UNKNOWN` 历史样本在 Prometheus 短期查询窗口及陈旧标记过期后自动消失。
 
-## 622. 将 Provider Attempts 面板展示为整数调用次数
+## 622. 将 Agent/Provider 调用面板展示为整数估算次数
 
 **日期与范围**：2026-12-31。修复人工验收时 `LLM Provider Attempts` 显示
-`3.16` 这类小数造成的理解偏差；只调整 Dashboard 展示口径，不改变原始
-counter、账本或业务埋点。
+`3.16` 这类小数造成的理解偏差，并统一修正 `Agent 模型逻辑调用` 的相同
+问题；只调整 Dashboard 展示口径，不改变原始 counter、账本或业务埋点。
 
 ### 根因与实现
 
 - 原始 counter 与数据库账本均为整数；`3.16` 来自 Prometheus
   `increase(...[5m])` 对采样间隔和查询窗口边界的线性外推。
-- `LLM Provider Attempts` 面板改为对聚合后的 5 分钟增量执行 PromQL
-  `round()`，字段固定 `short + 0 decimals`，并明确说明这是四舍五入后的
-  近似窗口调用次数。
-- 新增 Dashboard 配置回归，要求该面板保留单查询、使用 `round()`、整数显示
-  并提供窗口与四舍五入说明。
+- `LLM Provider Attempts` 与 `Agent 模型逻辑调用` 面板改为对聚合后的
+  5 分钟增量执行 PromQL `round()`，字段固定 `short + 0 decimals`，标题
+  明确“近 5 分钟估算”，并说明这是四舍五入后的近似窗口调用次数。
+- 新增 Dashboard 配置回归，要求两个面板保留单查询、使用 `round()`、整数
+  显示、估算窗口标题与四舍五入说明。
 
 ### 验证
 
-- 新 PromQL 在当前 Prometheus 中解析执行成功，历史 `4.21` 对应显示为 `4`；
+- 两个新 PromQL 在当前 Prometheus 中解析执行成功，历史 `4.21` 对应显示
+  为 `4`；
 - `go test ./internal/pkg/obs -run TestObservabilityStackConfiguration` 通过；
 - `make obs-check compose-check` 通过；
 - Grafana provisioning 自动刷新后，面板按整数展示，原始 counter 不变。

@@ -204,9 +204,9 @@ Dashboard 中的派生成功率、P95 和费用优先由 PromQL 计算，不新�
 它们是基于 histogram bucket 插值得到的近似分位数，不是精确样本分位数。
 `run_active_execution_seconds` 在成功发布时记录同一 run 先前已消费额度与当前
 活跃阶段的累计值；等待 HITL、排队和退避时间不计入。
-`LLM Provider Attempts` 表达离散请求次数，近 5 分钟 panel 应把 Prometheus
-counter 增量四舍五入为整数，并说明窗口边界存在约一次误差，避免把
-`increase()` 的外推小数误读成真实调用次数。
+`LLM Provider Attempts` 与 `Agent 模型逻辑调用` 表达离散请求次数，近 5 分钟
+panel 应把 Prometheus counter 增量四舍五入为整数，并在标题和说明中明确估算
+窗口及边界约一次误差，避免把 `increase()` 的外推小数误读成真实调用次数。
 
 ## 7. 隐私、采样与保留
 
