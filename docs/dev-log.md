@@ -21550,3 +21550,31 @@ Prometheus counter 面板，不修改业务数据。
 - `npm --prefix frontend ci`、`test`、`run build` 通过，前端 `36` 个测试文件、
   `309` 项测试全部通过；
 - `make obs-check compose-check`、workflow YAML 解析和 `git diff --check` 通过。
+
+## 634. 建立 PostgreSQL 与可靠性集成 CI
+
+**日期与范围**：2026-12-31。实施 #170。新增独立 PostgreSQL 集成
+workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复和可观测性；不调用
+真实模型，不连接验收库或生产数据。
+
+### 实现
+
+- 新增 `.github/workflows/postgres-integration.yml`：
+  - `orchestrator` job 使用独立 `orchestrator_test` 数据库；
+  - `llmgw` job 使用独立 `llmgw_test` 数据库；
+  - PR／release 推送运行稳定关键子集，定时和手动运行完整生命周期模块；
+  - Go 和 Python 数据库重置型测试不共享可变数据库；
+- 两个 job 启动固定 `pgvector/pgvector:pg16` service，并在测试前通过
+  `scripts/ci/check_postgres_extensions.sql` 校验 pgvector `>=0.8` 和 `pg_trgm`；
+- 新增 `.github/actions/setup-python-runtime/action.yml`，供后续离线评测
+  workflow 复用 Python 3.11、CPU-only PyTorch 和项目依赖安装；
+- 修复 `test_run_lifecycle_report` 中 3 处依赖旧 section 顺序的固定下标断言，
+  改为按 `section_key` 查找；业务报告未修改。
+
+### 验证
+
+- 扩展校验 SQL 在隔离测试库执行通过；
+- PR 关键子集 `59` 项 PostgreSQL 测试通过；
+- 定时／手动完整分支 `120` 项 PostgreSQL 测试通过；
+- `make test-integration-llmgw` 通过，耗时约 `21s`；
+- workflow YAML 与 `git diff --check` 通过。

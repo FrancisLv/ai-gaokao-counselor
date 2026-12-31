@@ -1,0 +1,117 @@
+name: PostgreSQL Integration
+
+on:
+  pull_request:
+    branches: [release]
+  push:
+    branches: [release]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 18 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  orchestrator:
+    name: Orchestrator reliability PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: orchestrator_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app -d orchestrator_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      ORCHESTRATOR_TEST_DSN: postgresql://app:app@localhost:5432/orchestrator_test?sslmode=disable
+      PYTHONPATH: ${{ github.workspace }}/services/orchestrator:${{ github.workspace }}/services/orchestrator/pb:${{ github.workspace }}/services/orchestrator/tests
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python runtime
+        uses: ./.github/actions/setup-python-runtime
+
+      - name: Generate Python protocol stubs
+        run: make api-py PY=python
+
+      - name: Verify PostgreSQL extensions
+        run: |
+          docker exec -i "${{ job.services.postgres.id }}" \
+            psql -U app -d orchestrator_test -v ON_ERROR_STOP=1 \
+            < scripts/ci/check_postgres_extensions.sql
+
+      - name: Run PostgreSQL reliability regression
+        shell: bash
+        run: |
+          tests=(
+            test_agent_execution
+            test_run_lifecycle_migration
+            test_run_lifecycle_lease
+            test_run_observability
+            test_observability_e2e
+            test_observability_resilience
+            test_report_explain_durable
+            test_policy_answer_durable
+          )
+          if [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tests+=(
+              test_agent_checkpoint
+              test_run_lifecycle_submit
+              test_run_lifecycle_profile
+              test_run_lifecycle_report
+            )
+          fi
+          python -m unittest "${tests[@]}" -v
+
+  llmgw:
+    name: LLM Gateway PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: llmgw_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app -d llmgw_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      LLMGW_TEST_DSN: postgresql://app:app@localhost:5432/llmgw_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go code generation
+        uses: ./.github/actions/setup-go-codegen
+
+      - name: Generate Go protocol code
+        run: make api-go conf
+
+      - name: Verify PostgreSQL extensions
+        run: |
+          docker exec -i "${{ job.services.postgres.id }}" \
+            psql -U app -d llmgw_test -v ON_ERROR_STOP=1 \
+            < scripts/ci/check_postgres_extensions.sql
+
+      - name: Run LLM Gateway integration tests
+        run: make test-integration-llmgw
