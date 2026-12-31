@@ -21173,3 +21173,40 @@ schema 漂移；不修改 active release，不触发模型调用。
   - 事件离开窗口后的 14:21，同一查询返回无数据，不再复用累计值；
 - Prometheus 全局 `query.lookback-delta=1m` 已生效，Dashboard 的所有
   PromQL 均可正常解析执行。
+
+## 625. 将业务趋势面板改为真正的滚动窗口计数
+
+**日期与范围**：2026-12-31。人工再次触发 `POLICY_QA` 后，Agent 工具调用面板
+看起来没有变化。只读核对确认业务账本记录正确，问题在于 Dashboard SQL 统计
+语义从“近 5 分钟滚动总数”变成了“每分钟事件数”。本次修正全部业务趋势查询。
+
+### 根因
+
+- 新流程在 14:29 只调用一次 `search_bound_policy`；上一轮解释在 14:26
+  调用过 3 个工具，因此 14:30 时正确的 5 分钟滚动总数应为：
+  `search_bound_policy=2`、另外两个工具各 `1`。
+- 原 SQL 按 `date_trunc('minute', completed_at)` 分组，只返回每分钟发生量。
+  新调用落在下一分钟后，最新点仍然只显示该分钟的一次，用户看不到窗口累计。
+- Provider Attempts、模型调用、token、费用、Run 状态、资格门禁和降级趋势
+  使用了同一模式，存在相同语义偏差。
+
+### 实现
+
+- 所有 PostgreSQL 趋势面板先通过 `generate_series` 生成每分钟评估时间点以及
+  当前时刻，再针对每个时间点查询完整滚动窗口：
+  - 5 分钟：Run 状态、Provider Attempts/异常、token、费用、Agent 工具与模型
+    调用、资格门禁；
+  - 30 分钟：失败原因 Top 10；
+  - 1 小时：Agent 降级。
+- Agent 工具调用、资格门禁和降级标题补充明确统计窗口。
+- Dashboard 配置回归要求所有 SQL 时间序列面板使用 `generate_series` 滚动
+  评估，不接受“按分钟事件数”替代滚动总数。
+
+### 验证
+
+- 在 14:30 的 5 分钟窗口内，SQL 正确返回
+  `search_bound_policy=2`、另两个工具各 `1`；
+- 14:26 调用超过窗口后，工具、模型调用与资格门禁的滚动值自然下降；
+- 最新流程的 Provider Attempts 5 分钟峰值正确累计为 `5`
+  （规划 1 + 解释 3 + 策略问答 1）；
+- `make obs-check compose-check` 与 Dashboard 配置回归通过。

@@ -535,7 +535,12 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 			target := panel.Targets[0]
 			if !target.RawQuery ||
 				target.Format != expected.format ||
-				!strings.Contains(target.RawSQL, expected.sqlTable) {
+				!strings.Contains(target.RawSQL, expected.sqlTable) ||
+				(expected.format == "time_series" &&
+					!strings.Contains(
+						target.RawSQL,
+						"generate_series",
+					)) {
 				t.Errorf(
 					"%s SQL target is invalid: %#v",
 					expected.label,
@@ -552,6 +557,13 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 	}
 	for _, panel := range dashboard.Panels {
 		switch panel.ID {
+		case 16:
+			if panel.Title != "Agent 工具调用（近 5 分钟）" {
+				t.Errorf(
+					"Agent tool calls title = %q",
+					panel.Title,
+				)
+			}
 		case 9:
 			if panel.Title != "LLM Provider Attempts（近 5 分钟）" {
 				t.Errorf(

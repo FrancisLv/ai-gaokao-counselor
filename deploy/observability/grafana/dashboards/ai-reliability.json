@@ -285,7 +285,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('minute', occurred_at) AS time, payload->>'to_state' AS metric, COUNT(*)::double precision AS value FROM run_event WHERE event_type='STATE_CHANGED' AND payload->>'to_state' IN ('SUCCEEDED','FAILED','CANCELLED','EXPIRED','STALE','BLOCKED') AND occurred_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), events AS (SELECT occurred_at AS event_time, payload->>'to_state' AS state FROM run_event WHERE event_type='STATE_CHANGED' AND payload->>'to_state' IN ('SUCCEEDED','FAILED','CANCELLED','EXPIRED','STALE','BLOCKED') AND occurred_at >= NOW() - INTERVAL '60 minutes'), groups AS (SELECT DISTINCT state FROM events) SELECT b.time, g.state AS metric, (SELECT COUNT(*) FROM events e WHERE e.state=g.state AND e.event_time > b.time - INTERVAL '5 minutes' AND e.event_time <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ]
     },
@@ -308,7 +308,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "WITH failures AS (SELECT date_trunc('minute', occurred_at) AS time, COALESCE(payload->>'terminal_reason', payload->>'to_state') AS metric, COUNT(*)::double precision AS value FROM run_event WHERE event_type='STATE_CHANGED' AND payload->>'to_state' IN ('FAILED','CANCELLED','EXPIRED','STALE','BLOCKED') AND occurred_at >= NOW() - INTERVAL '30 minutes' GROUP BY 1, 2), top_reasons AS (SELECT metric FROM failures GROUP BY metric ORDER BY SUM(value) DESC LIMIT 10) SELECT f.time, f.metric, f.value FROM failures f JOIN top_reasons t USING (metric) ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), events AS (SELECT occurred_at AS event_time, COALESCE(payload->>'terminal_reason', payload->>'to_state') AS reason FROM run_event WHERE event_type='STATE_CHANGED' AND payload->>'to_state' IN ('FAILED','CANCELLED','EXPIRED','STALE','BLOCKED') AND occurred_at >= NOW() - INTERVAL '85 minutes'), top_reasons AS (SELECT reason AS metric FROM events WHERE event_time > NOW() - INTERVAL '30 minutes' GROUP BY reason ORDER BY COUNT(*) DESC LIMIT 10) SELECT b.time, t.metric, (SELECT COUNT(*) FROM events e WHERE e.reason=t.metric AND e.event_time > b.time - INTERVAL '30 minutes' AND e.event_time <= b.time)::double precision AS value FROM bounds b CROSS JOIN top_reasons t ORDER BY 1, 2"
         }
       ]
     },
@@ -408,7 +408,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('minute', created_at) AS time, model_id || ' / ' || provider || ' / ' || status AS metric, COUNT(*)::double precision AS value FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), groups AS (SELECT DISTINCT model_id, provider, status FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '60 minutes') SELECT b.time, g.model_id || ' / ' || g.provider || ' / ' || g.status AS metric, (SELECT COUNT(*) FROM llm_provider_attempt a WHERE a.model_id=g.model_id AND a.provider=g.provider AND a.status=g.status AND a.created_at > b.time - INTERVAL '5 minutes' AND a.created_at <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ],
       "fieldConfig": {
@@ -439,7 +439,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('minute', created_at) AS time, status AS metric, COUNT(*)::double precision AS value FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' AND status <> 'SUCCEEDED' GROUP BY 1, 2 ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), groups AS (SELECT DISTINCT status FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '60 minutes' AND status <> 'SUCCEEDED') SELECT b.time, g.status AS metric, (SELECT COUNT(*) FROM llm_provider_attempt a WHERE a.status=g.status AND a.created_at > b.time - INTERVAL '5 minutes' AND a.created_at <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ]
     },
@@ -462,7 +462,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "WITH usage AS (SELECT created_at, 'input'::text AS metric, input_tokens AS value FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' AND input_tokens > 0 UNION ALL SELECT created_at, 'output'::text, output_tokens FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' AND output_tokens > 0) SELECT date_trunc('minute', created_at) AS time, metric, SUM(value)::double precision AS value FROM usage GROUP BY 1, 2 ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), usage AS (SELECT created_at AS event_time, 'input'::text AS metric, input_tokens AS token_count FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '60 minutes' AND input_tokens > 0 UNION ALL SELECT created_at, 'output'::text, output_tokens FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '60 minutes' AND output_tokens > 0), groups AS (SELECT DISTINCT metric FROM usage) SELECT b.time, g.metric, (SELECT COALESCE(SUM(u.token_count), 0) FROM usage u WHERE u.metric=g.metric AND u.event_time > b.time - INTERVAL '5 minutes' AND u.event_time <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ]
     },
@@ -485,7 +485,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('minute', created_at) AS time, SUM(cost_micro_usd)::double precision / 1000000.0 AS value FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' AND cost_micro_usd > 0 GROUP BY 1 ORDER BY 1"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), events AS (SELECT created_at AS event_time, cost_micro_usd FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '60 minutes' AND cost_micro_usd > 0) SELECT b.time, (SELECT COALESCE(SUM(e.cost_micro_usd), 0)::double precision / 1000000.0 FROM events e WHERE e.event_time > b.time - INTERVAL '5 minutes' AND e.event_time <= b.time) AS value FROM bounds b ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -570,7 +570,7 @@
     {
       "id": 16,
       "type": "timeseries",
-      "title": "Agent 工具调用",
+      "title": "Agent 工具调用（近 5 分钟）",
       "description": "近 5 分钟 Agent 工具调用终态次数，直接统计 PostgreSQL 工具幂等账本。",
       "gridPos": {
         "h": 8,
@@ -587,7 +587,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('minute', completed_at) AS time, tool_name || ' / ' || status AS metric, COUNT(*)::double precision AS value FROM run_tool_operation WHERE completed_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), groups AS (SELECT DISTINCT tool_name, status FROM run_tool_operation WHERE completed_at >= NOW() - INTERVAL '60 minutes') SELECT b.time, g.tool_name || ' / ' || g.status AS metric, (SELECT COUNT(*) FROM run_tool_operation t WHERE t.tool_name=g.tool_name AND t.status=g.status AND t.completed_at > b.time - INTERVAL '5 minutes' AND t.completed_at <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ]
     },
@@ -611,7 +611,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('minute', created_at) AS time, role || ' / ' || CASE WHEN cache_hit THEN 'CACHE_HIT' WHEN status='SUCCEEDED' THEN 'SUCCEEDED' WHEN status='PARTIAL_UNKNOWN' THEN 'FAILED' ELSE status END AS metric, COUNT(*)::double precision AS value FROM llm_logical_call WHERE created_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), calls AS (SELECT created_at AS event_time, role, CASE WHEN cache_hit THEN 'CACHE_HIT' WHEN status='SUCCEEDED' THEN 'SUCCEEDED' WHEN status='PARTIAL_UNKNOWN' THEN 'FAILED' ELSE status END AS status_label FROM llm_logical_call WHERE created_at >= NOW() - INTERVAL '60 minutes'), groups AS (SELECT DISTINCT role, status_label FROM calls) SELECT b.time, g.role || ' / ' || g.status_label AS metric, (SELECT COUNT(*) FROM calls c WHERE c.role=g.role AND c.status_label=g.status_label AND c.event_time > b.time - INTERVAL '5 minutes' AND c.event_time <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ],
       "fieldConfig": {
@@ -648,7 +648,7 @@
     {
       "id": 19,
       "type": "timeseries",
-      "title": "资格门禁结果",
+      "title": "资格门禁结果（近 5 分钟）",
       "description": "近 5 分钟每次资格评估的实际结果，直接统计 PostgreSQL 资格门禁审计记录。",
       "gridPos": {
         "h": 8,
@@ -665,14 +665,14 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('minute', evaluated_at) AS time, task_kind || ' / ' || status AS metric, COUNT(*)::double precision AS value FROM run_eligibility_gate_result WHERE evaluated_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), groups AS (SELECT DISTINCT task_kind, status FROM run_eligibility_gate_result WHERE evaluated_at >= NOW() - INTERVAL '60 minutes') SELECT b.time, g.task_kind || ' / ' || g.status AS metric, (SELECT COUNT(*) FROM run_eligibility_gate_result r WHERE r.task_kind=g.task_kind AND r.status=g.status AND r.evaluated_at > b.time - INTERVAL '5 minutes' AND r.evaluated_at <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ]
     },
     {
       "id": 20,
       "type": "timeseries",
-      "title": "Agent 降级",
+      "title": "Agent 降级（近 1 小时）",
       "description": "近 1 小时 Agent 降级结果，直接统计 PostgreSQL 正式结果中的真实降级记录。",
       "gridPos": {
         "h": 8,
@@ -689,7 +689,7 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('minute', rr.created_at) AS time, r.task_kind || ' / ' || (rr.payload->>'degradation_reason') AS metric, COUNT(*)::double precision AS value FROM run_result rr JOIN run r ON r.run_id=rr.run_id WHERE rr.created_at >= NOW() - INTERVAL '1 hour' AND rr.payload->>'degraded'='true' AND COALESCE(rr.payload->>'degradation_reason','') <> '' GROUP BY 1, 2 ORDER BY 1, 2"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), events AS (SELECT rr.created_at AS event_time, r.task_kind, rr.payload->>'degradation_reason' AS reason FROM run_result rr JOIN run r ON r.run_id=rr.run_id WHERE rr.created_at >= NOW() - INTERVAL '115 minutes' AND rr.payload->>'degraded'='true' AND COALESCE(rr.payload->>'degradation_reason','') <> ''), groups AS (SELECT DISTINCT task_kind, reason FROM events) SELECT b.time, g.task_kind || ' / ' || g.reason AS metric, (SELECT COUNT(*) FROM events e WHERE e.task_kind=g.task_kind AND e.reason=g.reason AND e.event_time > b.time - INTERVAL '1 hour' AND e.event_time <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ]
     }
