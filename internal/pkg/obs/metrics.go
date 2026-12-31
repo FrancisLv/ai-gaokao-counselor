@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -30,6 +31,7 @@ const (
 	MetricLLMBudgetRejections      = "llm_budget_rejections_total"
 	MetricLLMReconciliationPending = "llm_reconciliation_pending"
 	MetricEligibilityGateResults   = "eligibility_gate_results_total"
+	MetricServiceProcessStartTime  = "service_process_start_time_seconds"
 )
 
 var (
@@ -65,6 +67,7 @@ type RuntimeMetrics struct {
 	llmBudgetRejections      metric.Int64Counter
 	llmReconciliationPending metric.Int64Gauge
 	eligibilityGateResults   metric.Int64Counter
+	serviceProcessStartTime  metric.Float64ObservableGauge
 
 	reconciliationMu     sync.Mutex
 	reconciliationCounts map[string]int64
@@ -78,7 +81,7 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 			histogramBuckets...,
 		),
 	}
-	return &RuntimeMetrics{
+	runtime := &RuntimeMetrics{
 		runSubmitted: int64Counter(
 			meter,
 			MetricRunSubmitted,
@@ -161,6 +164,32 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 		),
 		reconciliationCounts: map[string]int64{},
 	}
+	runtime.serviceProcessStartTime = float64ObservableGauge(
+		meter,
+		MetricServiceProcessStartTime,
+		metric.WithUnit("s"),
+		metric.WithDescription("service process start time"),
+	)
+	if runtime.serviceProcessStartTime != nil {
+		startedAt := float64(time.Now().UnixNano()) / float64(time.Second)
+		_, err := meter.RegisterCallback(
+			func(
+				ctx context.Context,
+				observer metric.Observer,
+			) error {
+				observer.ObserveFloat64(
+					runtime.serviceProcessStartTime,
+					startedAt,
+				)
+				return nil
+			},
+			runtime.serviceProcessStartTime,
+		)
+		if err != nil {
+			otel.Handle(err)
+		}
+	}
+	return runtime
 }
 
 // DefaultMetrics returns the process-wide runtime metrics installed by Init.
@@ -580,6 +609,19 @@ func float64Histogram(
 	options ...metric.Float64HistogramOption,
 ) metric.Float64Histogram {
 	instrument, err := meter.Float64Histogram(name, options...)
+	if err != nil {
+		otel.Handle(err)
+		return nil
+	}
+	return instrument
+}
+
+func float64ObservableGauge(
+	meter metric.Meter,
+	name string,
+	options ...metric.Float64ObservableGaugeOption,
+) metric.Float64ObservableGauge {
+	instrument, err := meter.Float64ObservableGauge(name, options...)
 	if err != nil {
 		otel.Handle(err)
 		return nil

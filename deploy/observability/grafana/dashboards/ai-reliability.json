@@ -158,7 +158,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.95, sum by (le) (increase(run_queue_wait_seconds_bucket[5m]))) > -1)"
+          "expr": "(histogram_quantile(0.95, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or (run_queue_wait_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)"
         }
       ],
       "options": {
@@ -221,7 +221,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.95, sum by (le) (increase(run_active_execution_seconds_bucket[5m]))) > -1)"
+          "expr": "(histogram_quantile(0.95, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or (run_active_execution_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)"
         }
       ],
       "options": {
@@ -329,17 +329,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.50, sum by (le) (increase(run_queue_wait_seconds_bucket[5m]))) > -1)",
+          "expr": "(histogram_quantile(0.50, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or (run_queue_wait_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)",
           "legendFormat": "P50"
         },
         {
           "refId": "B",
-          "expr": "(histogram_quantile(0.95, sum by (le) (increase(run_queue_wait_seconds_bucket[5m]))) > -1)",
+          "expr": "(histogram_quantile(0.95, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or (run_queue_wait_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)",
           "legendFormat": "P95"
         },
         {
           "refId": "C",
-          "expr": "(histogram_quantile(0.99, sum by (le) (increase(run_queue_wait_seconds_bucket[5m]))) > -1)",
+          "expr": "(histogram_quantile(0.99, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or (run_queue_wait_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)",
           "legendFormat": "P99"
         }
       ],
@@ -367,17 +367,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.50, sum by (le) (increase(run_active_execution_seconds_bucket[5m]))) > -1)",
+          "expr": "(histogram_quantile(0.50, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or (run_active_execution_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)",
           "legendFormat": "P50"
         },
         {
           "refId": "B",
-          "expr": "(histogram_quantile(0.95, sum by (le) (increase(run_active_execution_seconds_bucket[5m]))) > -1)",
+          "expr": "(histogram_quantile(0.95, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or (run_active_execution_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)",
           "legendFormat": "P95"
         },
         {
           "refId": "C",
-          "expr": "(histogram_quantile(0.99, sum by (le) (increase(run_active_execution_seconds_bucket[5m]))) > -1)",
+          "expr": "(histogram_quantile(0.99, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or (run_active_execution_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)",
           "legendFormat": "P99"
         }
       ],
@@ -512,7 +512,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (reason) (increase(llm_budget_rejections_total[1h]))",
+          "expr": "sum by (reason) ((increase(llm_budget_rejections_total[1h]) and llm_budget_rejections_total offset 1h) or (llm_budget_rejections_total and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))",
           "legendFormat": "{{reason}}"
         }
       ]
@@ -556,7 +556,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.95, sum by (le, node_name) (increase(agent_node_duration_seconds_bucket[5m]))) > -1)",
+          "expr": "(histogram_quantile(0.95, sum by (le, node_name) ((increase(agent_node_duration_seconds_bucket[5m]) and agent_node_duration_seconds_bucket offset 5m) or (agent_node_duration_seconds_bucket and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))) > -1)",
           "legendFormat": "{{node_name}}"
         }
       ],
@@ -640,7 +640,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (graph_name, reason) (increase(agent_recovery_total[1h]))",
+          "expr": "sum by (graph_name, reason) ((increase(agent_recovery_total[1h]) and agent_recovery_total offset 1h) or (agent_recovery_total and on (service_instance_id) (time() - service_process_start_time_seconds < 604800)))",
           "legendFormat": "{{graph_name}} / {{reason}}"
         }
       ]

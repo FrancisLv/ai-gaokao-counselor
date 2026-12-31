@@ -4,8 +4,10 @@ from __future__ import annotations
 import math
 import re
 import threading
+import time
 
 from opentelemetry import metrics
+from opentelemetry.metrics import Observation
 
 
 METRIC_OTHER = "other"
@@ -27,6 +29,9 @@ LLM_PROVIDER_TOKENS_TOTAL = "llm_provider_tokens_total"
 LLM_BUDGET_REJECTIONS_TOTAL = "llm_budget_rejections_total"
 LLM_RECONCILIATION_PENDING = "llm_reconciliation_pending"
 ELIGIBILITY_GATE_RESULTS_TOTAL = "eligibility_gate_results_total"
+SERVICE_PROCESS_START_TIME_SECONDS = (
+    "service_process_start_time_seconds"
+)
 
 HISTOGRAM_BUCKETS = (
     0.1,
@@ -161,6 +166,19 @@ _ELIGIBILITY_STATUSES = frozenset({
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 _METER = metrics.get_meter("ai-gaokao-counselor")
+_PROCESS_START_TIME_SECONDS = time.time()
+
+
+def _observe_process_start_time(_options):
+    yield Observation(_PROCESS_START_TIME_SECONDS)
+
+
+_SERVICE_PROCESS_START_TIME = _METER.create_observable_gauge(
+    SERVICE_PROCESS_START_TIME_SECONDS,
+    callbacks=[_observe_process_start_time],
+    unit="s",
+    description="service process start time",
+)
 _RUN_SUBMITTED = _METER.create_counter(
     RUN_SUBMITTED_TOTAL,
     description="accepted runs",

@@ -17,6 +17,7 @@ type composePresenceDocument struct {
 type composeOverlayDocument struct {
 	Services map[string]struct {
 		Image       string            `yaml:"image"`
+		Command     []string          `yaml:"command"`
 		Environment map[string]string `yaml:"environment"`
 		Ports       []string          `yaml:"ports"`
 		Volumes     []string          `yaml:"volumes"`
@@ -237,6 +238,19 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 	if !collectorTarget {
 		t.Fatal("Prometheus does not scrape otel-collector:8889")
 	}
+	prometheusService, exists := overlay.Services["prometheus"]
+	if !exists {
+		t.Fatal("observability overlay lacks prometheus")
+	}
+	if !contains(
+		prometheusService.Command,
+		"--query.lookback-delta=1m",
+	) {
+		t.Fatalf(
+			"Prometheus must bound offset lookback: %#v",
+			prometheusService.Command,
+		)
+	}
 
 	datasources := readYAMLFile[datasourceDocument](
 		t,
@@ -370,15 +384,15 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 				)
 			}
 			if strings.Contains(target.Expression, "increase(") &&
-				strings.Contains(target.Expression, " offset ") {
+				(!strings.Contains(
+					target.Expression,
+					"service_process_start_time_seconds",
+				) || !strings.Contains(
+					target.Expression,
+					"604800",
+				)) {
 				t.Errorf(
-					"dashboard panel %q uses a cumulative offset fallback",
-					panel.Title,
-				)
-			}
-			if strings.Contains(target.Expression, ") or ") {
-				t.Errorf(
-					"dashboard panel %q falls back to a cumulative counter",
+					"dashboard panel %q has an unguarded first-sample window",
 					panel.Title,
 				)
 			}
@@ -409,6 +423,7 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 		MetricAgentRecovery,
 		MetricLLMBudgetRejections,
 		MetricLLMReconciliationPending,
+		MetricServiceProcessStartTime,
 	} {
 		if !strings.Contains(queryText, metricName) {
 			t.Errorf(

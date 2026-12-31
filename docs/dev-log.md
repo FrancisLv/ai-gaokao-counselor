@@ -21133,3 +21133,43 @@ schema 漂移；不修改 active release，不触发模型调用。
   无累计回退和无样本 `NaN`；
 - 当前验收库的待对账面板 11 条与数据库真实 `PENDING_RECONCILIATION`
   记录一致，均为历史未对账事项。
+
+## 624. 修复服务重启后首个窗口的耗时指标为空
+
+**日期与范围**：2026-12-31。人工触发新一轮
+`GENERATE_PLAN + EXPLAIN_RESULT` 后，PostgreSQL 账本面板正确，但队列等待、
+主动执行和 Agent 节点 P95 全部为空。本次修复进程重启后首个窗口的 histogram
+基线问题；不修改业务结果或 active release。
+
+### 根因与实现
+
+- Collector 重启后，Prometheus 对当前 histogram 首次观察到的已经是累计
+  `count/count=1`，没有更早基线样本；`increase()` 将其视为已有 counter，
+  返回 0，`histogram_quantile` 因此被过滤为空。
+- 若直接回退到当前累计 histogram，又会重现旧问题：进程若已运行很久，
+  累计值包含窗口外样本，会放大计数。
+- Go 与 Python 服务新增可观察 gauge
+  `service_process_start_time_seconds`，每次指标采集持续报告进程启动时间。
+- Prometheus 窗口查询改为双分支：
+  - 存在窗口起点样本：使用 `increase(metric[窗口])`；
+  - 起点样本不存在且进程年龄小于 Collector `168h` 保留期：说明该进程的
+    旧事件不可能已因过期丢失，可使用当前累计 counter/histogram；
+  - 进程超过保留期或无法证明：不回退，显示无数据。
+- Prometheus 的全局 `query.lookback-delta` 从默认 `5m` 收紧为 `1m`，
+  避免 `metric offset 5m` 误命中窗口内的新样本、产生 0 并遮蔽回退分支。
+- 该判断按 `service_instance_id` 关联，仍然不使用 `metric offset`，也不会
+  在长时间空闲后把历史累计值误当成窗口增量。
+
+### 验证
+
+- 新增 Python/Go 指标契约回归，确认进程启动时间 gauge 在所有服务中输出；
+- Dashboard 配置回归确认所有 `increase()` 查询都包含进程启动时间保护；
+- 当前新流程的数据库精确值为：
+  - 队列等待：`GENERATE_PLAN=0.1119s`、`EXPLAIN_RESULT=0.3116s`；
+  - 主动执行：`GENERATE_PLAN=14.7793s`、`EXPLAIN_RESULT=13.4179s`；
+- 四个服务均已输出带 `service_instance_id` 的进程启动时间 gauge；
+- 历史时间点回放验证：
+  - 事件仍在 5 分钟窗口内的 14:17，队列等待 P95 返回 `0.39s`；
+  - 事件离开窗口后的 14:21，同一查询返回无数据，不再复用累计值；
+- Prometheus 全局 `query.lookback-delta=1m` 已生效，Dashboard 的所有
+  PromQL 均可正常解析执行。

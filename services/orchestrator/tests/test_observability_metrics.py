@@ -211,6 +211,7 @@ class RuntimeMetricsTests(unittest.TestCase):
                 runtime_metrics.LLM_BUDGET_REJECTIONS_TOTAL,
                 runtime_metrics.LLM_RECONCILIATION_PENDING,
                 runtime_metrics.ELIGIBILITY_GATE_RESULTS_TOTAL,
+                runtime_metrics.SERVICE_PROCESS_START_TIME_SECONDS,
             },
         )
 

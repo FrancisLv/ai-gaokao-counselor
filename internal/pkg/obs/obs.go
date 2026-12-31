@@ -245,6 +245,10 @@ func Init(
 	if strings.TrimSpace(serviceName) == "" {
 		serviceName = "unknown_service"
 	}
+	resolvedServiceName := strings.TrimSpace(serviceName)
+	serviceInstanceID := resolvedServiceName + "-" +
+		strconv.Itoa(os.Getpid()) + "-" +
+		strconv.FormatInt(time.Now().UnixNano(), 10)
 
 	res, err := resource.New(
 		ctx,
@@ -253,7 +257,11 @@ func Init(
 		resource.WithAttributes(
 			attribute.String(
 				"service.name",
-				strings.TrimSpace(serviceName),
+				resolvedServiceName,
+			),
+			attribute.String(
+				"service.instance.id",
+				serviceInstanceID,
 			),
 		),
 	)

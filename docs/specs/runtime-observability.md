@@ -165,6 +165,7 @@ run.otel_trace_sampled            BOOLEAN NULL
 | `llm_budget_rejections_total` | Counter | `reason` | 预算拒绝和耗尽 |
 | `llm_reconciliation_pending` | Gauge | `reason` | 待对账数量 |
 | `eligibility_gate_results_total` | Counter | `task_kind,status` | 每次资格门禁的真实结果；有效状态为 `COMPLETE/PARTIAL/BLOCKED`，`ERROR/UNKNOWN` 仅用于无效或不可用结果 |
+| `service_process_start_time_seconds` | Observable Gauge | 无业务标签 | 当前服务进程启动时间，用于判断进程生命周期是否完全落在查询窗口内 |
 
 ### 5.2 基数与更新规则
 
@@ -206,10 +207,16 @@ Dashboard 的业务计数与结果以 PostgreSQL 权威账本为准，通过独�
 `GRAFANA_POSTGRES_*` 注入专用只读账号。
 
 Prometheus 继续负责耗时分布、P50/P95/P99、预算拒绝、worker 接管、待对账
-gauge，以及后续实时趋势。窗口查询只能使用窗口内的样本增量，例如
-`increase(metric[5m])`；禁止使用“窗口增量 or 当前累计值”的回退查询，
-因为空闲断档时它会输出进程启动以来的累计总量。
-缺少窗口样本时显示 0/无数据，而不是错误地放大计数。
+gauge，以及后续实时趋势。窗口查询在存在窗口起点样本时使用
+`increase(metric[窗口])`；起点样本不存在时，只有
+`service_process_start_time_seconds` 证明进程年龄小于 Collector 的
+`168h` 保留期，才允许回退到该进程的当前累计值。该情况下旧事件不可能
+因过期被隐藏，累计值等同于窗口内事件。进程超过保留期或无法证明时必须
+显示 0/无数据。禁止无条件使用“窗口增量 or 当前累计值”，因为空闲断档
+时它会输出进程启动以来的累计总量。
+Prometheus 的 `query.lookback-delta` 固定为 `1m`，不得继续使用默认
+`5m`；否则 `metric offset 5m` 会把窗口内的旧样本误当作窗口起点，
+遮蔽首个活动窗口的回退逻辑。
 
 顶部 stat 面板只展示最终数值，不展示迷你趋势图或重复查询标签。成功率按
 0–100 的值域显式着色；队列等待和主动执行 P95 必须说明统计窗口，并明确标注

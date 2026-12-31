@@ -202,6 +202,7 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		MetricLLMBudgetRejections,
 		MetricLLMReconciliationPending,
 		MetricEligibilityGateResults,
+		MetricServiceProcessStartTime,
 	} {
 		if !seen[name] {
 			t.Errorf("missing metric %q", name)
