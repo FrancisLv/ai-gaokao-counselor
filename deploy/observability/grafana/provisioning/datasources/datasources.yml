@@ -15,3 +15,17 @@ datasources:
     access: proxy
     url: http://jaeger:16686
     editable: false
+
+  - name: Application PostgreSQL
+    uid: application-postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: $GRAFANA_POSTGRES_HOST:$GRAFANA_POSTGRES_PORT
+    database: $GRAFANA_POSTGRES_DB
+    user: $GRAFANA_POSTGRES_USER
+    secureJsonData:
+      password: $GRAFANA_POSTGRES_PASSWORD
+    jsonData:
+      sslmode: $GRAFANA_POSTGRES_SSLMODE
+      postgresVersion: 1600
+    editable: false

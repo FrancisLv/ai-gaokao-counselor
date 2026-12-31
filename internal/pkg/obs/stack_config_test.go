@@ -20,6 +20,9 @@ type composeOverlayDocument struct {
 		Environment map[string]string `yaml:"environment"`
 		Ports       []string          `yaml:"ports"`
 		Volumes     []string          `yaml:"volumes"`
+		DependsOn   map[string]struct {
+			Condition string `yaml:"condition"`
+		} `yaml:"depends_on"`
 	} `yaml:"services"`
 	Volumes map[string]any `yaml:"volumes"`
 }
@@ -49,10 +52,14 @@ type prometheusDocument struct {
 
 type datasourceDocument struct {
 	Datasources []struct {
-		Name string `yaml:"name"`
-		UID  string `yaml:"uid"`
-		Type string `yaml:"type"`
-		URL  string `yaml:"url"`
+		Name           string            `yaml:"name"`
+		UID            string            `yaml:"uid"`
+		Type           string            `yaml:"type"`
+		URL            string            `yaml:"url"`
+		Database       string            `yaml:"database"`
+		User           string            `yaml:"user"`
+		JSONData       map[string]any    `yaml:"jsonData"`
+		SecureJSONData map[string]string `yaml:"secureJsonData"`
 	} `yaml:"datasources"`
 }
 
@@ -71,14 +78,25 @@ type dashboardDocument struct {
 		URL string `json:"url"`
 	} `json:"links"`
 	Panels []struct {
-		ID          int            `json:"id"`
-		Title       string         `json:"title"`
-		Description string         `json:"description"`
+		ID          int    `json:"id"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		Datasource  struct {
+			Type string `json:"type"`
+			UID  string `json:"uid"`
+		} `json:"datasource"`
 		Options     map[string]any `json:"options"`
 		FieldConfig struct {
 			Defaults map[string]any `json:"defaults"`
 		} `json:"fieldConfig"`
 		Targets []struct {
+			Datasource struct {
+				Type string `json:"type"`
+				UID  string `json:"uid"`
+			} `json:"datasource"`
+			Format       string `json:"format"`
+			RawQuery     bool   `json:"rawQuery"`
+			RawSQL       string `json:"rawSql"`
 			Expression   string `json:"expr"`
 			LegendFormat string `json:"legendFormat"`
 		} `json:"targets"`
@@ -235,7 +253,8 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 	provisioned := map[string]bool{}
 	for _, datasource := range datasources.Datasources {
 		provisioned[datasource.UID] = true
-		if !strings.HasPrefix(datasource.URL, "http://") {
+		if datasource.UID != "application-postgres" &&
+			!strings.HasPrefix(datasource.URL, "http://") {
 			t.Fatalf(
 				"datasource %s has invalid URL %q",
 				datasource.Name,
@@ -245,6 +264,59 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 	}
 	if !provisioned["prometheus"] || !provisioned["jaeger"] {
 		t.Fatalf("provisioned datasources = %#v", provisioned)
+	}
+	var applicationPostgres bool
+	for _, datasource := range datasources.Datasources {
+		if datasource.UID != "application-postgres" {
+			continue
+		}
+		applicationPostgres = true
+		if datasource.Type != "grafana-postgresql-datasource" ||
+			datasource.URL !=
+				"$GRAFANA_POSTGRES_HOST:$GRAFANA_POSTGRES_PORT" ||
+			datasource.Database != "$GRAFANA_POSTGRES_DB" ||
+			datasource.User != "$GRAFANA_POSTGRES_USER" ||
+			datasource.SecureJSONData["password"] !=
+				"$GRAFANA_POSTGRES_PASSWORD" ||
+			datasource.JSONData["sslmode"] !=
+				"$GRAFANA_POSTGRES_SSLMODE" {
+			t.Fatalf(
+				"application PostgreSQL datasource is invalid: %#v",
+				datasource,
+			)
+		}
+	}
+	if !applicationPostgres {
+		t.Fatal("Grafana lacks application-postgres datasource")
+	}
+	grafanaService, exists := overlay.Services["grafana"]
+	if !exists {
+		t.Fatal("observability overlay lacks grafana")
+	}
+	for key, expected := range map[string]string{
+		"GRAFANA_POSTGRES_HOST":     "${GRAFANA_POSTGRES_HOST:-postgres}",
+		"GRAFANA_POSTGRES_PORT":     "${GRAFANA_POSTGRES_PORT:-5432}",
+		"GRAFANA_POSTGRES_DB":       "${GRAFANA_POSTGRES_DB:-gaokao}",
+		"GRAFANA_POSTGRES_USER":     "${GRAFANA_POSTGRES_USER:-app}",
+		"GRAFANA_POSTGRES_PASSWORD": "${GRAFANA_POSTGRES_PASSWORD:-app}",
+		"GRAFANA_POSTGRES_SSLMODE":  "${GRAFANA_POSTGRES_SSLMODE:-disable}",
+	} {
+		if grafanaService.Environment[key] != expected {
+			t.Errorf(
+				"Grafana environment %s = %q, want %q",
+				key,
+				grafanaService.Environment[key],
+				expected,
+			)
+		}
+	}
+	postgresDependency, exists :=
+		grafanaService.DependsOn["postgres"]
+	if !exists || postgresDependency.Condition != "service_healthy" {
+		t.Errorf(
+			"Grafana must wait for healthy postgres: %#v",
+			grafanaService.DependsOn,
+		)
 	}
 	dashboardProvisioning :=
 		readYAMLFile[dashboardProvisioningDocument](
@@ -293,36 +365,50 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 			expressions.WriteByte('\n')
 			if strings.Contains(target.Expression, "rate(") {
 				t.Errorf(
-					"dashboard panel %q uses rate() without a first-sample fallback",
+					"dashboard panel %q uses unsupported rate()",
 					panel.Title,
 				)
 			}
 			if strings.Contains(target.Expression, "increase(") &&
-				!strings.Contains(target.Expression, " offset ") {
+				strings.Contains(target.Expression, " offset ") {
 				t.Errorf(
-					"dashboard panel %q uses increase() without a first-sample fallback",
+					"dashboard panel %q uses a cumulative offset fallback",
+					panel.Title,
+				)
+			}
+			if strings.Contains(target.Expression, ") or ") {
+				t.Errorf(
+					"dashboard panel %q falls back to a cumulative counter",
 					panel.Title,
 				)
 			}
 		}
 	}
+	for _, panel := range dashboard.Panels {
+		switch panel.ID {
+		case 3, 4, 7, 8, 15:
+			for _, target := range panel.Targets {
+				if !strings.Contains(
+					target.Expression,
+					"> -1",
+				) {
+					t.Errorf(
+						"quantile panel %q does not filter NaN: %q",
+						panel.Title,
+						target.Expression,
+					)
+				}
+			}
+		}
+	}
 	queryText := expressions.String()
 	for _, metricName := range []string{
-		MetricRunSubmitted,
-		MetricRunTerminal,
 		MetricRunQueueWait + "_bucket",
 		MetricRunActiveExecution + "_bucket",
 		MetricAgentNodeDuration + "_bucket",
-		MetricAgentToolCalls,
-		MetricAgentModelCalls,
 		MetricAgentRecovery,
-		MetricAgentDegraded,
-		MetricLLMProviderAttempts,
-		MetricLLMProviderTokens,
-		MetricLLMProviderCostMicroUSD,
 		MetricLLMBudgetRejections,
 		MetricLLMReconciliationPending,
-		MetricEligibilityGateResults,
 	} {
 		if !strings.Contains(queryText, metricName) {
 			t.Errorf(
@@ -332,19 +418,82 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 		}
 	}
 	for _, expected := range []struct {
-		id     int
-		label  string
-		metric string
+		id       int
+		label    string
+		sqlTable string
+		format   string
 	}{
 		{
-			id:     9,
-			label:  "LLM Provider Attempts",
-			metric: MetricLLMProviderAttempts,
+			id:       1,
+			label:    "Run total",
+			sqlTable: "FROM run",
+			format:   "table",
 		},
 		{
-			id:     17,
-			label:  "Agent 模型逻辑调用",
-			metric: MetricAgentModelCalls,
+			id:       2,
+			label:    "Run success rate",
+			sqlTable: "FROM run_event",
+			format:   "table",
+		},
+		{
+			id:       5,
+			label:    "Run state trend",
+			sqlTable: "FROM run_event",
+			format:   "time_series",
+		},
+		{
+			id:       6,
+			label:    "Failure reasons",
+			sqlTable: "FROM run_event",
+			format:   "time_series",
+		},
+		{
+			id:       9,
+			label:    "LLM Provider Attempts",
+			sqlTable: "FROM llm_provider_attempt",
+			format:   "time_series",
+		},
+		{
+			id:       10,
+			label:    "Provider failures",
+			sqlTable: "FROM llm_provider_attempt",
+			format:   "time_series",
+		},
+		{
+			id:       11,
+			label:    "Token trend",
+			sqlTable: "FROM llm_provider_attempt",
+			format:   "time_series",
+		},
+		{
+			id:       12,
+			label:    "Provider cost",
+			sqlTable: "FROM llm_provider_attempt",
+			format:   "time_series",
+		},
+		{
+			id:       16,
+			label:    "Agent tool calls",
+			sqlTable: "FROM run_tool_operation",
+			format:   "time_series",
+		},
+		{
+			id:       17,
+			label:    "Agent model calls",
+			sqlTable: "FROM llm_logical_call",
+			format:   "time_series",
+		},
+		{
+			id:       19,
+			label:    "Eligibility gate",
+			sqlTable: "FROM run_eligibility_gate_result",
+			format:   "time_series",
+		},
+		{
+			id:       20,
+			label:    "Agent degradation",
+			sqlTable: "FROM run_result",
+			format:   "time_series",
 		},
 	} {
 		found := false
@@ -353,11 +502,11 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 				continue
 			}
 			found = true
-			if !strings.Contains(panel.Title, "近 5 分钟估算") {
+			if panel.Datasource.UID != "application-postgres" {
 				t.Errorf(
-					"%s panel title must identify the estimated window: %q",
+					"%s panel datasource = %q, want application-postgres",
 					expected.label,
-					panel.Title,
+					panel.Datasource.UID,
 				)
 			}
 			if len(panel.Targets) != 1 {
@@ -368,31 +517,14 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 				)
 				continue
 			}
-			expression := strings.TrimSpace(
-				panel.Targets[0].Expression,
-			)
-			if !strings.HasPrefix(expression, "round(") ||
-				!strings.Contains(expression, expected.metric) {
+			target := panel.Targets[0]
+			if !target.RawQuery ||
+				target.Format != expected.format ||
+				!strings.Contains(target.RawSQL, expected.sqlTable) {
 				t.Errorf(
-					"%s expression must round the estimated count: %q",
+					"%s SQL target is invalid: %#v",
 					expected.label,
-					expression,
-				)
-			}
-			if panel.FieldConfig.Defaults["unit"] != "short" ||
-				panel.FieldConfig.Defaults["decimals"] != float64(0) {
-				t.Errorf(
-					"%s must display integer counts: %#v",
-					expected.label,
-					panel.FieldConfig.Defaults,
-				)
-			}
-			if !strings.Contains(panel.Description, "近 5 分钟") ||
-				!strings.Contains(panel.Description, "四舍五入") {
-				t.Errorf(
-					"%s description is incomplete: %q",
-					expected.label,
-					panel.Description,
+					target,
 				)
 			}
 		}
@@ -401,6 +533,24 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 				"dashboard lacks %s panel",
 				expected.label,
 			)
+		}
+	}
+	for _, panel := range dashboard.Panels {
+		switch panel.ID {
+		case 9:
+			if panel.Title != "LLM Provider Attempts（近 5 分钟）" {
+				t.Errorf(
+					"Provider Attempts title = %q",
+					panel.Title,
+				)
+			}
+		case 17:
+			if panel.Title != "Agent 模型逻辑调用（近 5 分钟）" {
+				t.Errorf(
+					"Agent model calls title = %q",
+					panel.Title,
+				)
+			}
 		}
 	}
 	topPanels := map[int]bool{}
@@ -486,6 +636,20 @@ func assertCollectorContract(
 		if _, exists := config.Exporters[exporter]; !exists {
 			t.Fatalf("collector missing exporter %q", exporter)
 		}
+	}
+	prometheusExporter, ok :=
+		config.Exporters["prometheus"].(map[string]any)
+	if !ok {
+		t.Fatalf(
+			"prometheus exporter has invalid config: %#v",
+			config.Exporters["prometheus"],
+		)
+	}
+	if prometheusExporter["metric_expiration"] != "168h" {
+		t.Fatalf(
+			"prometheus metric_expiration = %#v, want 168h",
+			prometheusExporter["metric_expiration"],
+		)
 	}
 	_, hasLangfuse := config.Exporters["otlphttp/langfuse"]
 	if hasLangfuse != withLangfuse {

@@ -78,6 +78,12 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GRAFANA_POSTGRES_HOST: ${GRAFANA_POSTGRES_HOST:-postgres}
+      GRAFANA_POSTGRES_PORT: ${GRAFANA_POSTGRES_PORT:-5432}
+      GRAFANA_POSTGRES_DB: ${GRAFANA_POSTGRES_DB:-gaokao}
+      GRAFANA_POSTGRES_USER: ${GRAFANA_POSTGRES_USER:-app}
+      GRAFANA_POSTGRES_PASSWORD: ${GRAFANA_POSTGRES_PASSWORD:-app}
+      GRAFANA_POSTGRES_SSLMODE: ${GRAFANA_POSTGRES_SSLMODE:-disable}
     ports:
       - "3000:3000"
     volumes:
@@ -86,6 +92,8 @@ services:
       - "./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro"
       - observability-grafana:/var/lib/grafana
     depends_on:
+      postgres:
+        condition: service_healthy
       prometheus:
         condition: service_started
       jaeger:

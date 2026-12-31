@@ -21080,3 +21080,56 @@ schema 漂移；不修改 active release，不触发模型调用。
 - `go test ./internal/pkg/obs -run TestObservabilityStackConfiguration` 通过；
 - `make obs-check compose-check` 通过；
 - Grafana provisioning 自动刷新后，面板按整数展示，原始 counter 不变。
+
+## 623. 修复空闲后窗口计数被累计值放大
+
+**日期与范围**：2026-12-31。复核一轮 `GENERATE_PLAN + EXPLAIN_RESULT`
+后发现，Dashboard 多数 5 分钟/1 小时面板把服务启动以来的累计 counter
+当成窗口增量，数量约为真实值的两倍。本次修正指标保留、窗口 PromQL 和业务
+面板数据源；不修改 active release，不调用真实付费模型。
+
+### 根因
+
+- Collector Prometheus exporter 的 `metric_expiration` 默认只有 5 分钟。
+  服务空闲后序列被删除，窗口查询的 `metric offset 5m/1h` 找不到起点；
+  随后的 `or metric` 回退返回进程生命周期累计值，导致 Run、模型调用、
+  Provider Attempts、token、费用、工具和节点样本被放大。
+- 业务账本本来已经是更可靠的精确事实来源，但 Dashboard 仍从低基数 counter
+  反推离散次数，既不精确，也会受进程重启和空闲断档影响。
+- 无样本的 histogram 分位查询会返回 `NaN`，不应作为数值展示。
+- 资格门禁此前只写 Prometheus counter，没有可由 Dashboard 精确查询的持久化
+  事件记录。
+
+### 实现
+
+- Collector 的 `metric_expiration` 调整为 `168h`，保证正常空闲期间
+  counter/histogram 序列持续存在；仍保留 Prometheus 对耗时、P50/P95/P99、
+  预算拒绝、worker 接管和待对账 gauge 的采集。
+- 删除全部 `(increase(...) and metric offset ...) or metric` 累计回退；
+  窗口查询只基于窗口内样本，无样本时显示 0/无数据。histogram 结果增加
+  `> -1` 过滤，避免 `NaN` 进入 UI。
+- Grafana 新增由环境变量配置的 `application-postgres` 数据源。以下业务面板
+  直接查询 PostgreSQL 权威账本：
+  - Run 总数、成功率、终态趋势和失败原因：`run`、`run_event`；
+  - Provider Attempts、异常状态、token 与费用：
+    `llm_provider_attempt`；
+  - Agent 模型逻辑调用：`llm_logical_call`；
+  - 工具调用：`run_tool_operation`；
+  - Agent 降级：`run_result`；
+  - 资格门禁结果：`run_eligibility_gate_result`。
+- 新增 `161_run_eligibility_gate_results.sql`，每次资格评估在响应后追加
+  `task_kind/status/evaluated_at`；保留现有 Prometheus 低基数 counter。
+- 更新 Dashboard 配置回归：业务面板必须使用 `application-postgres` 原始
+  SQL，Prometheus 窗口查询不得包含累计回退，Collector 必须保留 168 小时。
+
+### 验证
+
+- `make build && make check test` 全部通过；
+- `PY=... make py-check py-test` 通过，838 项执行、51 项按设计跳过；
+- 真实 PostgreSQL 资格门禁测试确认 `run_eligibility_gate_result` 写入；
+- Grafana PostgreSQL 数据源健康检查返回 `Database Connection OK`；
+- 12 个 SQL 面板经 Grafana `/api/ds/query` 全部返回 HTTP 200；
+- 剩余 8 个 Prometheus 面板查询在真实 Prometheus 中全部解析执行成功，
+  无累计回退和无样本 `NaN`；
+- 当前验收库的待对账面板 11 条与数据库真实 `PENDING_RECONCILIATION`
+  记录一致，均为历史未对账事项。

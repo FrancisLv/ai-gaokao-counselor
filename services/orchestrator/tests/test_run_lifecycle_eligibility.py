@@ -406,6 +406,28 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
             if section["section_key"] == "candidate:U001|01"
         )
         self.assertIn("67%", candidate["body"])
+        conn = await self._connect()
+        try:
+            gate_results = await (
+                await conn.execute(
+                    """
+                    SELECT task_kind, status
+                    FROM run_eligibility_gate_result
+                    WHERE run_id = %s
+                    ORDER BY result_id
+                    """,
+                    (completed.run_id,),
+                )
+            ).fetchall()
+        finally:
+            await conn.close()
+        self.assertEqual(
+            [
+                (row["task_kind"], row["status"])
+                for row in gate_results
+            ],
+            [("GENERATE_PLAN", "COMPLETE")],
+        )
 
     async def test_non_full_coverage_blocks_the_formal_report(self):
         source = _candidate("U001")

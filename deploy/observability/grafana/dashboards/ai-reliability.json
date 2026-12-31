@@ -28,13 +28,15 @@
         "y": 0
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum((increase(run_submitted_total[1h]) and run_submitted_total offset 1h) or run_submitted_total)"
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*)::double precision AS value FROM run WHERE created_at >= NOW() - INTERVAL '1 hour'"
         }
       ],
       "options": {
@@ -83,13 +85,15 @@
         "y": 0
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * sum((increase(run_terminal_total{state=\"SUCCEEDED\"}[1h]) and run_terminal_total{state=\"SUCCEEDED\"} offset 1h) or run_terminal_total{state=\"SUCCEEDED\"}) / clamp_min(sum((increase(run_terminal_total[1h]) and run_terminal_total offset 1h) or run_terminal_total), 1)"
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(100.0 * SUM(CASE WHEN payload->>'to_state'='SUCCEEDED' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 0)::double precision AS value FROM run_event WHERE event_type='STATE_CHANGED' AND payload->>'to_state' IN ('SUCCEEDED','FAILED','CANCELLED','EXPIRED','STALE','BLOCKED') AND occurred_at >= NOW() - INTERVAL '1 hour'"
         }
       ],
       "options": {
@@ -154,7 +158,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or run_queue_wait_seconds_bucket))"
+          "expr": "(histogram_quantile(0.95, sum by (le) (increase(run_queue_wait_seconds_bucket[5m]))) > -1)"
         }
       ],
       "options": {
@@ -217,7 +221,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or run_active_execution_seconds_bucket))"
+          "expr": "(histogram_quantile(0.95, sum by (le) (increase(run_active_execution_seconds_bucket[5m]))) > -1)"
         }
       ],
       "options": {
@@ -273,14 +277,15 @@
         "y": 6
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (state) ((increase(run_terminal_total[5m]) and run_terminal_total offset 5m) or run_terminal_total)",
-          "legendFormat": "{{state}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('minute', occurred_at) AS time, payload->>'to_state' AS metric, COUNT(*)::double precision AS value FROM run_event WHERE event_type='STATE_CHANGED' AND payload->>'to_state' IN ('SUCCEEDED','FAILED','CANCELLED','EXPIRED','STALE','BLOCKED') AND occurred_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
         }
       ]
     },
@@ -295,14 +300,15 @@
         "y": 6
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(10, sum by (terminal_reason) ((increase(run_terminal_total{state!=\"SUCCEEDED\"}[30m]) and run_terminal_total{state!=\"SUCCEEDED\"} offset 30m) or run_terminal_total{state!=\"SUCCEEDED\"}))",
-          "legendFormat": "{{terminal_reason}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH failures AS (SELECT date_trunc('minute', occurred_at) AS time, COALESCE(payload->>'terminal_reason', payload->>'to_state') AS metric, COUNT(*)::double precision AS value FROM run_event WHERE event_type='STATE_CHANGED' AND payload->>'to_state' IN ('FAILED','CANCELLED','EXPIRED','STALE','BLOCKED') AND occurred_at >= NOW() - INTERVAL '30 minutes' GROUP BY 1, 2), top_reasons AS (SELECT metric FROM failures GROUP BY metric ORDER BY SUM(value) DESC LIMIT 10) SELECT f.time, f.metric, f.value FROM failures f JOIN top_reasons t USING (metric) ORDER BY 1, 2"
         }
       ]
     },
@@ -323,17 +329,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or run_queue_wait_seconds_bucket))",
+          "expr": "(histogram_quantile(0.50, sum by (le) (increase(run_queue_wait_seconds_bucket[5m]))) > -1)",
           "legendFormat": "P50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or run_queue_wait_seconds_bucket))",
+          "expr": "(histogram_quantile(0.95, sum by (le) (increase(run_queue_wait_seconds_bucket[5m]))) > -1)",
           "legendFormat": "P95"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) ((increase(run_queue_wait_seconds_bucket[5m]) and run_queue_wait_seconds_bucket offset 5m) or run_queue_wait_seconds_bucket))",
+          "expr": "(histogram_quantile(0.99, sum by (le) (increase(run_queue_wait_seconds_bucket[5m]))) > -1)",
           "legendFormat": "P99"
         }
       ],
@@ -361,17 +367,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or run_active_execution_seconds_bucket))",
+          "expr": "(histogram_quantile(0.50, sum by (le) (increase(run_active_execution_seconds_bucket[5m]))) > -1)",
           "legendFormat": "P50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or run_active_execution_seconds_bucket))",
+          "expr": "(histogram_quantile(0.95, sum by (le) (increase(run_active_execution_seconds_bucket[5m]))) > -1)",
           "legendFormat": "P95"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) ((increase(run_active_execution_seconds_bucket[5m]) and run_active_execution_seconds_bucket offset 5m) or run_active_execution_seconds_bucket))",
+          "expr": "(histogram_quantile(0.99, sum by (le) (increase(run_active_execution_seconds_bucket[5m]))) > -1)",
           "legendFormat": "P99"
         }
       ],
@@ -385,8 +391,8 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "LLM Provider Attempts（近 5 分钟估算）",
-      "description": "近 5 分钟估算的供应商调用次数；由 counter 增量四舍五入为整数，窗口边界可能存在约一次误差。",
+      "title": "LLM Provider Attempts（近 5 分钟）",
+      "description": "近 5 分钟实际发起的供应商调用次数，直接统计 PostgreSQL 供应商 attempt 账本。",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -394,14 +400,15 @@
         "y": 22
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum by (model_id, provider, status) ((increase(llm_provider_attempts_total[5m]) and llm_provider_attempts_total offset 5m) or llm_provider_attempts_total))",
-          "legendFormat": "{{model_id}} / {{provider}} / {{status}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('minute', created_at) AS time, model_id || ' / ' || provider || ' / ' || status AS metric, COUNT(*)::double precision AS value FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
         }
       ],
       "fieldConfig": {
@@ -424,14 +431,15 @@
         "y": 22
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) ((increase(llm_provider_attempts_total{status!=\"SUCCEEDED\"}[5m]) and llm_provider_attempts_total{status!=\"SUCCEEDED\"} offset 5m) or llm_provider_attempts_total{status!=\"SUCCEEDED\"})",
-          "legendFormat": "{{status}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('minute', created_at) AS time, status AS metric, COUNT(*)::double precision AS value FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' AND status <> 'SUCCEEDED' GROUP BY 1, 2 ORDER BY 1, 2"
         }
       ]
     },
@@ -446,14 +454,15 @@
         "y": 30
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (direction) ((increase(llm_provider_tokens_total[5m]) and llm_provider_tokens_total offset 5m) or llm_provider_tokens_total)",
-          "legendFormat": "{{direction}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH usage AS (SELECT created_at, 'input'::text AS metric, input_tokens AS value FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' AND input_tokens > 0 UNION ALL SELECT created_at, 'output'::text, output_tokens FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' AND output_tokens > 0) SELECT date_trunc('minute', created_at) AS time, metric, SUM(value)::double precision AS value FROM usage GROUP BY 1, 2 ORDER BY 1, 2"
         }
       ]
     },
@@ -468,14 +477,15 @@
         "y": 30
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum((increase(llm_provider_cost_micro_usd_total[5m]) and llm_provider_cost_micro_usd_total offset 5m) or llm_provider_cost_micro_usd_total) / 1000000",
-          "legendFormat": "USD"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('minute', created_at) AS time, SUM(cost_micro_usd)::double precision / 1000000.0 AS value FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '5 minutes' AND cost_micro_usd > 0 GROUP BY 1 ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -502,7 +512,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (reason) ((increase(llm_budget_rejections_total[1h]) and llm_budget_rejections_total offset 1h) or llm_budget_rejections_total)",
+          "expr": "sum by (reason) (increase(llm_budget_rejections_total[1h]))",
           "legendFormat": "{{reason}}"
         }
       ]
@@ -546,7 +556,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, node_name) ((increase(agent_node_duration_seconds_bucket[5m]) and agent_node_duration_seconds_bucket offset 5m) or agent_node_duration_seconds_bucket))",
+          "expr": "(histogram_quantile(0.95, sum by (le, node_name) (increase(agent_node_duration_seconds_bucket[5m]))) > -1)",
           "legendFormat": "{{node_name}}"
         }
       ],
@@ -561,6 +571,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "Agent 工具调用",
+      "description": "近 5 分钟 Agent 工具调用终态次数，直接统计 PostgreSQL 工具幂等账本。",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -568,22 +579,23 @@
         "y": 46
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (tool_name, status) ((increase(agent_tool_calls_total[5m]) and agent_tool_calls_total offset 5m) or agent_tool_calls_total)",
-          "legendFormat": "{{tool_name}} / {{status}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('minute', completed_at) AS time, tool_name || ' / ' || status AS metric, COUNT(*)::double precision AS value FROM run_tool_operation WHERE completed_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
         }
       ]
     },
     {
       "id": 17,
       "type": "timeseries",
-      "title": "Agent 模型逻辑调用（近 5 分钟估算）",
-      "description": "近 5 分钟估算的 Agent 模型逻辑调用次数；由 counter 增量四舍五入为整数，窗口边界可能存在约一次误差。",
+      "title": "Agent 模型逻辑调用（近 5 分钟）",
+      "description": "近 5 分钟 Agent 模型逻辑调用次数，直接统计 PostgreSQL LLM 逻辑调用账本。",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -591,14 +603,15 @@
         "y": 46
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum by (model_role, status) ((increase(agent_model_calls_total[5m]) and agent_model_calls_total offset 5m) or agent_model_calls_total))",
-          "legendFormat": "{{model_role}} / {{status}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('minute', created_at) AS time, role || ' / ' || CASE WHEN cache_hit THEN 'CACHE_HIT' WHEN status='SUCCEEDED' THEN 'SUCCEEDED' WHEN status='PARTIAL_UNKNOWN' THEN 'FAILED' ELSE status END AS metric, COUNT(*)::double precision AS value FROM llm_logical_call WHERE created_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
         }
       ],
       "fieldConfig": {
@@ -627,7 +640,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (graph_name, reason) ((increase(agent_recovery_total[1h]) and agent_recovery_total offset 1h) or agent_recovery_total)",
+          "expr": "sum by (graph_name, reason) (increase(agent_recovery_total[1h]))",
           "legendFormat": "{{graph_name}} / {{reason}}"
         }
       ]
@@ -636,6 +649,7 @@
       "id": 19,
       "type": "timeseries",
       "title": "资格门禁结果",
+      "description": "近 5 分钟每次资格评估的实际结果，直接统计 PostgreSQL 资格门禁审计记录。",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -643,14 +657,15 @@
         "y": 54
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (task_kind, status) ((increase(eligibility_gate_results_total[5m]) and eligibility_gate_results_total offset 5m) or eligibility_gate_results_total)",
-          "legendFormat": "{{task_kind}} / {{status}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('minute', evaluated_at) AS time, task_kind || ' / ' || status AS metric, COUNT(*)::double precision AS value FROM run_eligibility_gate_result WHERE evaluated_at >= NOW() - INTERVAL '5 minutes' GROUP BY 1, 2 ORDER BY 1, 2"
         }
       ]
     },
@@ -658,6 +673,7 @@
       "id": 20,
       "type": "timeseries",
       "title": "Agent 降级",
+      "description": "近 1 小时 Agent 降级结果，直接统计 PostgreSQL 正式结果中的真实降级记录。",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -665,14 +681,15 @@
         "y": 54
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (task_kind, reason) ((increase(agent_degraded_total[1h]) and agent_degraded_total offset 1h) or agent_degraded_total)",
-          "legendFormat": "{{task_kind}} / {{reason}}"
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('minute', rr.created_at) AS time, r.task_kind || ' / ' || (rr.payload->>'degradation_reason') AS metric, COUNT(*)::double precision AS value FROM run_result rr JOIN run r ON r.run_id=rr.run_id WHERE rr.created_at >= NOW() - INTERVAL '1 hour' AND rr.payload->>'degraded'='true' AND COALESCE(rr.payload->>'degradation_reason','') <> '' GROUP BY 1, 2 ORDER BY 1, 2"
         }
       ]
     }

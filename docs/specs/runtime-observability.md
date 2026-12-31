@@ -179,7 +179,11 @@ run.otel_trace_sampled            BOOLEAN NULL
 - 指标更新不能等待数据库或 Collector，必须有超时和有界内存；
 - Histogram bucket 使用秒，Go 与 Python 必须保持同一组有序、无重复边界；
   至少覆盖 0.1 到 600 秒并包含无穷大桶。耗时类指标需对亚秒、多秒和分钟级
-  run 均有细分桶，避免 P95 长期落在过宽区间。
+  run 均有细分桶，避免 P95 长期落在过宽区间；
+- Collector 的 Prometheus exporter 必须把 `metric_expiration` 设为至少
+  `168h`，避免服务空闲后既有 counter/histogram 序列被删除，导致窗口起点
+  丢失。长时间空闲后若序列仍不存在，窗口查询必须显示 0/无数据，不得用当前
+  生命周期累计值代替窗口增量。
 
 ## 6. Dashboard 契约
 
@@ -194,19 +198,26 @@ run.otel_trace_sampled            BOOLEAN NULL
 7. 资格 `UNKNOWN`、规则门禁拒绝和非法输出拦截；
 8. 最近失败/慢请求列表，可通过 `trace_id` 打开 Jaeger Trace。
 
-Dashboard 中的派生成功率、P95 和费用优先由 PromQL 计算，不新增业务结果字段。
-窗口聚合必须兼容新出现的 counter/histogram label 序列：不得只用裸
-`increase()` / `rate()`，否则首次样本会被当成基线、面板显示 0 或 `NaN`。
-实现采用“已有序列取窗口增量，新序列取当前累计值”的组合查询。
+Dashboard 的业务计数与结果以 PostgreSQL 权威账本为准，通过独立的
+`application-postgres` 数据源读取；这些面板不得用 Prometheus counter 外推
+冒充精确次数。覆盖 Run 总数/成功率/状态/失败原因、Provider attempt、Agent
+模型逻辑调用、token、费用、工具调用、资格门禁结果和 Agent 降级。资格门禁
+结果同步持久化到 `run_eligibility_gate_result`；部署环境应通过
+`GRAFANA_POSTGRES_*` 注入专用只读账号。
+
+Prometheus 继续负责耗时分布、P50/P95/P99、预算拒绝、worker 接管、待对账
+gauge，以及后续实时趋势。窗口查询只能使用窗口内的样本增量，例如
+`increase(metric[5m])`；禁止使用“窗口增量 or 当前累计值”的回退查询，
+因为空闲断档时它会输出进程启动以来的累计总量。
+缺少窗口样本时显示 0/无数据，而不是错误地放大计数。
 
 顶部 stat 面板只展示最终数值，不展示迷你趋势图或重复查询标签。成功率按
 0–100 的值域显式着色；队列等待和主动执行 P95 必须说明统计窗口，并明确标注
 它们是基于 histogram bucket 插值得到的近似分位数，不是精确样本分位数。
 `run_active_execution_seconds` 在成功发布时记录同一 run 先前已消费额度与当前
 活跃阶段的累计值；等待 HITL、排队和退避时间不计入。
-`LLM Provider Attempts` 与 `Agent 模型逻辑调用` 表达离散请求次数，近 5 分钟
-panel 应把 Prometheus counter 增量四舍五入为整数，并在标题和说明中明确估算
-窗口及边界约一次误差，避免把 `increase()` 的外推小数误读成真实调用次数。
+`LLM Provider Attempts` 与 `Agent 模型逻辑调用` 直接按业务账本统计近 5 分钟
+记录数，不再从 counter 增量估算。
 
 ## 7. 隐私、采样与保留
 
@@ -245,6 +256,8 @@ Gateway / Orchestrator / Algo / LLM Gateway
           otel-collector
            ├── traces  → Jaeger
            └── metrics → Prometheus → Grafana
+                                 ↗
+           Application PostgreSQL（业务计数账本）
 
 可选、默认关闭：
           └── traces  → Langfuse OTLP endpoint
@@ -257,6 +270,9 @@ Gateway / Orchestrator / Algo / LLM Gateway
   单服务启动方式；
 - `OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_SERVICE_NAME`、
   `OTEL_TRACES_SAMPLER`、`OTEL_SDK_DISABLED` 由环境配置；
+- Grafana 的 `application-postgres` 数据源通过 `GRAFANA_POSTGRES_*`
+  环境变量配置，部署环境应提供只读数据库账号；未配置时使用 Compose
+  本地开发默认值；
 - Jaeger all-in-one 作为首版 Trace 查看后端；切换 Tempo 时只改 Collector
   exporter；
 - Langfuse 使用独立可选 profile/配置，不是默认启动或 release 验收依赖。

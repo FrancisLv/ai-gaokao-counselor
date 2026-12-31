@@ -9505,8 +9505,26 @@ class RunLifecycle:
             eligibility_status = _eligibility_result_status_name(
                 eligibility.status
             )
+            eligibility_task_kind = str(
+                row.get("task_kind") or "other"
+            ).strip() or "other"
+            await conn.execute(
+                """
+                INSERT INTO run_eligibility_gate_result (
+                    run_id,
+                    task_kind,
+                    status
+                )
+                VALUES (%s, %s, %s)
+                """,
+                (
+                    row["run_id"],
+                    eligibility_task_kind,
+                    eligibility_status,
+                ),
+            )
             runtime_metrics.record_eligibility_gate_result(
-                str(row.get("task_kind") or ""),
+                eligibility_task_kind,
                 eligibility_status,
             )
             backfill = await self._eligibility_backfill_prompt(
