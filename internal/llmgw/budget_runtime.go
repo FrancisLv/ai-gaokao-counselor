@@ -184,11 +184,11 @@ func (s *Service) GetPlatformBudget(
 		Timezone:     s.budget.BillingTimezone,
 		PeriodStart:  timestamppb.New(start),
 		PeriodEnd:    timestamppb.New(end),
+		Status:       "ACTIVE",
 		UnlimitedLocal: s.budget.UnlimitedLocal ||
 			s.budget.GlobalDailyLimitMicroUSD <= 0,
 	}
 	if reply.UnlimitedLocal {
-		reply.Status = "ACTIVE"
 		return reply, nil
 	}
 	reply.LimitMicroUsd = s.budget.GlobalDailyLimitMicroUSD

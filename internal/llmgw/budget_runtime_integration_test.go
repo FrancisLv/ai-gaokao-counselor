@@ -269,6 +269,30 @@ func TestPlatformBudgetRejectsBeforeProvider(t *testing.T) {
 	}
 }
 
+func TestPlatformBudgetReportsActiveBeforeFirstCall(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	client := newBudgetControlClient(
+		t,
+		fixture,
+		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
+			GlobalDailyLimitMicroUSD: 1_000_000,
+			BillingTimezone:          "Asia/Shanghai",
+		}),
+	)
+	employeeID := uuid.NewString()
+	reply, err := client.GetPlatformBudget(
+		budgetMetadata(employeeID, employeeID),
+		&llmgwv1.GetPlatformBudgetRequest{},
+	)
+	if err != nil {
+		t.Fatalf("GetPlatformBudget: %v", err)
+	}
+	if reply.GetStatus() != "ACTIVE" ||
+		reply.GetRemainingMicroUsd() != 1_000_000 {
+		t.Fatalf("首次平台预算状态 = %+v", reply)
+	}
+}
+
 func TestEmergencyStopBlocksNewCallsAndIsAudited(t *testing.T) {
 	fixture := newLLMTestFixture(t)
 	budgetClient := newBudgetControlClient(t, fixture)
