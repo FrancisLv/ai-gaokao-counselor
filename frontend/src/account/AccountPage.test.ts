@@ -53,11 +53,11 @@ describe("account settings", () => {
 
     const quotaCard = wrapper.get("#account-quota");
     expect(quotaCard.text()).toContain("已使用");
-    expect(quotaCard.text()).toContain("$0.024742");
+    expect(quotaCard.text()).toContain("$0.02");
     expect(quotaCard.text()).toContain("$0.30");
     expect(quotaCard.text()).toContain("已使用 8%");
     expect(quotaCard.text()).toContain("剩余");
-    expect(quotaCard.text()).toContain("$0.275258");
+    expect(quotaCard.text()).toContain("$0.28");
     const progress = quotaCard.get('[role="progressbar"]');
     expect(progress.attributes("aria-valuenow")).toBe("8");
     expect(progress.get("span").attributes("style")).toContain("width: 8%");

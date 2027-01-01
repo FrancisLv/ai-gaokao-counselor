@@ -27,6 +27,7 @@ import {
   useOperationErrorDialog,
 } from "../components/operationError";
 import WorkspaceSidebar from "../components/WorkspaceSidebar.vue";
+import { formatQuotaAmount } from "./quotaFormatting";
 
 const FIRST_SUBJECTS = ["物理", "历史"];
 const SECOND_SUBJECTS = ["化学", "生物", "政治", "地理"];
@@ -121,13 +122,6 @@ function applyExamContext(value: Account): void {
   secondSubjects.value = subjects
     .slice(1)
     .filter((subject) => SECOND_SUBJECTS.includes(subject));
-}
-
-function formatQuotaAmount(amount: string, currency: string): string {
-  if (currency === "USD") {
-    return `$${amount}`;
-  }
-  return `${amount} ${currency}`;
 }
 
 function toggleSecondSubject(subject: string): void {
