@@ -1387,7 +1387,11 @@ class PolicyAnswerFailureTests(
                 )
 
         class IncompleteModel:
+            def __init__(self):
+                self.calls = 0
+
             async def answer(self, request):
+                self.calls += 1
                 return ReportAnswerDraft(
                     status="ANSWERED",
                     blocks=(
@@ -1404,6 +1408,7 @@ class PolicyAnswerFailureTests(
                     suggested_followups=(),
                 )
 
+        model = IncompleteModel()
         resolution = replace(
             _policy_resolution(school_id="30"),
             policy_scope_kind="SCHOOL_WIDE_ENUMERATION",
@@ -1413,7 +1418,7 @@ class PolicyAnswerFailureTests(
             policy_scope_decision_source="DETERMINISTIC",
         )
         outcome = await PolicyAnswerAgent(
-            IncompleteModel(),
+            model,
             policy_retriever=Retriever(),
         ).answer(
             result_version=uuid4(),
@@ -1427,9 +1432,131 @@ class PolicyAnswerFailureTests(
         )
 
         self.assertTrue(outcome.payload["degraded"])
+        self.assertEqual(model.calls, 2)
         self.assertEqual(
             outcome.payload["degradation_reason"],
             "MODEL_OUTPUT_POLICY_SCOPE_INCOMPLETE",
+        )
+        self.assertIn("调档比例", outcome.payload["answer"])
+        self.assertIn(
+            "专业录取的特殊要求和限制条件",
+            outcome.payload["answer"],
+        )
+
+    async def test_school_wide_incomplete_answer_retries_once_with_feedback(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+        )
+
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        article15 = _fixture_result(
+            dataset,
+            "ri-004-policy-general-rules-default-year",
+        ).evidence[0]
+        article14 = conversation_support.policy_evidence(
+            evidence_id="evidence-bju-article-14-retry",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十四条",
+            excerpt=(
+                "录取原则：按照平行志愿投档的批次，"
+                "调档比例原则上控制在105%以内。"
+            ),
+        )
+        fact14 = (
+            "policy.evidence."
+            f"{article14.evidence_id}.source"
+        )
+        fact15 = (
+            "policy.evidence."
+            f"{article15.evidence_id}.source"
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(article14, article15),
+                )
+
+        class RetryModel:
+            def __init__(self):
+                self.calls = 0
+                self.feedback = []
+
+            async def answer(self, request):
+                self.calls += 1
+                self.feedback.append(request.answer_retry_feedback)
+                if self.calls == 1:
+                    return ReportAnswerDraft(
+                        status="ANSWERED",
+                        blocks=(
+                            ReportAnswerBlockDraft(
+                                kind="SUMMARY",
+                                text=f"录取原则见 [[fact:{fact14}]]。",
+                            ),
+                        ),
+                        limitations=(),
+                        suggested_followups=(),
+                    )
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "录取原则见 "
+                                f"[[fact:{fact14}]]，专业录取"
+                                "特殊要求见 "
+                                f"[[fact:{fact15}]]。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        model = RetryModel()
+        resolution = replace(
+            _policy_resolution(school_id="30"),
+            policy_scope_kind="SCHOOL_WIDE_ENUMERATION",
+            deterministic_policy_scope=(
+                "SCHOOL_WIDE_ENUMERATION"
+            ),
+            policy_scope_decision_source="DETERMINISTIC",
+        )
+        outcome = await PolicyAnswerAgent(
+            model,
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-eval",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text="北京工业大学招生章程有哪些录取规则？",
+            resolution=resolution,
+            school_name="北京工业大学",
+        )
+
+        self.assertEqual(model.calls, 2)
+        self.assertIn(
+            "全部必需政策事实",
+            model.feedback[1],
+        )
+        self.assertFalse(outcome.payload["degraded"])
+        self.assertEqual(
+            outcome.payload["answer_mode"],
+            "LLM_ASSISTED",
         )
         self.assertIn("调档比例", outcome.payload["answer"])
         self.assertIn(

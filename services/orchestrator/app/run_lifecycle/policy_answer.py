@@ -493,6 +493,18 @@ class PolicyAnswerAgent:
         )
         if model_bundle is None:
             model_bundle = bundle
+        required_policy_fact_ids = (
+            tuple(
+                fact.fact_id
+                for fact in bundle.facts
+                if fact.fact_id.startswith(
+                    "policy.evidence."
+                )
+            )
+            if policy_scope_kind
+            == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+            else ()
+        )
         if self._model is None:
             failure_reason = "READONLY_MODEL_NOT_CONFIGURED"
         else:
@@ -528,6 +540,9 @@ class PolicyAnswerAgent:
                                 _UNKNOWN_PARENT_VERSION
                             ),
                             question_text=query_text,
+                            required_policy_fact_ids=(
+                                required_policy_fact_ids
+                            ),
                             require_policy_evidence=True,
                             allow_fact_only_policy_answer=True,
                             extra_limitations=(

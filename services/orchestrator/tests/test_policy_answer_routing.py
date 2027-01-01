@@ -591,8 +591,9 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
         fact = ReportOverviewFact(
             fact_id="policy.evidence.bju.source",
             text=(
-                "根据专业（类）特点，计算机科学与技术等专业"
-                "色盲考生限报。英语专业只招收英语考生，"
+                "根据专业（类）特点，计算机科学与技术、"
+                "信息安全、物联网工程等专业色盲考生限报。"
+                "英语专业只招收英语考生，"
                 "其它专业不限考生语种，入学后公共外语只"
                 "开设英语。"
             ),
@@ -608,8 +609,8 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
                 ReportAnswerBlockDraft(
                     kind="FACT",
                     text=(
-                        f"根据 [[fact:{fact.fact_id}]]，"
-                        "计算机科学与技术专业色盲考生限报。"
+                        "根据专业（类）特点，计算机科学与技术等"
+                        "专业色盲考生限报。"
                     ),
                 ),
                 ReportAnswerBlockDraft(

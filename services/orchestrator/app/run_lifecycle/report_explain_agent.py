@@ -530,11 +530,20 @@ _RECOVERABLE_POLICY_MODEL_REASONS = frozenset({
     "MODEL_SUMMARY_REQUIRED",
 })
 _REPORT_ANSWER_DIGIT_RETRY_REASON = "MODEL_OUTPUT_CONTAINS_DIGITS"
+_REPORT_ANSWER_SCOPE_INCOMPLETE_REASON = (
+    "MODEL_OUTPUT_POLICY_SCOPE_INCOMPLETE"
+)
 _REPORT_ANSWER_DIGIT_RETRY_FEEDBACK = (
     "上一次回答未通过事实引用校验：正文直接写入了阿拉伯或全角数字。"
     "请重新生成完整回答。所有关键数字和具体候选身份只能使用 facts_json "
     "中已存在的 fact_id 写成 [[fact:<fact_id>]] 占位符；正文不得直接写"
     "阿拉伯或全角数字，也不要复述这条校验提示。"
+)
+_REPORT_ANSWER_SCOPE_INCOMPLETE_RETRY_FEEDBACK = (
+    "上一次回答未覆盖 facts_json 中全部必需政策事实。"
+    "请重新生成完整回答，并确保每个必需的 policy.evidence.* "
+    "fact_id 至少被一个块通过 [[fact:<fact_id>]] 引用；"
+    "不要遗漏政策事实，也不要复述这条校验提示。"
 )
 _POLICY_STATUS_RECOVERY_REASONS = frozenset({
     "POLICY_ANSWER_STATUS_INVALID",
@@ -8171,6 +8180,26 @@ async def _answer_and_render_model_answer(
         try:
             payload = render_answer(prepared)
         except ReportExplainRejected as exc:
+            if (
+                exc.reason
+                == _REPORT_ANSWER_SCOPE_INCOMPLETE_REASON
+            ):
+                if retry_index == extra_attempts:
+                    return _ReportAnswerRenderResult(
+                        payload=None,
+                        draft=prepared,
+                        failure_reason=exc.reason,
+                    )
+                current_request = replace(
+                    request,
+                    answer_attempt=(
+                        request.answer_attempt + retry_index + 1
+                    ),
+                    answer_retry_feedback=(
+                        _REPORT_ANSWER_SCOPE_INCOMPLETE_RETRY_FEEDBACK
+                    ),
+                )
+                continue
             if exc.reason != _REPORT_ANSWER_DIGIT_RETRY_REASON:
                 return _ReportAnswerRenderResult(
                     payload=None,
@@ -8186,6 +8215,28 @@ async def _answer_and_render_model_answer(
                 try:
                     payload = render_answer(prepared)
                 except ReportExplainRejected as policy_exc:
+                    if (
+                        policy_exc.reason
+                        == _REPORT_ANSWER_SCOPE_INCOMPLETE_REASON
+                    ):
+                        if retry_index == extra_attempts:
+                            return _ReportAnswerRenderResult(
+                                payload=None,
+                                draft=original_prepared,
+                                failure_reason=policy_exc.reason,
+                            )
+                        current_request = replace(
+                            request,
+                            answer_attempt=(
+                                request.answer_attempt
+                                + retry_index
+                                + 1
+                            ),
+                            answer_retry_feedback=(
+                                _REPORT_ANSWER_SCOPE_INCOMPLETE_RETRY_FEEDBACK
+                            ),
+                        )
+                        continue
                     if (
                         policy_exc.reason
                         != _REPORT_ANSWER_DIGIT_RETRY_REASON
@@ -8210,6 +8261,28 @@ async def _answer_and_render_model_answer(
                 try:
                     payload = render_answer(prepared)
                 except ReportExplainRejected as repaired_exc:
+                    if (
+                        repaired_exc.reason
+                        == _REPORT_ANSWER_SCOPE_INCOMPLETE_REASON
+                    ):
+                        if retry_index == extra_attempts:
+                            return _ReportAnswerRenderResult(
+                                payload=None,
+                                draft=original_prepared,
+                                failure_reason=repaired_exc.reason,
+                            )
+                        current_request = replace(
+                            request,
+                            answer_attempt=(
+                                request.answer_attempt
+                                + retry_index
+                                + 1
+                            ),
+                            answer_retry_feedback=(
+                                _REPORT_ANSWER_SCOPE_INCOMPLETE_RETRY_FEEDBACK
+                            ),
+                        )
+                        continue
                     if (
                         repaired_exc.reason
                         != _REPORT_ANSWER_DIGIT_RETRY_REASON
@@ -8262,6 +8335,7 @@ def _render_model_answer(
     parent_result_version: UUID,
     question_text: str = "",
     required_fact_prefix: str | None = None,
+    required_policy_fact_ids: Sequence[str] = (),
     require_policy_evidence: bool = False,
     allow_fact_only_policy_answer: bool = False,
     extra_limitations: Sequence[str] = (),
@@ -8491,6 +8565,18 @@ def _render_model_answer(
         allow_fact_only_policy_answer and bool(blocks)
     ):
         raise ReportExplainRejected("MODEL_SUMMARY_REQUIRED")
+    if required_policy_fact_ids:
+        rendered_policy_fact_ids = {
+            str(fact_id)
+            for block in blocks
+            for fact_id in block["fact_refs"]
+        }
+        if not set(required_policy_fact_ids).issubset(
+            rendered_policy_fact_ids
+        ):
+            raise ReportExplainRejected(
+                _REPORT_ANSWER_SCOPE_INCOMPLETE_REASON
+            )
     if tier_skeleton is not None:
         if draft.limitations:
             raise ReportExplainRejected(
@@ -9154,6 +9240,8 @@ def _policy_trim_named_major_prefix(raw: str) -> str:
                 phrase = phrase[len(particle):]
                 changed = True
                 break
+    if phrase.endswith("等") and len(phrase) > 2:
+        phrase = phrase[:-1].rstrip()
     return phrase
 
 
