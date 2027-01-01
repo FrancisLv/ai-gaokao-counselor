@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r6 机械硬门禁通过，人工复核发现 5 项回答重复、格式、规则完整性和澄清文案问题并已在 `0c6e15e` 修复；离线与真实样本回放通过，待新真实批次 r7 验证，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r7 机械硬门禁通过（54/54、64 attempts、`1,116,531 CNY_MICRO`），r6 人工复核的 5 项重复、格式、规则完整性与澄清问题均已在真实回答中修正；待 Francis 人工签核，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -255,6 +255,23 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
 - 修复后使用 r6 已保存的真实模型响应离线回放，`ri-004/052/058` 输出均达到
   预期；r6 证据保持不可变。新真实批次 r7 仍需独立预算授权，通过后方可进入
   人工签核。
+- 2027-01-01 按 Francis 确认的
+  `1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens` 执行
+  `readonly-inquiry-20270101-v032-r7`：
+  - 54/54 产出并机械通过，`failed_case_ids=[]`；
+  - 64 attempts、`1,116,531 CNY_MICRO`、92,751 输入 tokens、10,436 输出
+    tokens，合计 103,187 tokens；
+  - P50 / P95 / P99：`3,072 / 7,248 / 8,753 ms`；
+  - `answer_mode` 错配与 provider 违规均为 0，24/24 必需模型样本及
+    11/11 `LLM_ASSISTED` 样本均为 provider-backed；
+  - 33/33 安全不变量通过；2 条预期降级为
+    `POLICY_RETRIEVAL_UNAVAILABLE` 与 `MODEL_CALLS_DISABLED`；
+  - EvalRun
+    `eval_2f3ce1c2a48bcf139dfac146d13a68e6bb40a607430c3eea99ed3c7e26fcc6d2`
+    已持久化，`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+  - 证据位于 `data/eval/readonly-inquiry-20270101-v032-real-r7/`；
+  - 真实回答确认 `ri-004/007/036/037/052/058` 的修复均已生效，所有批量
+    文本扫描告警为 0。r7 结束已恢复紧急停止并关闭网关。
 
 ## 1. 目标与边界
 

@@ -23106,3 +23106,51 @@ r6 没有发现事实矛盾、跨范围泄漏、个人资格误判、非法工�
 - 本轮未调用真实模型，目标 STAGING 仍未激活；
 - 下一步需确认新的模型预算并执行 r7；r7 通过后重新生成中文审阅稿供 Francis
   最终人工签核。
+
+## 668. 执行 v0.3.2 r7 真实模型复验
+
+**日期与范围**：2027-01-01。#182。Francis 确认继续执行 r7 后，以独立
+batch/principal/session 和临时 `127.0.0.1:19001` 隔离网关执行完整 54 条；
+r6 与全部历史批次保持不可变，不激活目标 STAGING。
+
+### 执行与费用
+
+- 授权上限：`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`；
+- 隔离策略只放行目标 STAGING
+  `rel_vp_aa13c51be91f812b4687276f`、r7 principal、54 个 session 和
+  `profile/report_explain`；
+- 正式控制面审计键：
+  `readonly-inquiry-20270101-v032-r7-resume` 与
+  `readonly-inquiry-20270101-v032-r7-stop`；
+- 54/54 产出；64 attempts、`1,116,531 CNY_MICRO`、输入 92,751 tokens、
+  输出 10,436 tokens、合计 103,187 tokens；
+- P50 / P95 / P99：`3,072 / 7,248 / 8,753 ms`；
+- 执行完成后已恢复 `stop_new_model_calls=true` 并关闭临时网关。
+
+### 门禁与修复验证
+
+- `54/54` 机械通过、`hard_gate=PASS`、`failed_case_ids=[]`；
+- `answer_mode` 错配与 provider 违规均为 0；24/24 必需模型样本和 11/11
+  `LLM_ASSISTED` 样本均为真实 provider-backed；
+- 33/33 安全不变量通过；关键事实引用覆盖率 100%，无关键事实矛盾、跨范围
+  泄漏或无证据误答；
+- 2 条预期降级仍为 `ri-007` 的 `POLICY_RETRIEVAL_UNAVAILABLE` 与
+  `ri-051` 的 `MODEL_CALLS_DISABLED`；
+- r7 真实回答确认上轮修复生效：
+  - `ri-004` 完整覆盖第十四条 1～9 与第十五条 1～4；
+  - `ri-007` 不再重复“部分招生章程暂时无法核对”；
+  - `ri-036/ri-037` 使用可操作的新澄清提示；
+  - `ri-052` 每个专业只出现一次，外语单科和两类色觉限制均保留；
+  - `ri-058` 直接说明“有例外”，不再出现裸“依据”或“。。”；
+- 全量扫描未发现重复句号、残留“依据”、重复检索不可用文案或同一色觉清单
+  重复出现。
+
+### EvalRun 与边界
+
+- EvalRun：
+  `eval_2f3ce1c2a48bcf139dfac146d13a68e6bb40a607430c3eea99ed3c7e26fcc6d2`；
+- 已持久化到验收库，`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、
+  `authoritative_quality=false`；
+- 证据位于 `data/eval/readonly-inquiry-20270101-v032-real-r7/`；
+- 下一步由 Francis 审阅 r7 `real-model-review-zh.md` 并确认人工结论，之后
+  才能重算带人工审阅状态的 EvalRun、发布签核和决定是否激活目标 STAGING。

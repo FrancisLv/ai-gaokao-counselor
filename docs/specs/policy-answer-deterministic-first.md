@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r6 机械硬门禁通过，人工复核发现的重复、例外表达、学校规则完整性与澄清文案问题已在 `0c6e15e` 修复；待新真实批次 r7 验证，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r7 机械硬门禁通过，r6 人工复核发现的重复、例外表达、学校规则完整性与澄清文案问题均已在真实回答中修正；待 Francis 人工签核，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -339,6 +339,21 @@ v0.3.2 r6 以 54/54 通过机械硬门禁，但人工复核发现 5 类仍会被
   与 PostgreSQL 集成回归。
 
 r6 证据保持不变；代码修复仍需新真实批次 r7 和人工签核，目标 STAGING 未激活。
+
+r7 已按
+`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens` 完成：
+
+- 54/54 通过、`hard_gate=PASS`、64 attempts、费用
+  `1,116,531 CNY_MICRO`、103,187 tokens；
+- 33/33 安全不变量通过，`answer_mode` 错配与 provider 违规均为 0；
+- `ri-004/007/036/037/052/058` 的真实回答均确认修复生效，没有发现上一轮
+  五类用户可见问题复现；
+- EvalRun
+  `eval_2f3ce1c2a48bcf139dfac146d13a68e6bb40a607430c3eea99ed3c7e26fcc6d2`
+  当前为 `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、`authoritative_quality=false`。
+
+下一步由 Francis 审阅 r7 中文审阅稿并确认人工结论；在发布签核完成前，目标
+STAGING 不得激活。
 
 ## 12. 非目标
 
