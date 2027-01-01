@@ -7,6 +7,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/ratelimit"
 )
 
 func (s *Service) executeProviderAttempts(
@@ -14,21 +15,20 @@ func (s *Service) executeProviderAttempts(
 	prepared *preparedCall,
 	observer callObserver,
 ) (*llmgwv1.ChatResponse, error) {
+	defer s.releasePendingProviderCapacity(prepared)
 	candidateCount := len(prepared.route.models)
 	if int64(candidateCount) > int64(effectiveAttemptLimit(prepared.route)) {
 		candidateCount = int(effectiveAttemptLimit(prepared.route))
 	}
 	for candidateIndex := 0; candidateIndex < candidateCount; candidateIndex++ {
-		if candidateIndex > 0 {
-			if err := s.startAttempt(ctx, prepared, prepared.route.models[candidateIndex], int32(candidateIndex+1)); err != nil {
-				return nil, err
-			}
-		}
 		allowed, _, circuitErr := s.providerCircuitAllows(
 			ctx,
 			prepared.selected,
 		)
 		if circuitErr != nil {
+			if candidateIndex == 0 {
+				s.releasePendingProviderCapacity(prepared)
+			}
 			return nil, s.releaseKnownUnchargedFailure(
 				ctx,
 				prepared,
@@ -38,6 +38,9 @@ func (s *Service) executeProviderAttempts(
 			)
 		}
 		if !allowed {
+			if candidateIndex == 0 {
+				s.releasePendingProviderCapacity(prepared)
+			}
 			if candidateIndex+1 < candidateCount {
 				if err := s.finishRetryableAttempt(
 					ctx,
@@ -65,11 +68,42 @@ func (s *Service) executeProviderAttempts(
 			)
 		}
 
+		var leases []ratelimit.Lease
+		if candidateIndex == 0 {
+			leases = prepared.providerCapacity
+			prepared.providerCapacity = nil
+		} else {
+			model := prepared.route.models[candidateIndex]
+			leases, circuitErr = s.acquireProviderCapacity(
+				ctx,
+				prepared.route,
+				model,
+			)
+			if circuitErr != nil {
+				return nil, s.releaseKnownUnchargedFailure(
+					ctx,
+					prepared,
+					"",
+					ReasonProviderCapacityExceeded,
+					circuitErr,
+				)
+			}
+			if err := s.startAttempt(
+				ctx,
+				prepared,
+				model,
+				int32(candidateIndex+1),
+			); err != nil {
+				s.releaseProviderCapacity(context.Background(), leases)
+				return nil, err
+			}
+		}
 		providerCtx, cancel := context.WithTimeout(ctx, prepared.providerRequest.Timeout)
 		providerResponse, providerErr := s.callProviderAttempt(
 			providerCtx,
 			prepared,
 			int32(candidateIndex+1),
+			leases,
 		)
 		cancel()
 		if providerErr != nil {

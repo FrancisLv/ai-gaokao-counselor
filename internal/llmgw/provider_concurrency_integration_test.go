@@ -23,11 +23,11 @@ type fakeConcurrencyLimiter struct {
 }
 
 type fakeCircuitBreaker struct {
-	allow         bool
-	failures      int
-	successes     int
-	lastProvider  string
-	lastModel     string
+	allow        bool
+	failures     int
+	successes    int
+	lastProvider string
+	lastModel    string
 }
 
 func (f *fakeCircuitBreaker) Allow(
@@ -143,6 +143,24 @@ func TestProviderConcurrencyDeniesBeforeProviderCall(t *testing.T) {
 	}
 	if reserved != 0 {
 		t.Fatalf("并发拒绝未释放预占: %d", reserved)
+	}
+	var logicalCalls, attempts int
+	if err := fixture.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM llm_logical_call`,
+	).Scan(&logicalCalls); err != nil {
+		t.Fatalf("统计并发拒绝 logical call: %v", err)
+	}
+	if err := fixture.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM llm_provider_attempt`,
+	).Scan(&attempts); err != nil {
+		t.Fatalf("统计并发拒绝 provider attempt: %v", err)
+	}
+	if logicalCalls != 0 || attempts != 0 {
+		t.Fatalf(
+			"并发拒绝创建了账本记录: logical=%d attempt=%d",
+			logicalCalls,
+			attempts,
+		)
 	}
 }
 

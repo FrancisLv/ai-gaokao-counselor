@@ -92,6 +92,7 @@ func TestLLMCoreSpansAndMetricsDoNotExposeContent(
 		ctx,
 		prepared,
 		1,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("provider attempt: %v", err)

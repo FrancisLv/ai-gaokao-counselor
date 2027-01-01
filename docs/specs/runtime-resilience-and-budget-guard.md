@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | 已实施；自动验证通过，待最终人工验收 |
+| 状态 | 已实施；自动验证与完整压测通过，待最终人工验收 |
 | 上游 | [PRD v1.3 FR-20/FR-21/FR-22](../prd.md)、[上线与求职路线图 R04](../production-and-agent-career-roadmap.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0127](../adr/0127-hide-internal-degradation-state-from-users.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md)、[ADR-0138](../adr/0138-layered-budgets-and-runtime-resilience.md) |
 | 关联 | GitHub issue #174、实现票 #175–#178、[LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Runtime Observability Contract](./runtime-observability.md)、[Security and Retention Contract](./security-retention-contract.md) |
 
@@ -518,8 +518,9 @@ POST /v1/admin/runtime-controls:update
 - [ ] 管理端可查看全站预算、紧急开关、熔断状态和相关审计；
 - [ ] Prometheus／Grafana 指标、Dashboard 与 PostgreSQL 权威账本一致，标签中无
   用户、IP、session 或 run 身份；
-- [ ] 隔离环境完成至少 100 个有效样本的并发压测，覆盖正常、排队、限流、预算拒绝、
-  熔断和恢复，报告 P95/P99、错误率、队列和费用；
+- [x] 隔离环境完成至少 100 个有效样本的并发压测，覆盖正常、排队、限流、预算拒绝、
+  熔断和恢复，报告 P95/P99、错误率、队列和费用；见
+  [完整压测报告](../qa/runtime-resilience-load-20270101/report-zh.md)；
 - [ ] 默认 CI 不调用真实付费模型；真实 provider 压力验证必须先获得显式费用授权；
 - [ ] 所有失败路径不绕过现有资格、事实、数字和发布门禁，不保证录取。
 - [ ] session／run 仍记录实际 token 和费用供聚合、展示与排障，但旧

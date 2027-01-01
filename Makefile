@@ -21,6 +21,8 @@ IMAGE_MIRROR ?=
 GO_IMAGE ?= $(IMAGE_MIRROR)docker.io/library/golang:1.25
 GO_RUNTIME_IMAGE ?= $(IMAGE_MIRROR)gcr.io/distroless/static-debian12
 PYTHON_IMAGE ?= $(IMAGE_MIRROR)docker.io/library/python:3.11-slim
+RUNTIME_LOAD_DIR ?= var/runtime-resilience-load
+RUNTIME_LOAD_ABS := $(abspath $(RUNTIME_LOAD_DIR))
 DOCKER_SERVICES ?= algo gateway llm-gateway orchestrator
 BUILD_GOPROXY ?= https://proxy.golang.org,direct
 TORCH_INDEX_URL ?= https://download.pytorch.org/whl/cpu
@@ -122,7 +124,7 @@ major-category-discovery-worker: ## 常驻轮询学校官方招生目录发现�
 		--watch \
 		--poll-interval-seconds "$(if $(POLL_INTERVAL),$(POLL_INTERVAL),5)"
 
-.PHONY: test-integration test-integration-llmgw test-race coverage bench test-fuzz py-test m5b-release-gate tcp-smoke perf check compose-check docker-build
+.PHONY: test-integration test-integration-llmgw load-runtime-resilience test-race coverage bench test-fuzz py-test m5b-release-gate tcp-smoke perf check compose-check docker-build
 
 test: ## Go 默认单测（不依赖数据库）
 	go test ./... -count=1
@@ -134,6 +136,25 @@ test-integration: ## 真实库测试；必须显式设置只读 ALGO_TEST_DSN
 test-integration-llmgw: ## LLM 治理真实库测试；必须显式设置隔离可写 LLMGW_TEST_DSN
 	@test -n "$$LLMGW_TEST_DSN" || (echo '需设置 LLMGW_TEST_DSN'; exit 1)
 	go test -tags integration ./internal/llmgw/... ./cmd/llm-gateway -count=1
+
+load-runtime-resilience: ## 隔离环境运行时韧性完整压测；需 LLMGW_TEST_DSN 与 ORCHESTRATOR_TEST_DSN
+	@test -n "$$LLMGW_TEST_DSN" || (echo '需设置 LLMGW_TEST_DSN'; exit 1)
+	@test -n "$$ORCHESTRATOR_TEST_DSN" || (echo '需设置 ORCHESTRATOR_TEST_DSN'; exit 1)
+	@mkdir -p "$(RUNTIME_LOAD_ABS)"
+	RUNTIME_LOAD_LLMGW_REPORT="$(RUNTIME_LOAD_ABS)/llmgw.json" \
+		go test -tags integration ./internal/llmgw -run '^TestRuntimeResilienceAcceptanceLoad$$' -count=1 -v
+	RUNTIME_LOAD_GATEWAY_REPORT="$(RUNTIME_LOAD_ABS)/gateway.json" \
+		go test ./internal/gateway -run '^TestRuntimeResilienceGatewayRateLimitLoad$$' -count=1 -v
+	ORCHESTRATOR_TEST_DSN="$$ORCHESTRATOR_TEST_DSN" \
+	RUNTIME_LOAD_ORCHESTRATOR_REPORT="$(RUNTIME_LOAD_ABS)/orchestrator.json" \
+	PYTHONPATH="$(PYTHONPATH):$(CURDIR)/services/orchestrator/tests" \
+		$(PY) -m unittest discover -s services/orchestrator/tests -p 'test_run_lifecycle_capacity_load.py' -v
+	$(PY) scripts/build_runtime_resilience_load_report.py \
+		--llmgw "$(RUNTIME_LOAD_ABS)/llmgw.json" \
+		--gateway "$(RUNTIME_LOAD_ABS)/gateway.json" \
+		--orchestrator "$(RUNTIME_LOAD_ABS)/orchestrator.json" \
+		--output-json "$(RUNTIME_LOAD_ABS)/result.json" \
+		--output-md "$(RUNTIME_LOAD_ABS)/report-zh.md"
 
 test-race: ## 真实库并发/竞态三轮 shuffle 回归
 	@test -n "$$ALGO_TEST_DSN" || (echo '需设置 ALGO_TEST_DSN'; exit 1)

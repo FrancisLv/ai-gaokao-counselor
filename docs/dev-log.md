@@ -21891,3 +21891,46 @@ active release。
 - 使用无头浏览器在 1440px 桌面和 390px 手机宽度截图检查，确认无页面级横向
   溢出，时间与表单项比例正常；
 - 未调用真实付费模型。
+
+## 644. 完成运行时韧性完整并发压测并修复三处并发缺陷
+
+**日期与范围**：2027-01-01。为 `#178` 补齐契约要求的隔离环境完整压测，覆盖
+正常、排队、限流、预算拒绝、熔断恢复和紧急停止；不调用真实付费模型，不修改
+active release。
+
+### 实现
+
+- 新增 `make load-runtime-resilience`，统一运行 LLM Gateway、Gateway 与
+  Orchestrator 三组压测并生成原始结果、汇总 JSON 和中文报告；
+- LLM Gateway 场景：100 个成功样本按 1/4/8/16 并发分档；模型容量拒绝、
+  账号额度拒绝、全站日预算拒绝、共享 Redis 熔断恢复和紧急停止；
+- Gateway 场景：两个实例共享同一 Redis 令牌桶的 120 请求突发，以及实例在途
+  容量上限测试；
+- Orchestrator 场景：真实 PostgreSQL 下 12 并发提交 32 个任务，验证全站队列
+  上限 8、并发 worker 全局活跃上限 2、唯一 run 与队列等待；
+- 新增压测结果结构、汇总脚本和脚本单测；CI 的 Orchestrator reliability
+  PostgreSQL job 纳入并发容量用例，LLM Gateway 集成 job 自动运行综合压测。
+
+### 压测发现并修复
+
+1. LLM Gateway 模型并发拒绝此前仍创建 logical call 与 provider attempt。
+   现把并发槽获取前移到预算预占前，并在拒绝、重试和异常路径释放租约；
+   容量拒绝时 logical call、provider attempt 和 provider 调用均为 0。
+2. Orchestrator 并发提交此前会超卖全局队列：上限 8 时实测接受 12。
+   现以事务级 PostgreSQL advisory lock 串行化容量检查与 run 入队。
+3. Orchestrator 多 worker claim 此前会突破全局活跃上限：上限 2 时实测领取 8。
+   现在 claim 事务内使用 advisory lock 和有效期租约活跃计数，最多只领取 2 个。
+
+### 结果与验证
+
+- 统一压测入口通过：9 个场景、403 个请求、0 个意外失败；
+- 正常场景 100/100 成功，`error_rate=0`，实际结算 `20000 USD_MICRO`；
+- 报告与机器可读结果：
+  `docs/qa/runtime-resilience-load-20270101/report-zh.md`、
+  `docs/qa/runtime-resilience-load-20270101/result.json`；
+- `make check`、`go test ./... -count=1` 通过；
+- 完整 LLM Gateway PostgreSQL 集成通过；
+- Python：842 项通过，51 项按设计跳过；
+- Orchestrator 提交、租约、画像、并发容量 41 项真实 PostgreSQL 回归通过；
+- CI 其余可靠性 PostgreSQL 集成模块 52 项通过；
+- 未调用真实付费模型，未修改 active release。

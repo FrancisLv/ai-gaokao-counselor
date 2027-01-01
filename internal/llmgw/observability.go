@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/ratelimit"
 )
 
 const llmTracerName = "svc-llm-gateway"
@@ -139,6 +140,7 @@ func (s *Service) callProviderAttempt(
 	ctx context.Context,
 	prepared *preparedCall,
 	attemptNo int32,
+	leases []ratelimit.Lease,
 ) (ProviderResponse, error) {
 	ctx, span := otel.Tracer(llmTracerName).Start(
 		ctx,
@@ -163,18 +165,6 @@ func (s *Service) callProviderAttempt(
 			),
 		),
 	)
-	leases, capacityErr := s.acquireProviderCapacity(ctx, prepared)
-	if capacityErr != nil {
-		span.SetAttributes(
-			attribute.String(
-				"stable_error_code",
-				ReasonProviderCapacityExceeded,
-			),
-		)
-		span.SetStatus(codes.Error, ReasonProviderCapacityExceeded)
-		span.End()
-		return ProviderResponse{}, capacityErr
-	}
 	defer func() {
 		if len(leases) == 0 {
 			return

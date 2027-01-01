@@ -138,6 +138,7 @@ func (s *Service) executeGovernedCallImpl(
 		}
 		return replayed, nil
 	}
+	defer s.releasePendingProviderCapacity(prepared)
 	prepared.cacheKeyHash = cacheKeyHash
 	if cacheClaim != nil {
 		prepared.cacheClaimToken = cacheClaim.token

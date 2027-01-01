@@ -63,6 +63,7 @@ jobs:
         run: |
           tests=(
             test_agent_execution
+            test_run_lifecycle_capacity_load
             test_run_lifecycle_migration
             test_run_lifecycle_lease
             test_run_observability

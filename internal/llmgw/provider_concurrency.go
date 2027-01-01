@@ -18,13 +18,14 @@ func (e *providerCapacityError) Unwrap() error { return e.stable }
 
 func (s *Service) acquireProviderCapacity(
 	ctx context.Context,
-	prepared *preparedCall,
+	route routeConfig,
+	selected modelPrice,
 ) ([]ratelimit.Lease, error) {
 	if s.providerLimiter == nil ||
 		(s.providerMaxTotal <= 0 && s.providerMaxPerModel <= 0) {
 		return nil, nil
 	}
-	ttl := time.Duration(prepared.route.timeoutMS)*time.Millisecond +
+	ttl := time.Duration(route.timeoutMS)*time.Millisecond +
 		5*time.Second
 	if ttl < 5*time.Second {
 		ttl = 5 * time.Second
@@ -73,14 +74,24 @@ func (s *Service) acquireProviderCapacity(
 		return nil, err
 	}
 	if err := acquire(
-		"llm:inflight:"+prepared.selected.provider+":"+
-			prepared.selected.modelID,
+		"llm:inflight:"+selected.provider+":"+selected.modelID,
 		s.providerMaxPerModel,
 	); err != nil {
 		s.releaseProviderCapacity(context.Background(), leases)
 		return nil, err
 	}
 	return leases, nil
+}
+
+func (s *Service) releasePendingProviderCapacity(prepared *preparedCall) {
+	if prepared == nil || len(prepared.providerCapacity) == 0 {
+		return
+	}
+	leases := prepared.providerCapacity
+	prepared.providerCapacity = nil
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s.releaseProviderCapacity(ctx, leases)
 }
 
 func (s *Service) releaseProviderCapacity(

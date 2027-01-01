@@ -110,6 +110,9 @@ logical_reservation =
 - UTF-8 字节数是 V1 的保守 token 上界；tokenizer 版本升级时可以降低过度预占，但不能削弱硬上限。
 - 预占前还检查 `(input_token_bound + max_output_tokens) * max_attempts` 是否会使 session token 超过 50000。
 - 预算不足返回 `BUDGET_EXCEEDED`，不调用供应商。
+- 进入预算预占事务前必须先取得当前候选模型的 provider 并发租约；无槽位时返回
+  `PROVIDER_CAPACITY_EXCEEDED`，不写 logical call、预算预占或 provider attempt。
+  首个 attempt 与预算预占同事务提交；备用 attempt 也必须在取得对应槽位后再创建。
 - 创建 `IN_PROGRESS` logical call、首个 `IN_PROGRESS` provider attempt 与预算预占
   在同一个 PostgreSQL 事务内提交；只有提交成功后才会退出事务并调用 provider。
 
@@ -509,7 +512,7 @@ ReconciliationRequest
 | `ACCOUNT_BUDGET_EXCEEDED` | 用户账号额度不足，不调用 provider |
 | `GLOBAL_BUDGET_EXCEEDED` | 全站日费用额度不足，不调用 provider |
 | `MODEL_CALLS_DISABLED` | 紧急停止生效，不创建新 provider attempt |
-| `PROVIDER_CAPACITY_EXCEEDED` | 模型在途并发不足，不调用 provider |
+| `PROVIDER_CAPACITY_EXCEEDED` | 模型在途并发不足，不调用 provider，不创建 logical call、预算预占或 provider attempt |
 | `PROVIDER_CIRCUIT_OPEN` | provider/model 熔断打开，按备用路由或失败关闭 |
 | `PROVIDER_CIRCUIT_UNAVAILABLE` | 熔断状态不可确认，失败关闭 |
 | `PRICE_UNAVAILABLE` | 不发起请求 |

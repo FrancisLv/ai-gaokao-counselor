@@ -1054,6 +1054,12 @@ class RunLifecycle:
                         await self._process_profile_run(receipt.run_id)
                     return receipt
 
+                # 队列上限检查与 run 插入必须在同一全局串行区内提交；
+                # 否则多个并发提交会同时读到旧计数并超卖队列容量。
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock("
+                    "hashtextextended('orchestrator:runtime-capacity', 0))"
+                )
                 await self._enforce_runtime_capacity(conn, command)
 
                 if (
@@ -7107,6 +7113,10 @@ class RunLifecycle:
         """取得执行权；租约未过期的其他 owner 不会被抢占。"""
         now = self._clock()
         async with conn.transaction():
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended('orchestrator:runtime-active', 0))"
+            )
             row = await (
                 await conn.execute(
                     """
@@ -7163,6 +7173,26 @@ class RunLifecycle:
                     )
             else:
                 remaining = row["active_execution_remaining_ms"]
+            active = await (
+                await conn.execute(
+                    """
+                    SELECT count(*)::int
+                    FROM run
+                    WHERE state = 'RUNNING'
+                      AND run_id <> %s
+                      AND (
+                          lease_expires_at IS NULL
+                          OR lease_expires_at > %s
+                      )
+                    """,
+                    (run_id, now),
+                )
+            ).fetchone()
+            if (
+                active is not None
+                and int(active["count"]) >= self._max_active_runs
+            ):
+                return None
 
             durable_reclaim = (
                 durable_agent and original_state == "RUNNING"

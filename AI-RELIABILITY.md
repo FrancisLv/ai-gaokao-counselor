@@ -66,8 +66,11 @@ GitHub Actions 只运行确定性测试和离线 fixture，不调用真实付费
 - 全站紧急停止只阻止新模型调用，不影响查询、取消、发布和在途结算。
 - 额度管理控制面为 `Gateway → LLM Gateway BudgetControl`；原用户任务链仍为
   `Gateway → Orchestrator → LLM Gateway`。
-- 隔离 PostgreSQL + fake provider 的 100 样本压测：`error_rate=0`，
-  `P95=21.24ms`、`P99=31.95ms`；该结果不代表真实 provider 延迟。
+- 隔离 PostgreSQL + miniredis + fake provider 的完整压测覆盖正常、排队、共享
+  限流、预算拒绝、熔断恢复和紧急停止；本轮 9 个场景、403 个请求、0 个意外失败。
+  机器可读结果和中文报告见
+  [压测报告](docs/qa/runtime-resilience-load-20270101/report-zh.md)；
+  该结果不代表真实 provider 延迟。
 
 ### 管理员启用 required checks
 
@@ -172,6 +175,10 @@ ORCHESTRATOR_TEST_DSN='postgresql://.../orchestrator_test' \
 
 LLMGW_TEST_DSN='postgresql://.../llmgw_test' \
   make test-integration-llmgw
+
+LLMGW_TEST_DSN='postgresql://.../llmgw_test' \
+ORCHESTRATOR_TEST_DSN='postgresql://.../orchestrator_test' \
+  make load-runtime-resilience PY="$PY"
 ```
 
 离线签字证据：
@@ -186,7 +193,8 @@ LLMGW_TEST_DSN='postgresql://.../llmgw_test' \
   全国数据完整。
 - 常规 CI 不调用真实付费模型；真实模型质量由人工授权评测和不可变 EvalRun 证明。
 - 统一端到端可靠性报告、检索 Evidence Precision 和 rerank／Verifier 消融尚未完成。
-- Playwright 全链路 E2E、真实供应商 100 样本压测和商业 SLA 尚未实现。
+- Playwright 全链路 E2E、真实供应商容量／延迟压测和商业 SLA 尚未实现；当前完整
+  压测使用隔离 PostgreSQL、miniredis 和 fake provider。
 - 本系统不保证录取，不宣称“零幻觉”或“完整自主 Agent”，也不声称达到商业 SLA。
 
 ## 8. 面试演示顺序

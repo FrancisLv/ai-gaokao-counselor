@@ -248,6 +248,7 @@ type preparedCall struct {
 	accountBudgetApplied bool
 	platformPeriodStart  *time.Time
 	providerRequest      ProviderRequest
+	providerCapacity     []ratelimit.Lease
 	traceID              string
 	startedAt            time.Time
 	attemptStartedAt     time.Time

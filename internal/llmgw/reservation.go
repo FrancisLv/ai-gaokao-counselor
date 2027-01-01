@@ -82,6 +82,23 @@ func (s *Service) reserveCall(
 	if err != nil {
 		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "供应商 attempt 成本计算失败")
 	}
+	providerCapacity, capacityErr := s.acquireProviderCapacity(
+		ctx,
+		route,
+		prepared.selected,
+	)
+	if capacityErr != nil {
+		return nil, nil, capacityErr
+	}
+	capacityTransferred := false
+	defer func() {
+		if !capacityTransferred {
+			s.releaseProviderCapacity(
+				context.Background(),
+				providerCapacity,
+			)
+		}
+	}()
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -219,6 +236,8 @@ func (s *Service) reserveCall(
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "提交预算预占失败")
 	}
+	prepared.providerCapacity = providerCapacity
+	capacityTransferred = true
 	return prepared, nil, nil
 }
 
