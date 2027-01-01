@@ -1,0 +1,53 @@
+{
+  "component": "gateway",
+  "scenarios": [
+    {
+      "name": "shared_rate_limit",
+      "description": "两个 Gateway 实例共享同一 Redis 令牌桶，READ 容量 30/分钟，12 并发发送 120 个请求。",
+      "requests": 120,
+      "valid_samples": 120,
+      "successful": 30,
+      "expected_rejected": 90,
+      "unexpected_errors": 0,
+      "error_rate": 0,
+      "latency_ms": {
+        "samples": 120,
+        "p50_ms": 1.181,
+        "p95_ms": 6.578,
+        "p99_ms": 7.778,
+        "max_ms": 8.235
+      },
+      "provider_calls": 0,
+      "notes": [
+        "两个独立 RuntimeRateLimiter 指向同一 Redis",
+        "允许：HTTP 200",
+        "拒绝：HTTP 429 + RATE_LIMITED + Retry-After"
+      ],
+      "passed": true
+    },
+    {
+      "name": "gateway_inflight_capacity",
+      "description": "Gateway 实例在途请求上限为 4，24 个并发请求同时进入时返回稳定容量拒绝。",
+      "requests": 24,
+      "valid_samples": 24,
+      "successful": 4,
+      "expected_rejected": 20,
+      "unexpected_errors": 0,
+      "error_rate": 0,
+      "latency_ms": {
+        "samples": 24,
+        "p50_ms": 1.83,
+        "p95_ms": 64.384,
+        "p99_ms": 64.4,
+        "max_ms": 64.4
+      },
+      "provider_calls": 0,
+      "notes": [
+        "允许：HTTP 200",
+        "拒绝：HTTP 429 + CAPACITY_EXCEEDED + Retry-After",
+        "handler 固定执行 60ms"
+      ],
+      "passed": true
+    }
+  ]
+}

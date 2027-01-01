@@ -1,0 +1,303 @@
+{
+  "version": 1,
+  "suite": "runtime-resilience-acceptance-load",
+  "generated_at": "2027-01-01T02:29:40.453164+00:00",
+  "git_sha": "1b9d0d121ef3827a453af19b09abf5648ffabad5",
+  "passed": true,
+  "environment": {
+    "mode": "isolated",
+    "database": "PostgreSQL test database with isolated schemas",
+    "redis": "miniredis",
+    "provider": "fake provider",
+    "real_paid_model": false,
+    "os": "macOS-26.4.1-arm64-arm-64bit",
+    "architecture": "arm64",
+    "python": "3.11.17",
+    "cpu_count": 18
+  },
+  "summary": {
+    "scenarios": 9,
+    "requests": 403,
+    "successful": 154,
+    "expected_rejected": 249,
+    "unexpected_errors": 0,
+    "error_rate": 0.0
+  },
+  "components": [
+    {
+      "component": "llm_gateway",
+      "scenarios": [
+        {
+          "name": "normal",
+          "description": "100 个成功样本，按 1/4/8/16 并发分档执行真实 PostgreSQL 预算预占与结算。",
+          "requests": 100,
+          "valid_samples": 100,
+          "successful": 100,
+          "expected_rejected": 0,
+          "unexpected_errors": 0,
+          "error_rate": 0,
+          "latency_ms": {
+            "samples": 100,
+            "p50_ms": 10.335,
+            "p95_ms": 21.582,
+            "p99_ms": 27.274,
+            "max_ms": 30.682
+          },
+          "provider_calls": 100,
+          "metrics": {
+            "provider_attempts": 100,
+            "reserved_micro_usd": 0,
+            "settled_micro_usd": 20000
+          },
+          "notes": [
+            "并发分档：1、4、8、16",
+            "fake provider 每次固定延迟 5ms"
+          ],
+          "passed": true
+        },
+        {
+          "name": "provider_capacity",
+          "description": "模型全局/单模型并发上限为 2、等待 15ms，观察成功执行和有界容量拒绝。",
+          "requests": 24,
+          "valid_samples": 24,
+          "successful": 6,
+          "expected_rejected": 18,
+          "unexpected_errors": 0,
+          "error_rate": 0,
+          "latency_ms": {
+            "samples": 24,
+            "p50_ms": 108.45,
+            "p95_ms": 176.51,
+            "p99_ms": 179.705,
+            "max_ms": 179.705
+          },
+          "provider_calls": 6,
+          "metrics": {
+            "logical_calls": 6,
+            "provider_attempts": 6,
+            "reserved_micro_usd": 0,
+            "settled_micro_usd": 1200
+          },
+          "notes": [
+            "provider 并发上限：全局 2、单模型 2",
+            "有界等待：15ms",
+            "fake provider 每次固定延迟 60ms"
+          ],
+          "passed": true
+        },
+        {
+          "name": "account_budget_reject",
+          "description": "账号可用额度为 5000 USD_MICRO，12 并发提交 48 个请求，验证原子预占与拒绝。",
+          "requests": 48,
+          "valid_samples": 48,
+          "successful": 1,
+          "expected_rejected": 47,
+          "unexpected_errors": 0,
+          "error_rate": 0,
+          "latency_ms": {
+            "samples": 48,
+            "p50_ms": 3.7,
+            "p95_ms": 12.37,
+            "p99_ms": 30.099,
+            "max_ms": 30.099
+          },
+          "provider_calls": 1,
+          "metrics": {
+            "limit_micro_usd": 5000,
+            "provider_attempts": 1,
+            "reserved_micro_usd": 0,
+            "settled_micro_usd": 200
+          },
+          "notes": [
+            "并发度：12",
+            "拒绝码：ACCOUNT_BUDGET_EXCEEDED"
+          ],
+          "passed": true
+        },
+        {
+          "name": "global_budget_reject",
+          "description": "全站日预算为 5000 USD_MICRO，12 并发提交 48 个请求，验证共享费用保险丝。",
+          "requests": 48,
+          "valid_samples": 48,
+          "successful": 2,
+          "expected_rejected": 46,
+          "unexpected_errors": 0,
+          "error_rate": 0,
+          "latency_ms": {
+            "samples": 48,
+            "p50_ms": 6.689,
+            "p95_ms": 18.958,
+            "p99_ms": 34.59,
+            "max_ms": 34.59
+          },
+          "provider_calls": 2,
+          "metrics": {
+            "limit_micro_usd": 5000,
+            "provider_attempts": 2,
+            "reserved_micro_usd": 0,
+            "settled_micro_usd": 400
+          },
+          "notes": [
+            "并发度：12",
+            "拒绝码：GLOBAL_BUDGET_EXCEEDED"
+          ],
+          "passed": true
+        },
+        {
+          "name": "circuit_recovery",
+          "description": "共享 Redis 熔断阈值 2、打开 80ms，注入供应商失败后验证 OPEN 快速拒绝与 HALF_OPEN 恢复。",
+          "requests": 5,
+          "valid_samples": 5,
+          "successful": 2,
+          "expected_rejected": 3,
+          "unexpected_errors": 0,
+          "error_rate": 0,
+          "latency_ms": {
+            "samples": 5,
+            "p50_ms": 4.675,
+            "p95_ms": 8.014,
+            "p99_ms": 8.014,
+            "max_ms": 8.014
+          },
+          "provider_calls": 4,
+          "metrics": {
+            "open_rejections": 1,
+            "recovery_calls": 2
+          },
+          "notes": [
+            "故障注入：2 次 PROVIDER_UNAVAILABLE",
+            "OPEN 期间 provider 调用保持为 2",
+            "冷却后半开探测成功并恢复 CLOSED"
+          ],
+          "passed": true
+        },
+        {
+          "name": "emergency_stop",
+          "description": "开启全站紧急停止后新模型调用失败关闭，恢复后只允许新的成功调用进入 provider。",
+          "requests": 2,
+          "valid_samples": 2,
+          "successful": 1,
+          "expected_rejected": 1,
+          "unexpected_errors": 0,
+          "error_rate": 0,
+          "latency_ms": {
+            "samples": 2,
+            "p50_ms": 2.653,
+            "p95_ms": 4.483,
+            "p99_ms": 4.483,
+            "max_ms": 4.483
+          },
+          "provider_calls": 1,
+          "notes": [
+            "开启时拒绝码：MODEL_CALLS_DISABLED",
+            "关闭后新调用恢复成功"
+          ],
+          "passed": true
+        }
+      ]
+    },
+    {
+      "component": "gateway",
+      "scenarios": [
+        {
+          "name": "shared_rate_limit",
+          "description": "两个 Gateway 实例共享同一 Redis 令牌桶，READ 容量 30/分钟，12 并发发送 120 个请求。",
+          "requests": 120,
+          "valid_samples": 120,
+          "successful": 30,
+          "expected_rejected": 90,
+          "unexpected_errors": 0,
+          "error_rate": 0,
+          "latency_ms": {
+            "samples": 120,
+            "p50_ms": 1.181,
+            "p95_ms": 6.578,
+            "p99_ms": 7.778,
+            "max_ms": 8.235
+          },
+          "provider_calls": 0,
+          "notes": [
+            "两个独立 RuntimeRateLimiter 指向同一 Redis",
+            "允许：HTTP 200",
+            "拒绝：HTTP 429 + RATE_LIMITED + Retry-After"
+          ],
+          "passed": true
+        },
+        {
+          "name": "gateway_inflight_capacity",
+          "description": "Gateway 实例在途请求上限为 4，24 个并发请求同时进入时返回稳定容量拒绝。",
+          "requests": 24,
+          "valid_samples": 24,
+          "successful": 4,
+          "expected_rejected": 20,
+          "unexpected_errors": 0,
+          "error_rate": 0,
+          "latency_ms": {
+            "samples": 24,
+            "p50_ms": 1.83,
+            "p95_ms": 64.384,
+            "p99_ms": 64.4,
+            "max_ms": 64.4
+          },
+          "provider_calls": 0,
+          "notes": [
+            "允许：HTTP 200",
+            "拒绝：HTTP 429 + CAPACITY_EXCEEDED + Retry-After",
+            "handler 固定执行 60ms"
+          ],
+          "passed": true
+        }
+      ]
+    },
+    {
+      "component": "orchestrator",
+      "scenarios": [
+        {
+          "name": "queue_capacity",
+          "description": "真实 PostgreSQL 下 12 并发提交 32 个生成任务，全站队列上限 8、全局活跃执行上限 2。",
+          "requests": 32,
+          "valid_samples": 32,
+          "successful": 8,
+          "expected_rejected": 24,
+          "unexpected_errors": 0,
+          "error_rate": 0.0,
+          "latency_ms": {
+            "samples": 32,
+            "p50_ms": 33.69,
+            "p95_ms": 77.267,
+            "p99_ms": 78.801,
+            "max_ms": 78.801
+          },
+          "queue_peak": 8,
+          "queue_wait_ms": {
+            "samples": 2,
+            "p50_ms": 105.32,
+            "p95_ms": 105.867,
+            "p99_ms": 105.867,
+            "max_ms": 105.867
+          },
+          "provider_calls": 0,
+          "metrics": {
+            "total_runs_after_submit": 8,
+            "queued_before_claim": 8,
+            "queued_after_claim": 6,
+            "running_after_claim": 2,
+            "claimed_runs": 2,
+            "max_claims_per_worker": 2
+          },
+          "notes": [
+            "拒绝码：CAPACITY_EXCEEDED",
+            "所有允许的 run 均有唯一 run_id，无重复创建",
+            "8 个不同 run 并发 claim 时全局最多领取 2 个任务"
+          ],
+          "passed": true
+        }
+      ]
+    }
+  ],
+  "findings": [
+    "LLM Gateway 模型并发拒绝曾仍创建 provider attempt；现改为在预算/attempt 写入前获取并发槽，并在所有拒绝和失败路径释放租约。",
+    "Orchestrator 并发提交曾突破全站队列上限（上限 8、实测接受 12）；现以事务级 advisory lock 串行化容量检查和入队。",
+    "Orchestrator 多 worker claim 曾突破全局活跃执行上限（上限 2、实测 8）；现以事务级 advisory lock 和活跃计数约束领取。"
+  ]
+}

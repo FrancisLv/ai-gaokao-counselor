@@ -1,0 +1,45 @@
+{
+  "component": "orchestrator",
+  "scenarios": [
+    {
+      "name": "queue_capacity",
+      "description": "真实 PostgreSQL 下 12 并发提交 32 个生成任务，全站队列上限 8、全局活跃执行上限 2。",
+      "requests": 32,
+      "valid_samples": 32,
+      "successful": 8,
+      "expected_rejected": 24,
+      "unexpected_errors": 0,
+      "error_rate": 0.0,
+      "latency_ms": {
+        "samples": 32,
+        "p50_ms": 33.69,
+        "p95_ms": 77.267,
+        "p99_ms": 78.801,
+        "max_ms": 78.801
+      },
+      "queue_peak": 8,
+      "queue_wait_ms": {
+        "samples": 2,
+        "p50_ms": 105.32,
+        "p95_ms": 105.867,
+        "p99_ms": 105.867,
+        "max_ms": 105.867
+      },
+      "provider_calls": 0,
+      "metrics": {
+        "total_runs_after_submit": 8,
+        "queued_before_claim": 8,
+        "queued_after_claim": 6,
+        "running_after_claim": 2,
+        "claimed_runs": 2,
+        "max_claims_per_worker": 2
+      },
+      "notes": [
+        "拒绝码：CAPACITY_EXCEEDED",
+        "所有允许的 run 均有唯一 run_id，无重复创建",
+        "8 个不同 run 并发 claim 时全局最多领取 2 个任务"
+      ],
+      "passed": true
+    }
+  ]
+}
