@@ -855,6 +855,19 @@ async def run_durable_policy_answer(
                         raise AssertionError(
                             "valid policy answer missing payload"
                         )
+                    if (
+                        policy_scope_kind
+                        == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+                    ):
+                        rendered = (
+                            rea._complete_school_wide_policy_payload(
+                                rendered=rendered,
+                                fact_bundle=outcome.bundle,
+                                required_policy_fact_ids=(
+                                    required_policy_fact_ids
+                                ),
+                            )
+                        )
                 if (
                     policy_scope_kind
                     == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION

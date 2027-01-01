@@ -4039,9 +4039,9 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertEqual(
             view.current_interrupt.payload["question"],
             (
-                "当前一次只能解释一个院校专业组。"
-                "请先选择你想了解的专业组；"
-                "如果问题中提到了多个专业组，请分别提问。"
+                "系统一次只能解释一个院校专业组。"
+                "请从下方选项中选择一个，"
+                "或补充专业组代码后再提问。"
             ),
         )
         clarification = view.current_interrupt.payload[

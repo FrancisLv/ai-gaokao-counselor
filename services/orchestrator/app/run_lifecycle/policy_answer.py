@@ -55,6 +55,7 @@ from app.run_lifecycle.report_explain_agent import (
     _POLICY_CHARTER_SCOPE_LIMITATION,
     _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
     _POLICY_NO_EVIDENCE_SUMMARY,
+    _POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION,
     _POLICY_UNAVAILABLE_SUMMARY,
     _clean_major_group,
     _complete_school_wide_policy_payload,
@@ -589,6 +590,19 @@ class PolicyAnswerAgent:
                         raise AssertionError(
                             "valid policy answer missing payload"
                         )
+                    if (
+                        policy_scope_kind
+                        == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
+                    ):
+                        rendered = (
+                            _complete_school_wide_policy_payload(
+                                rendered=rendered,
+                                fact_bundle=bundle,
+                                required_policy_fact_ids=(
+                                    required_policy_fact_ids
+                                ),
+                            )
+                        )
                 if (
                     policy_scope_kind
                     == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
@@ -881,7 +895,14 @@ def _insufficient_policy_answer(
     else:
         summary = _POLICY_NO_EVIDENCE_SUMMARY
     limitations = []
-    if limitation:
+    if (
+        limitation
+        and not (
+            failure_reason == "POLICY_RETRIEVAL_UNAVAILABLE"
+            and limitation
+            == _POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION
+        )
+    ):
         limitations.append(limitation)
     if not personal_eligibility_requested:
         limitations.append(_POLICY_CHARTER_SCOPE_LIMITATION)

@@ -558,10 +558,10 @@ class DurablePolicyAnswerTests(
         self.assertEqual(first.payload["status"], "ANSWERED")
         self.assertEqual(
             first.payload["answer_mode"],
-            "DETERMINISTIC_FALLBACK",
+            "LLM_ASSISTED",
             first.payload,
         )
-        self.assertTrue(first.payload["degraded"])
+        self.assertFalse(first.payload["degraded"])
         self.assertEqual(len(retriever.queries), 1)
         self.assertEqual(len(model.answer_requests), 1)
         self.assertEqual(

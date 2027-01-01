@@ -249,6 +249,7 @@ from app.run_lifecycle.report_explain_agent import (
     ReportExplanationAgent,
     ReportExplanationModel,
     ReportToolTrace,
+    READONLY_CANDIDATE_AMBIGUOUS_COPY,
     apply_supported_followups,
     build_initial_report_followups,
     _project_readonly_explanation_payload,
@@ -14686,11 +14687,7 @@ class RunLifecycle:
         if reason_code == "READONLY_SCHOOL_AMBIGUOUS":
             return "找到了多个同名学校，请选择你要查询的学校或补充院校代码。"
         if reason_code == "READONLY_CANDIDATE_AMBIGUOUS":
-            return (
-                "当前一次只能解释一个院校专业组。"
-                "请先选择你想了解的专业组；"
-                "如果问题中提到了多个专业组，请分别提问。"
-            )
+            return READONLY_CANDIDATE_AMBIGUOUS_COPY
         if reason_code == "READONLY_SCHOOL_NOT_FOUND":
             return "暂时无法确认你提到的学校，请补充学校全称或院校代码。"
         missing = [
@@ -14971,11 +14968,7 @@ class RunLifecycle:
         if resolution.status != "RESOLVED":
             raise RunLifecycleError(
                 "READONLY_CANDIDATE_AMBIGUOUS",
-                (
-                    "当前一次只能解释一个院校专业组。"
-                    "请先选择你想了解的专业组；"
-                    "如果问题中提到了多个专业组，请分别提问。"
-                ),
+                READONLY_CANDIDATE_AMBIGUOUS_COPY,
             )
         return resolution.candidate_ref, resolution.school_id
 

@@ -1095,6 +1095,291 @@ class ReportExplanationFailureTests(
 class PolicyAnswerFailureTests(
     unittest.IsolatedAsyncioTestCase
 ):
+    async def test_school_wide_answer_completes_missing_numbered_rules(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        admission_principles = conversation_support.policy_evidence(
+            evidence_id="evidence-bju-principles-one",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十四条",
+            excerpt=(
+                "录取原则 "
+                "1.严格执行国家及各省（自治区、直辖市）"
+                "教育主管部门有关招生工作的规定。 "
+                "2.按照平行志愿投档的批次，学校调档比例"
+                "原则上控制在105%以内。"
+            ),
+        )
+        admission_continuation = (
+            conversation_support.policy_evidence(
+                evidence_id="evidence-bju-principles-two",
+                release_id=release_id,
+                school_id="30",
+                title="北京工业大学2025年本科招生章程",
+                section_path="第四章 录取 > 第十四条",
+                excerpt=(
+                    "录取原则 "
+                    "3.对政策加分实行提档加分"
+                    "（不适用于不做分省计划的招生类型），"
+                    "进专业不加分的原则。 "
+                    "4.往届生与应届生一视同仁录取。"
+                ),
+            )
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        admission_continuation,
+                        admission_principles,
+                    ),
+                )
+
+        class Model:
+            async def answer(self, request):
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "北京工业大学招生章程的录取规则"
+                                "主要包括调档比例和加分政策。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "按照平行志愿投档的批次，学校"
+                                "调档比例原则上控制在105%以内。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "对政策加分实行提档加分，"
+                                "进专业不加分。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        outcome = await PolicyAnswerAgent(
+            Model(),
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-policy-rules",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text="北京工业大学招生章程有哪些录取规则？",
+            resolution=replace(
+                _policy_resolution(school_id="30"),
+                resolved_university_name="北京工业大学",
+                policy_scope_kind="SCHOOL_WIDE_ENUMERATION",
+                deterministic_policy_scope=(
+                    "SCHOOL_WIDE_ENUMERATION"
+                ),
+                policy_scope_decision_source="DETERMINISTIC",
+            ),
+            school_name="北京工业大学",
+        )
+
+        answer = outcome.payload["answer"]
+        self.assertIn("调档比例", answer)
+        self.assertIn("政策加分", answer)
+        self.assertIn("严格执行国家及各省", answer)
+        self.assertIn("往届生与应届生", answer)
+
+    async def test_policy_multi_requirement_answer_does_not_repeat_fact_content(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        evidence = _fixture_result(
+            dataset,
+            "ri-052-policy-bju203-multi-requirement-summary",
+        ).evidence[0]
+        fact_id = f"policy.evidence.{evidence.evidence_id}.source"
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            async def answer(self, request):
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "北京工业大学 203专业组外语单科"
+                                f"要求不低于 [[fact:{fact_id}]] "
+                                "分（满分150分）。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "色盲考生限报专业包括：土木工程、"
+                                "土木类、智能建造、建筑环境与能源"
+                                "应用工程（建环和信计双学士学位）、"
+                                "材料类、交通运输类、生物医学工程、"
+                                "生物技术、计算机科学与技术、"
+                                "信息安全、物联网工程等。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "色盲、色弱考生限报专业包括：建筑学、"
+                                "城乡规划、工业设计、环境科学与工程类、"
+                                "新能源科学与工程 (新能源和环科双学士"
+                                "学位)、应用化学、化学生物学、生物医学"
+                                "工程（化生医工交叉双学士学位）、设计"
+                                "学类、美术学类等。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        outcome = await PolicyAnswerAgent(
+            Model(),
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-policy-multi-requirement",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text=(
+                "北京工业大学 203 专业组外语单科要多少分？"
+                "色盲的话哪些专业不能报？"
+            ),
+            resolution=replace(
+                _policy_resolution(school_id="30"),
+                resolved_university_name="北京工业大学",
+                resolved_major_group="203",
+            ),
+            school_name="北京工业大学",
+        )
+
+        answer = outcome.payload["answer"]
+        self.assertIn("外语单科", answer)
+        self.assertIn("110分", answer)
+        self.assertIn("色盲考生限报专业包括", answer)
+        self.assertIn("色盲、色弱考生限报专业包括", answer)
+        self.assertEqual(answer.count("计算机科学与技术"), 1)
+        self.assertEqual(answer.count("建筑学"), 1)
+
+    async def test_policy_exception_answer_removes_basis_label_and_answers_exception(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        evidence = conversation_support.policy_evidence(
+            evidence_id="evidence-amu-exception",
+            release_id=release_id,
+            school_id="1001",
+            title="安徽医科大学2025年本科招生章程",
+            section_path="第四章 录取规则 > 第十五条~第十八条",
+            excerpt=(
+                "学校2025年招生专业中除公共事业管理、"
+                "健康服务与管理、健康服务与管理（中外合作办学）、"
+                "法学、养老服务管理、大数据管理与应用、知识产权、"
+                "运动康复、医疗保险等专业外，其余专业均不接收"
+                "色盲色弱考生就读。"
+            ),
+        )
+        fact_id = f"policy.evidence.{evidence.evidence_id}.source"
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            async def answer(self, request):
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=f"依据 [[fact:{fact_id}]]。。",
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        outcome = await PolicyAnswerAgent(
+            Model(),
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-policy-exception",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text=(
+                "安徽医科大学 101 专业组哪些专业不收色盲色弱？"
+                "有没有例外？"
+            ),
+            resolution=replace(
+                _policy_resolution(school_id="1001"),
+                resolved_university_name="安徽医科大学",
+                resolved_major_group="101",
+            ),
+            school_name="安徽医科大学",
+        )
+
+        answer = outcome.payload["answer"]
+        self.assertNotIn("依据 ", answer)
+        self.assertNotIn("。。", answer)
+        self.assertIn("有例外", answer)
+        self.assertIn("公共事业管理", answer)
+        self.assertIn("其余专业均不接收色盲色弱考生就读", answer)
+
     async def test_direct_single_fact_answer_skips_model(self):
         from dataclasses import replace
 
@@ -1863,6 +2148,10 @@ class PolicyAnswerFailureTests(
 
         self.assertIn(
             "暂时无法确认",
+            outcome.payload["answer"],
+        )
+        self.assertNotIn(
+            "部分招生章程暂时无法核对",
             outcome.payload["answer"],
         )
         events = [

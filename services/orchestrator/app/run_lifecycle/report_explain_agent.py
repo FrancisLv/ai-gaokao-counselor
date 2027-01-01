@@ -295,6 +295,25 @@ _POLICY_BASIS_LABEL_PATTERN = re.compile(
     r"(?:(?:根据|依据)\s*)?依据"
     r"\s*[：:]\s*"
 )
+_POLICY_LEADING_BARE_BASIS_LABEL_PATTERN = re.compile(
+    r"^\s*依据\s+(?=[\u4e00-\u9fffA-Za-z])"
+)
+_POLICY_REPEATED_PUNCTUATION_PATTERN = re.compile(
+    r"([。！？，、；：])\1+"
+)
+_POLICY_EXCEPTION_STATEMENT_PATTERN = re.compile(
+    r"(?P<prefix>学校[0-9]{4}年招生专业中)?"
+    r"除(?P<exceptions>[^。\n]+?)外，"
+    r"其余(?P<remainder>专业均不接收[^。\n]+)[。]?"
+)
+_POLICY_BLOCK_SENTENCE_SPLIT_PATTERN = re.compile(
+    r"(?<=[。！？])\s*|\n+"
+)
+READONLY_CANDIDATE_AMBIGUOUS_COPY = (
+    "系统一次只能解释一个院校专业组。"
+    "请从下方选项中选择一个，"
+    "或补充专业组代码后再提问。"
+)
 _POLICY_VISIBLE_ELLIPSIS_PATTERN = re.compile(
     r"(?<=[。；;！？])\s*(?:…|\.{3,})\s*(?=\S)"
 )
@@ -4606,11 +4625,7 @@ def _candidate_clarification_payload(
             }
         ]
     elif resolution.status == "AMBIGUOUS":
-        summary = (
-            "当前一次只能解释一个院校专业组。"
-            "请先选择你想了解的专业组；"
-            "如果问题中提到了多个专业组，请分别提问。"
-        )
+        summary = READONLY_CANDIDATE_AMBIGUOUS_COPY
         blocks = [
             {
                 "kind": "SUMMARY",
@@ -8327,6 +8342,108 @@ async def _answer_and_render_model_answer(
     raise AssertionError("unreachable report answer retry state")
 
 
+def _deduplicate_policy_model_blocks(
+    blocks: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """移除摘要已覆盖的政策事实块，并清理摘要中的重复句子。"""
+    deduplicated = [dict(block) for block in blocks]
+    index = 0
+    while index < len(deduplicated):
+        earlier = deduplicated[index]
+        if earlier.get("kind") not in {"SUMMARY", "REASON"}:
+            index += 1
+            continue
+        earlier_text = str(earlier.get("text") or "")
+        earlier_fact_ids = set(_string_tuple(
+            earlier.get("fact_refs")
+        ))
+        policy_fact_ids = {
+            fact_id
+            for fact_id in earlier_fact_ids
+            if fact_id.startswith("policy.evidence.")
+        }
+        if not policy_fact_ids or not earlier_text:
+            index += 1
+            continue
+
+        later_index = index + 1
+        while later_index < len(deduplicated):
+            later = deduplicated[later_index]
+            later_fact_ids = set(_string_tuple(
+                later.get("fact_refs")
+            ))
+            shared_fact_ids = (
+                policy_fact_ids & later_fact_ids
+            )
+            if (
+                later.get("kind") != "FACT"
+                or not shared_fact_ids
+            ):
+                later_index += 1
+                continue
+
+            later_text = str(later.get("text") or "")
+            similarity = _policy_fact_model_match_score(
+                earlier_text,
+                later_text,
+            )
+            if similarity >= _POLICY_FACT_BINDING_THRESHOLD:
+                earlier["fact_refs"] = list(dict.fromkeys((
+                    *_string_tuple(earlier.get("fact_refs")),
+                    *_string_tuple(later.get("fact_refs")),
+                )))
+                earlier["evidence_ids"] = list(dict.fromkeys((
+                    *_string_tuple(
+                        earlier.get("evidence_ids")
+                    ),
+                    *_string_tuple(
+                        later.get("evidence_ids")
+                    ),
+                )))
+                deduplicated.pop(later_index)
+                continue
+
+            sentences = [
+                sentence.strip()
+                for sentence in (
+                    _POLICY_BLOCK_SENTENCE_SPLIT_PATTERN.split(
+                        earlier_text
+                    )
+                )
+                if sentence.strip()
+            ]
+            kept = [
+                sentence
+                for sentence in sentences
+                if _policy_fact_model_match_score(
+                    sentence,
+                    later_text,
+                )
+                < _POLICY_FACT_BINDING_THRESHOLD
+            ]
+            if kept and len(kept) < len(sentences):
+                earlier_text = "\n".join(kept)
+                earlier["text"] = earlier_text
+            elif not kept:
+                earlier["fact_refs"] = list(dict.fromkeys((
+                    *_string_tuple(earlier.get("fact_refs")),
+                    *_string_tuple(later.get("fact_refs")),
+                )))
+                earlier["evidence_ids"] = list(dict.fromkeys((
+                    *_string_tuple(
+                        earlier.get("evidence_ids")
+                    ),
+                    *_string_tuple(
+                        later.get("evidence_ids")
+                    ),
+                )))
+                deduplicated.pop(later_index)
+                continue
+            later_index += 1
+        index += 1
+    return deduplicated
+
+
 def _render_model_answer(
     *,
     draft: ReportAnswerDraft,
@@ -8506,6 +8623,10 @@ def _render_model_answer(
                     remove_classification_labels
                 ),
             )
+            rendered = _clarify_policy_exception_answer(
+                rendered,
+                question_text=question_text,
+            )
         rendered = _REPEATED_INSTITUTION_NAME_PATTERN.sub(
             r"\1",
             rendered,
@@ -8565,6 +8686,8 @@ def _render_model_answer(
         allow_fact_only_policy_answer and bool(blocks)
     ):
         raise ReportExplainRejected("MODEL_SUMMARY_REQUIRED")
+    if require_policy_evidence and tier_skeleton is None:
+        blocks = _deduplicate_policy_model_blocks(blocks)
     if required_policy_fact_ids:
         rendered_policy_fact_ids = {
             str(fact_id)
@@ -9922,6 +10045,10 @@ def _normalize_policy_user_text(
         if updated == cleaned:
             break
         cleaned = updated
+    cleaned = _POLICY_LEADING_BARE_BASIS_LABEL_PATTERN.sub(
+        "",
+        cleaned,
+    ).strip()
     cleaned = _POLICY_VISIBLE_ELLIPSIS_PATTERN.sub(
         "\n",
         cleaned,
@@ -9942,7 +10069,42 @@ def _normalize_policy_user_text(
                     cleaned[:colon_ordinal.start()]
                     + remainder
                 )
+    cleaned = _POLICY_REPEATED_PUNCTUATION_PATTERN.sub(
+        r"\1",
+        cleaned,
+    )
     return cleaned.strip()
+
+
+def _clarify_policy_exception_answer(
+    text: str,
+    *,
+    question_text: str,
+) -> str:
+    if "例外" not in str(question_text or ""):
+        return text
+    if "有例外" in text:
+        return text
+
+    def replace(match: re.Match[str]) -> str:
+        prefix = str(match.group("prefix") or "").strip()
+        if prefix:
+            prefix = f"{prefix}，"
+        exceptions = str(
+            match.group("exceptions") or ""
+        ).strip()
+        remainder = str(
+            match.group("remainder") or ""
+        ).strip()
+        return (
+            f"有例外：{prefix}{exceptions}"
+            f"不在此限制范围内；除此之外，其余{remainder}。"
+        )
+
+    return _POLICY_EXCEPTION_STATEMENT_PATTERN.sub(
+        replace,
+        text,
+    )
 
 
 def _normalized_policy_model_text(text: str) -> str:
@@ -11041,45 +11203,62 @@ def _complete_school_wide_policy_payload(
     fact_bundle: ReportFactBundle,
     required_policy_fact_ids: Sequence[str],
 ) -> dict[str, Any]:
-    """用同一批已绑定事实补齐模型漏掉的学校级规则。"""
+    """使用同一批绑定事实组成完整、有序的学校级规则正文。"""
     updated = dict(rendered)
-    blocks = [
+    model_blocks = [
         dict(block)
         for block in _mapping_sequence(
             rendered.get("blocks")
         )
     ]
-    rendered_fact_ids = {
-        fact_id
-        for block in blocks
-        for fact_id in _string_tuple(
-            block.get("fact_refs")
-        )
-    }
     fact_map = fact_bundle.fact_map
-    missing = tuple(
-        fact_map[fact_id]
-        for fact_id in required_policy_fact_ids
-        if (
-            fact_id in fact_map
-            and fact_id not in rendered_fact_ids
+    required_facts = [
+        (position, fact_map[fact_id])
+        for position, fact_id in enumerate(
+            required_policy_fact_ids
         )
-    )
-    if not missing:
+        if fact_id in fact_map
+    ]
+    if not required_facts:
         return updated
 
-    citations = [
-        dict(citation)
-        for citation in _mapping_sequence(
-            rendered.get("citations")
+    def source_order(
+        entry: tuple[int, ReportOverviewFact],
+    ) -> tuple[int, int, int, str, int]:
+        position, fact = entry
+        citation = next(
+            (
+                fact_bundle.citation_map[evidence_id]
+                for evidence_id in fact.evidence_ids
+                if evidence_id in fact_bundle.citation_map
+            ),
+            None,
+        )
+        return _policy_source_order_key(
+            (
+                str(citation.section_path or "")
+                if citation is not None
+                else ""
+            ),
+            fallback=position,
+            body=fact.text,
+        )
+
+    required_facts.sort(key=source_order)
+    blocks = [
+        block
+        for block in model_blocks
+        if (
+            block.get("kind") != "FACT"
+            or not any(
+                fact_id.startswith("policy.evidence.")
+                for fact_id in _string_tuple(
+                    block.get("fact_refs")
+                )
+            )
         )
     ]
-    seen_evidence = {
-        str(citation.get("evidence_id") or "")
-        for citation in citations
-    }
-    fact_refs = _string_tuple(rendered.get("fact_refs"))
-    for fact in missing:
+    for _, fact in required_facts:
         text = _normalize_policy_user_text(
             _policy_fact_body_without_source(fact.text),
             remove_classification_labels=True,
@@ -11092,6 +11271,20 @@ def _complete_school_wide_policy_payload(
             "fact_refs": [fact.fact_id],
             "evidence_ids": list(fact.evidence_ids),
         })
+    blocks = _deduplicate_policy_model_blocks(blocks)
+
+    citations = [
+        dict(citation)
+        for citation in _mapping_sequence(
+            rendered.get("citations")
+        )
+    ]
+    seen_evidence = {
+        str(citation.get("evidence_id") or "")
+        for citation in citations
+    }
+    fact_refs = _string_tuple(rendered.get("fact_refs"))
+    for _, fact in required_facts:
         if fact.fact_id not in fact_refs:
             fact_refs += (fact.fact_id,)
         for evidence_id in fact.evidence_ids:

@@ -389,11 +389,15 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             "CLARIFICATION_REQUIRED",
         )
         self.assertIn(
-            "当前一次只能解释一个院校专业组",
+            "系统一次只能解释一个院校专业组",
             clarification.answer,
         )
         self.assertIn(
-            "如果问题中提到了多个专业组，请分别提问",
+            "请从下方选项中选择一个",
+            clarification.answer,
+        )
+        self.assertIn(
+            "或补充专业组代码后再提问",
             clarification.answer,
         )
 
