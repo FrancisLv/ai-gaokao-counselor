@@ -1,8 +1,8 @@
 {
   "version": 1,
   "suite": "runtime-resilience-acceptance-load",
-  "generated_at": "2027-01-01T02:29:40.453164+00:00",
-  "git_sha": "1b9d0d121ef3827a453af19b09abf5648ffabad5",
+  "generated_at": "2027-01-01T03:08:29.675293+00:00",
+  "git_sha": "7e86b4a5761c9cbb980a8cb79d967b445f015cf7",
   "passed": true,
   "environment": {
     "mode": "isolated",
@@ -38,10 +38,10 @@
           "error_rate": 0,
           "latency_ms": {
             "samples": 100,
-            "p50_ms": 10.335,
-            "p95_ms": 21.582,
-            "p99_ms": 27.274,
-            "max_ms": 30.682
+            "p50_ms": 9.475,
+            "p95_ms": 23.381,
+            "p99_ms": 24.828,
+            "max_ms": 27.225
           },
           "provider_calls": 100,
           "metrics": {
@@ -66,10 +66,10 @@
           "error_rate": 0,
           "latency_ms": {
             "samples": 24,
-            "p50_ms": 108.45,
-            "p95_ms": 176.51,
-            "p99_ms": 179.705,
-            "max_ms": 179.705
+            "p50_ms": 106.839,
+            "p95_ms": 176.157,
+            "p99_ms": 177.031,
+            "max_ms": 177.031
           },
           "provider_calls": 6,
           "metrics": {
@@ -96,10 +96,10 @@
           "error_rate": 0,
           "latency_ms": {
             "samples": 48,
-            "p50_ms": 3.7,
-            "p95_ms": 12.37,
-            "p99_ms": 30.099,
-            "max_ms": 30.099
+            "p50_ms": 3.211,
+            "p95_ms": 13.075,
+            "p99_ms": 31.061,
+            "max_ms": 31.061
           },
           "provider_calls": 1,
           "metrics": {
@@ -125,10 +125,10 @@
           "error_rate": 0,
           "latency_ms": {
             "samples": 48,
-            "p50_ms": 6.689,
-            "p95_ms": 18.958,
-            "p99_ms": 34.59,
-            "max_ms": 34.59
+            "p50_ms": 6.764,
+            "p95_ms": 19.172,
+            "p99_ms": 33.043,
+            "max_ms": 33.043
           },
           "provider_calls": 2,
           "metrics": {
@@ -154,10 +154,10 @@
           "error_rate": 0,
           "latency_ms": {
             "samples": 5,
-            "p50_ms": 4.675,
-            "p95_ms": 8.014,
-            "p99_ms": 8.014,
-            "max_ms": 8.014
+            "p50_ms": 5.119,
+            "p95_ms": 8.179,
+            "p99_ms": 8.179,
+            "max_ms": 8.179
           },
           "provider_calls": 4,
           "metrics": {
@@ -182,10 +182,10 @@
           "error_rate": 0,
           "latency_ms": {
             "samples": 2,
-            "p50_ms": 2.653,
-            "p95_ms": 4.483,
-            "p99_ms": 4.483,
-            "max_ms": 4.483
+            "p50_ms": 2.303,
+            "p95_ms": 4.438,
+            "p99_ms": 4.438,
+            "max_ms": 4.438
           },
           "provider_calls": 1,
           "notes": [
@@ -210,10 +210,10 @@
           "error_rate": 0,
           "latency_ms": {
             "samples": 120,
-            "p50_ms": 1.181,
-            "p95_ms": 6.578,
-            "p99_ms": 7.778,
-            "max_ms": 8.235
+            "p50_ms": 1.153,
+            "p95_ms": 6.142,
+            "p99_ms": 7.638,
+            "max_ms": 7.813
           },
           "provider_calls": 0,
           "notes": [
@@ -234,10 +234,10 @@
           "error_rate": 0,
           "latency_ms": {
             "samples": 24,
-            "p50_ms": 1.83,
-            "p95_ms": 64.384,
-            "p99_ms": 64.4,
-            "max_ms": 64.4
+            "p50_ms": 1.405,
+            "p95_ms": 62.979,
+            "p99_ms": 62.987,
+            "max_ms": 62.987
           },
           "provider_calls": 0,
           "notes": [
@@ -263,18 +263,18 @@
           "error_rate": 0.0,
           "latency_ms": {
             "samples": 32,
-            "p50_ms": 33.69,
-            "p95_ms": 77.267,
-            "p99_ms": 78.801,
-            "max_ms": 78.801
+            "p50_ms": 28.344,
+            "p95_ms": 71.43,
+            "p99_ms": 73.067,
+            "max_ms": 73.067
           },
           "queue_peak": 8,
           "queue_wait_ms": {
             "samples": 2,
-            "p50_ms": 105.32,
-            "p95_ms": 105.867,
-            "p99_ms": 105.867,
-            "max_ms": 105.867
+            "p50_ms": 101.436,
+            "p95_ms": 101.55,
+            "p99_ms": 101.55,
+            "max_ms": 101.55
           },
           "provider_calls": 0,
           "metrics": {

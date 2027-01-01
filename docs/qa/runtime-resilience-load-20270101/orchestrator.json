@@ -12,18 +12,18 @@
       "error_rate": 0.0,
       "latency_ms": {
         "samples": 32,
-        "p50_ms": 33.69,
-        "p95_ms": 77.267,
-        "p99_ms": 78.801,
-        "max_ms": 78.801
+        "p50_ms": 28.344,
+        "p95_ms": 71.43,
+        "p99_ms": 73.067,
+        "max_ms": 73.067
       },
       "queue_peak": 8,
       "queue_wait_ms": {
         "samples": 2,
-        "p50_ms": 105.32,
-        "p95_ms": 105.867,
-        "p99_ms": 105.867,
-        "max_ms": 105.867
+        "p50_ms": 101.436,
+        "p95_ms": 101.55,
+        "p99_ms": 101.55,
+        "max_ms": 101.55
       },
       "provider_calls": 0,
       "metrics": {

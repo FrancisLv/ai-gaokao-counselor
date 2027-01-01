@@ -12,10 +12,10 @@
       "error_rate": 0,
       "latency_ms": {
         "samples": 100,
-        "p50_ms": 10.335,
-        "p95_ms": 21.582,
-        "p99_ms": 27.274,
-        "max_ms": 30.682
+        "p50_ms": 9.475,
+        "p95_ms": 23.381,
+        "p99_ms": 24.828,
+        "max_ms": 27.225
       },
       "provider_calls": 100,
       "metrics": {
@@ -40,10 +40,10 @@
       "error_rate": 0,
       "latency_ms": {
         "samples": 24,
-        "p50_ms": 108.45,
-        "p95_ms": 176.51,
-        "p99_ms": 179.705,
-        "max_ms": 179.705
+        "p50_ms": 106.839,
+        "p95_ms": 176.157,
+        "p99_ms": 177.031,
+        "max_ms": 177.031
       },
       "provider_calls": 6,
       "metrics": {
@@ -70,10 +70,10 @@
       "error_rate": 0,
       "latency_ms": {
         "samples": 48,
-        "p50_ms": 3.7,
-        "p95_ms": 12.37,
-        "p99_ms": 30.099,
-        "max_ms": 30.099
+        "p50_ms": 3.211,
+        "p95_ms": 13.075,
+        "p99_ms": 31.061,
+        "max_ms": 31.061
       },
       "provider_calls": 1,
       "metrics": {
@@ -99,10 +99,10 @@
       "error_rate": 0,
       "latency_ms": {
         "samples": 48,
-        "p50_ms": 6.689,
-        "p95_ms": 18.958,
-        "p99_ms": 34.59,
-        "max_ms": 34.59
+        "p50_ms": 6.764,
+        "p95_ms": 19.172,
+        "p99_ms": 33.043,
+        "max_ms": 33.043
       },
       "provider_calls": 2,
       "metrics": {
@@ -128,10 +128,10 @@
       "error_rate": 0,
       "latency_ms": {
         "samples": 5,
-        "p50_ms": 4.675,
-        "p95_ms": 8.014,
-        "p99_ms": 8.014,
-        "max_ms": 8.014
+        "p50_ms": 5.119,
+        "p95_ms": 8.179,
+        "p99_ms": 8.179,
+        "max_ms": 8.179
       },
       "provider_calls": 4,
       "metrics": {
@@ -156,10 +156,10 @@
       "error_rate": 0,
       "latency_ms": {
         "samples": 2,
-        "p50_ms": 2.653,
-        "p95_ms": 4.483,
-        "p99_ms": 4.483,
-        "max_ms": 4.483
+        "p50_ms": 2.303,
+        "p95_ms": 4.438,
+        "p99_ms": 4.438,
+        "max_ms": 4.438
       },
       "provider_calls": 1,
       "notes": [

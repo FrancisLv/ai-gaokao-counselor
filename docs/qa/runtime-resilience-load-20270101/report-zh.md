@@ -1,7 +1,7 @@
 # 运行时韧性完整压测报告
 
-- 生成时间（UTC）：`2027-01-01T02:29:40.453164+00:00`
-- Git SHA：`1b9d0d121ef3827a453af19b09abf5648ffabad5`
+- 生成时间（UTC）：`2027-01-01T03:08:29.675293+00:00`
+- Git SHA：`7e86b4a5761c9cbb980a8cb79d967b445f015cf7`
 - 环境：隔离 PostgreSQL + miniredis + fake provider
 - 真实付费模型调用：否
 - 覆盖：正常并发、排队/容量拒绝、共享限流、账号/全站预算拒绝、熔断恢复、紧急停止
@@ -21,15 +21,15 @@
 
 | 组件 | 场景 | 请求 | 成功 | 预期拒绝 | 意外失败 | 错误率 | P95 | P99 | 队列 | 费用 | 结论 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |
-| llm_gateway | normal | 100 | 100 | 0 | 0 | 0.00% | 21.582ms | 27.274ms | — | $0.0200 | 通过 |
-| llm_gateway | provider_capacity | 24 | 6 | 18 | 0 | 0.00% | 176.510ms | 179.705ms | — | $0.0012 | 通过 |
-| llm_gateway | account_budget_reject | 48 | 1 | 47 | 0 | 0.00% | 12.370ms | 30.099ms | — | $0.0002 | 通过 |
-| llm_gateway | global_budget_reject | 48 | 2 | 46 | 0 | 0.00% | 18.958ms | 34.590ms | — | $0.0004 | 通过 |
-| llm_gateway | circuit_recovery | 5 | 2 | 3 | 0 | 0.00% | 8.014ms | 8.014ms | — | — | 通过 |
-| llm_gateway | emergency_stop | 2 | 1 | 1 | 0 | 0.00% | 4.483ms | 4.483ms | — | — | 通过 |
-| gateway | shared_rate_limit | 120 | 30 | 90 | 0 | 0.00% | 6.578ms | 7.778ms | — | — | 通过 |
-| gateway | gateway_inflight_capacity | 24 | 4 | 20 | 0 | 0.00% | 64.384ms | 64.400ms | — | — | 通过 |
-| orchestrator | queue_capacity | 32 | 8 | 24 | 0 | 0.00% | 77.267ms | 78.801ms | 峰值 8 / 等待 P95 105.867ms | — | 通过 |
+| llm_gateway | normal | 100 | 100 | 0 | 0 | 0.00% | 23.381ms | 24.828ms | — | $0.0200 | 通过 |
+| llm_gateway | provider_capacity | 24 | 6 | 18 | 0 | 0.00% | 176.157ms | 177.031ms | — | $0.0012 | 通过 |
+| llm_gateway | account_budget_reject | 48 | 1 | 47 | 0 | 0.00% | 13.075ms | 31.061ms | — | $0.0002 | 通过 |
+| llm_gateway | global_budget_reject | 48 | 2 | 46 | 0 | 0.00% | 19.172ms | 33.043ms | — | $0.0004 | 通过 |
+| llm_gateway | circuit_recovery | 5 | 2 | 3 | 0 | 0.00% | 8.179ms | 8.179ms | — | — | 通过 |
+| llm_gateway | emergency_stop | 2 | 1 | 1 | 0 | 0.00% | 4.438ms | 4.438ms | — | — | 通过 |
+| gateway | shared_rate_limit | 120 | 30 | 90 | 0 | 0.00% | 6.142ms | 7.638ms | — | — | 通过 |
+| gateway | gateway_inflight_capacity | 24 | 4 | 20 | 0 | 0.00% | 62.979ms | 62.987ms | — | — | 通过 |
+| orchestrator | queue_capacity | 32 | 8 | 24 | 0 | 0.00% | 71.430ms | 73.067ms | 峰值 8 / 等待 P95 101.550ms | — | 通过 |
 
 ## 压测发现并已修复的问题
 
