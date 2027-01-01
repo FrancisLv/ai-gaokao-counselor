@@ -21913,13 +21913,42 @@ active release。
 
 ### 压测发现并修复
 
-1. LLM Gateway 模型并发拒绝此前仍创建 logical call 与 provider attempt。
-   现把并发槽获取前移到预算预占前，并在拒绝、重试和异常路径释放租约；
-   容量拒绝时 logical call、provider attempt 和 provider 调用均为 0。
-2. Orchestrator 并发提交此前会超卖全局队列：上限 8 时实测接受 12。
-   现以事务级 PostgreSQL advisory lock 串行化容量检查与 run 入队。
-3. Orchestrator 多 worker claim 此前会突破全局活跃上限：上限 2 时实测领取 8。
-   现在 claim 事务内使用 advisory lock 和有效期租约活跃计数，最多只领取 2 个。
+1. **LLM Gateway 模型容量拒绝仍写入预算与 attempt**
+   - **问题**：并发上限为 2、等待 15ms 的压测中，24 个请求只有 6 个成功并
+     调用 provider，但 `llm_provider_attempt` 一度写入 24 条记录。
+   - **原因**：provider 并发槽在 `reserveCall` 完成预算事务、创建 logical call
+     和首个 provider attempt 之后，才于 provider 调用前获取；容量拒绝虽然没
+     调用 provider，但前面的账本记录已经提交。
+   - **修复**：首个候选模型在预算预占事务前获取并发槽；备用模型在创建新
+     attempt 前获取对应槽位；槽位租约随请求传递，并在容量拒绝、熔断跳转、
+     重试、流开始失败和普通异常路径统一释放。
+   - **回归结果**：修复后该场景为 6 次成功、18 次
+     `PROVIDER_CAPACITY_EXCEEDED`；`provider_calls = provider_attempts =
+     logical_calls = 6`，预占余额为 0，并新增集成断言防止回归。
+2. **Orchestrator 并发提交超卖全站队列**
+   - **问题**：全站队列上限配置为 8，12 并发提交 32 个任务时实测接受了 12 个，
+     数据库最终创建 12 条 QUEUED run。
+   - **原因**：`_enforce_runtime_capacity` 在同一事务内先执行
+     `SELECT count(*) ... WHERE state = 'QUEUED'`，随后才插入 run；多个并发事务
+     在 READ COMMITTED 下会同时读到旧计数，都判断“尚未达到 8”。
+   - **修复**：在提交事务中增加
+     `pg_advisory_xact_lock(hashtextextended('orchestrator:runtime-capacity', 0))`，
+     将全局容量检查与 run 入队置于同一串行区；锁在 COMMIT/ROLLBACK 时由
+     PostgreSQL 自动释放，不引入 Redis 锁与数据库事务不一致的问题。
+   - **回归结果**：修复后 32 个并发请求严格得到 8 个成功、24 个
+     `CAPACITY_EXCEEDED`，数据库只创建 8 条唯一 run，无部分写入。
+3. **Orchestrator 多个 worker 并发 claim 突破全局活跃上限**
+   - **问题**：全局活跃执行上限配置为 2，8 个不同 QUEUED run 并发进入 claim 后，
+     一度全部进入 RUNNING。
+   - **原因**：`_run_due_work_once` 只限制单个 scheduler 扫描时选择的候选数，
+     `_claim_run_impl` 在更新 lease 前没有在全局串行区内统计其他仍然有效的
+     RUNNING 记录，因此多个 worker 各自都认为还有活跃容量。
+   - **修复**：claim 事务开始时获取
+     `pg_advisory_xact_lock(hashtextextended('orchestrator:runtime-active', 0))`；
+     在 QUEUED 首次领取或过期 RUNNING 重领前，统计排除当前 run 后且
+     `lease_expires_at > now` 的活跃执行数，达到上限时返回未领取，不更新 lease。
+   - **回归结果**：修复后 8 个不同 run 并发 claim 只允许 2 个进入 RUNNING，
+     其余 6 个保持 QUEUED；4 个 worker 的每轮领取数均不超过 2。
 
 ### 结果与验证
 
