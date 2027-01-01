@@ -7242,15 +7242,34 @@ body:has(.quota-admin-shell) {
 
 .quota-limit-form {
   display: grid;
-  grid-template-columns: minmax(190px, 240px) minmax(260px, 460px) auto;
+  grid-template-columns:
+    minmax(190px, 240px)
+    minmax(260px, 460px)
+    max-content;
   gap: 14px;
+  justify-content: start;
   align-items: end;
 }
 
 .quota-limit-form > button {
+  align-self: end;
+  justify-self: start;
+  min-width: 118px;
   min-height: 42px;
   margin-bottom: 24px;
+  padding-inline: 22px;
+  box-shadow: 0 8px 18px rgb(36 87 167 / 18%);
   white-space: nowrap;
+  transition:
+    background 120ms ease,
+    box-shadow 120ms ease,
+    transform 120ms ease;
+}
+
+.quota-limit-form > button:hover:not(:disabled) {
+  background: #1f4c94;
+  box-shadow: 0 10px 22px rgb(36 87 167 / 24%);
+  transform: translateY(-1px);
 }
 
 .quota-audit-section {
@@ -7405,6 +7424,7 @@ body:has(.quota-admin-shell) {
   }
 
   .quota-limit-form > button {
+    justify-self: start;
     margin-bottom: 0;
   }
 
