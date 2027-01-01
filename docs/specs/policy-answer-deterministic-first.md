@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r7 机械硬门禁通过，r6 人工复核发现的重复、例外表达、学校规则完整性与澄清文案问题均已在真实回答中修正；待 Francis 人工签核，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r7 机械硬门禁通过，r7 人工复核发现的具名专业聚焦、近义重复与身份顺序问题已在 `9f78aae` 修复；待新真实批次 r8 复验，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -354,6 +354,26 @@ r7 已按
 
 下一步由 Francis 审阅 r7 中文审阅稿并确认人工结论；在发布签核完成前，目标
 STAGING 不得激活。
+
+### 11.2 r7 人工复核与修复
+
+r7 确认上一轮五类问题已修复，但人工复核发现三条新的用户可见问题：
+
+- `ri-056`：明确询问计算机科学与技术专业，模型却输出全部色盲限报专业，也未
+  明确该专业不受英语专业语种限制；
+- `ri-010`：摘要与后续事实原文对体检标准重复表述；
+- `ri-009`：候选身份块排在政策规则之后。
+
+提交 `9f78aae` 在统一渲染层完成修复：
+
+- 单一具名专业的多约束回答从长名单中提取该专业限制，并把“其它专业不限考生
+  语种”应用到该专业；
+- 摘要与后续 `FACT` 块进行句子级双向覆盖去重，仅删除已由另一块表达的同义句；
+- 纯 `FACT` 政策回答中的 `candidate.policy.identity` 稳定前置；
+- 三条 r7 已保存真实模型响应离线回放通过；普通、durable 与 PostgreSQL 集成
+  回归通过。
+
+r7 保持不可变。下一步需确认新批次 r8 预算，完成后才进入最终人工签核。
 
 ## 12. 非目标
 

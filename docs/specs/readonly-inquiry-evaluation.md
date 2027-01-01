@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r7 机械硬门禁通过（54/54、64 attempts、`1,116,531 CNY_MICRO`），r6 人工复核的 5 项重复、格式、规则完整性与澄清问题均已在真实回答中修正；待 Francis 人工签核，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r7 机械硬门禁通过，r7 人工复核发现的具名专业聚焦、近义重复与身份顺序问题已在 `9f78aae` 修复并通过 r7 响应回放；待新真实批次 r8 验证和人工签核，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -272,6 +272,18 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
   - 证据位于 `data/eval/readonly-inquiry-20270101-v032-real-r7/`；
   - 真实回答确认 `ri-004/007/036/037/052/058` 的修复均已生效，所有批量
     文本扫描告警为 0。r7 结束已恢复紧急停止并关闭网关。
+- r7 人工复核确认上轮问题已收口，但发现三条新的表达问题：
+  - `ri-056` 输出全部色盲限报专业，未聚焦计算机科学与技术，也未明确该专业
+    不限外语语种；
+  - `ri-010` 的体检标准在摘要和后续事实块中近义重复；
+  - `ri-009` 的专业组身份出现在规则之后。
+- 提交 `9f78aae` 在确定性渲染层完成：
+  - 单一具名专业的多约束问题按专业收敛长名单，并把“其它专业不限考生语种”
+    应用到该专业；
+  - 摘要与后续事实块进行句子级双向覆盖去重；
+  - 纯 `FACT` 政策回答将候选身份块稳定前置。
+- 三条用例均使用 r7 真实模型响应离线回放通过，完整 Python、Go 与 14 项
+  durable PolicyAnswer 回归通过。r7 保持不可变，下一步需授权新批次 r8。
 
 ## 1. 目标与边界
 
