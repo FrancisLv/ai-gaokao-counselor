@@ -25,9 +25,19 @@ service LLMBudgetControl {
       returns (PrincipalBudgetReply);
   rpc GrantPrincipalBudget(GrantPrincipalBudgetRequest)
       returns (PrincipalBudgetReply);
+  rpc ListPrincipalBudgetGrants(ListPrincipalBudgetGrantsRequest)
+      returns (ListPrincipalBudgetGrantsReply);
   rpc GetPlatformBudget(GetPlatformBudgetRequest) returns (PlatformBudgetReply);
+  rpc UpdatePlatformBudgetLimit(UpdatePlatformBudgetLimitRequest)
+      returns (PlatformBudgetReply);
+  rpc ListPlatformBudgetLimitAudits(ListPlatformBudgetLimitAuditsRequest)
+      returns (ListPlatformBudgetLimitAuditsReply);
   rpc GetRuntimeControl(GetRuntimeControlRequest) returns (RuntimeControlReply);
   rpc SetRuntimeControl(SetRuntimeControlRequest) returns (RuntimeControlReply);
+  rpc ListRuntimeControlAudits(ListRuntimeControlAuditsRequest)
+      returns (ListRuntimeControlAuditsReply);
+  rpc GetProviderCircuitStatus(GetProviderCircuitStatusRequest)
+      returns (GetProviderCircuitStatusReply);
 }
 
 message Msg {
@@ -187,6 +197,28 @@ message PrincipalBudgetReply {
   string status = 7;
   string overrun_reason = 8;
   bool replayed = 9;
+  int64 pending_reconciliation_micro_usd = 10;
+}
+
+message ListPrincipalBudgetGrantsRequest {
+  string principal_id = 1;
+  int32 limit = 2;
+}
+
+message PrincipalBudgetGrantRecord {
+  string grant_id = 1;
+  string principal_id = 2;
+  int64 amount_micro_usd = 3;
+  string source = 4;
+  string idempotency_key = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  string actor_employee_id = 7;
+  string reason = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message ListPrincipalBudgetGrantsReply {
+  repeated PrincipalBudgetGrantRecord grants = 1;
 }
 
 message GetPlatformBudgetRequest {}
@@ -203,6 +235,33 @@ message PlatformBudgetReply {
   string status = 9;
   bool unlimited_local = 10;
   bool stop_new_model_calls = 11;
+  bool replayed = 12;
+}
+
+message UpdatePlatformBudgetLimitRequest {
+  int64 limit_micro_usd = 1;
+  string reason = 2;
+  string actor_employee_id = 3;
+  string idempotency_key = 4;
+}
+
+message ListPlatformBudgetLimitAuditsRequest {
+  int32 limit = 1;
+}
+
+message PlatformBudgetLimitAuditRecord {
+  string audit_id = 1;
+  string idempotency_key = 2;
+  google.protobuf.Timestamp period_start = 3;
+  int64 previous_limit_micro_usd = 4;
+  int64 new_limit_micro_usd = 5;
+  string actor_employee_id = 6;
+  string reason = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message ListPlatformBudgetLimitAuditsReply {
+  repeated PlatformBudgetLimitAuditRecord audits = 1;
 }
 
 message GetRuntimeControlRequest {}
@@ -220,4 +279,36 @@ message RuntimeControlReply {
   string reason = 3;
   google.protobuf.Timestamp updated_at = 4;
   bool replayed = 5;
+}
+
+message ListRuntimeControlAuditsRequest {
+  int32 limit = 1;
+}
+
+message RuntimeControlAuditRecord {
+  string audit_id = 1;
+  string idempotency_key = 2;
+  bool stop_new_model_calls = 3;
+  string actor_employee_id = 4;
+  string reason = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+message ListRuntimeControlAuditsReply {
+  repeated RuntimeControlAuditRecord audits = 1;
+}
+
+message GetProviderCircuitStatusRequest {}
+
+message ProviderCircuitStatus {
+  string provider = 1;
+  string model_id = 2;
+  string state = 3;
+  int64 failure_count = 4;
+  google.protobuf.Timestamp open_until = 5;
+  google.protobuf.Timestamp last_recovered_at = 6;
+}
+
+message GetProviderCircuitStatusReply {
+  repeated ProviderCircuitStatus circuits = 1;
 }

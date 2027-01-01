@@ -32,6 +32,8 @@ func TestLLMGatewayMigrationFreshAndUpgradePaths(t *testing.T) {
 		"llm_platform_budget_period",
 		"llm_runtime_control",
 		"llm_runtime_control_audit",
+		"llm_platform_budget_setting",
+		"llm_platform_budget_limit_audit",
 	} {
 		var exists bool
 		if err := fixture.pool.QueryRow(context.Background(),

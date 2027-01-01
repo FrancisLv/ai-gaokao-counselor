@@ -5,9 +5,12 @@ package llmgw_test
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/choucisan/ai-gaokao-counselor/internal/llmgw"
 	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/ratelimit"
 	kerrors "github.com/go-kratos/kratos/v2/errors"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -177,6 +180,73 @@ func TestBudgetRejectionMetricAndStableError(t *testing.T) {
 			"budget rejection metric = %d, want 1",
 			got,
 		)
+	}
+}
+
+func TestProviderCircuitStateMetricUpdatesOnTransition(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	fixture.seedPrincipalBudget(t, 100_000_000)
+	redisServer := miniredis.RunT(t)
+	breaker := ratelimit.NewRedisCircuitBreaker(
+		redisServer.Addr(),
+		2,
+		time.Minute,
+	)
+	reader := metric.NewManualReader()
+	meterProvider := metric.NewMeterProvider(
+		metric.WithReader(reader),
+	)
+	defer meterProvider.Shutdown(context.Background())
+	runtimeMetrics := obs.NewRuntimeMetrics(
+		meterProvider.Meter("llmgw-circuit-metric-test"),
+	)
+	provider := &fakeProvider{
+		err: &llmgw.ProviderFailure{
+			Code:      llmgw.ReasonProviderUnavailable,
+			Retryable: false,
+		},
+	}
+	client := fixture.chatClientWithOptions(
+		t,
+		provider,
+		llmgw.WithProviderCircuit(breaker),
+		llmgw.WithMetrics(runtimeMetrics),
+		llmgw.WithRetryPolicy(0, 0, 0, nil),
+	)
+	for index := 0; index < 2; index++ {
+		if _, err := client.Chat(
+			trustedChatContext(fixture.principal),
+			fixture.chatRequest("logical-circuit-metric-"+string(rune('1'+index))),
+		); err == nil {
+			t.Fatal("故障注入应返回错误")
+		}
+	}
+	var resourceMetrics metricdata.ResourceMetrics
+	if err := reader.Collect(
+		context.Background(),
+		&resourceMetrics,
+	); err != nil {
+		t.Fatalf("collect metrics: %v", err)
+	}
+	found := false
+	for _, scope := range resourceMetrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			if recorded.Name != obs.MetricLLMProviderCircuitState {
+				continue
+			}
+			gauge, ok := recorded.Data.(metricdata.Gauge[int64])
+			if !ok {
+				t.Fatalf("circuit metric type = %T", recorded.Data)
+			}
+			for _, point := range gauge.DataPoints {
+				if point.Value == 2 {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("熔断打开后未发布 state=2 指标")
 	}
 }
 

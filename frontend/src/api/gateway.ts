@@ -167,6 +167,7 @@ export type AdminAccountQuota = {
   eligible_granted_micro_usd: number;
   reserved_micro_usd: number;
   settled_micro_usd: number;
+  pending_reconciliation_micro_usd: number;
   available_micro_usd: number;
   status: string;
   overrun_reason?: string;
@@ -184,6 +185,7 @@ export type AdminPlatformBudget = {
   status: string;
   unlimited_local: boolean;
   stop_new_model_calls: boolean;
+  replayed?: boolean;
 };
 
 export type AdminRuntimeControl = {
@@ -192,6 +194,47 @@ export type AdminRuntimeControl = {
   reason: string;
   updated_at: string;
   replayed: boolean;
+};
+
+export type AdminPrincipalBudgetGrant = {
+  grant_id: string;
+  principal_id: string;
+  amount_micro_usd: number;
+  source: string;
+  idempotency_key: string;
+  expires_at?: string;
+  actor_employee_id?: string;
+  reason?: string;
+  created_at: string;
+};
+
+export type AdminPlatformBudgetLimitAudit = {
+  audit_id: string;
+  idempotency_key: string;
+  period_start: string;
+  previous_limit_micro_usd: number;
+  new_limit_micro_usd: number;
+  actor_employee_id: string;
+  reason: string;
+  created_at: string;
+};
+
+export type AdminRuntimeControlAudit = {
+  audit_id: string;
+  idempotency_key: string;
+  stop_new_model_calls: boolean;
+  actor_employee_id: string;
+  reason: string;
+  created_at: string;
+};
+
+export type AdminProviderCircuit = {
+  provider: string;
+  model_id: string;
+  state: "CLOSED" | "OPEN" | "HALF_OPEN" | "UNAVAILABLE" | "DISABLED";
+  failure_count: number;
+  open_until?: string;
+  last_recovered_at?: string;
 };
 
 export type WishlistSummary = {
@@ -363,8 +406,44 @@ export async function grantAdminAccountQuota(
   return parseResponse(response);
 }
 
+export async function listAdminAccountGrants(
+  accountId: string,
+): Promise<{ items: AdminPrincipalBudgetGrant[] }> {
+  const response = await fetch(
+    `/v1/admin/account-quotas/${encodeURIComponent(accountId)}/grants`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse(response);
+}
+
 export async function getAdminPlatformBudget(): Promise<AdminPlatformBudget> {
   const response = await fetch("/v1/admin/platform-budget", {
+    headers: headers(false, true),
+  });
+  return parseResponse(response);
+}
+
+export async function updateAdminPlatformBudgetLimit(input: {
+  limitMicroUsd: number;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<AdminPlatformBudget> {
+  const response = await fetch("/v1/admin/platform-budget:update", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify({
+      limit_micro_usd: input.limitMicroUsd,
+      reason: input.reason,
+      idempotency_key: input.idempotencyKey,
+    }),
+  });
+  return parseResponse(response);
+}
+
+export async function listAdminPlatformBudgetLimitAudits(): Promise<{
+  items: AdminPlatformBudgetLimitAudit[];
+}> {
+  const response = await fetch("/v1/admin/platform-budget/audits", {
     headers: headers(false, true),
   });
   return parseResponse(response);
@@ -390,6 +469,24 @@ export async function updateAdminRuntimeControl(input: {
       reason: input.reason,
       idempotency_key: input.idempotencyKey,
     }),
+  });
+  return parseResponse(response);
+}
+
+export async function listAdminRuntimeControlAudits(): Promise<{
+  items: AdminRuntimeControlAudit[];
+}> {
+  const response = await fetch("/v1/admin/runtime-controls/audits", {
+    headers: headers(false, true),
+  });
+  return parseResponse(response);
+}
+
+export async function listAdminProviderCircuits(): Promise<{
+  items: AdminProviderCircuit[];
+}> {
+  const response = await fetch("/v1/admin/provider-circuits", {
+    headers: headers(false, true),
   });
   return parseResponse(response);
 }

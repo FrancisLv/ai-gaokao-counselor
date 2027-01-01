@@ -248,6 +248,11 @@ func applyLLMGatewayMigrations(t *testing.T, pool *pgxpool.Pool) {
 		pool,
 		"163_runtime_resilience_controls.sql",
 	)
+	applyLLMGatewayMigration(
+		t,
+		pool,
+		"164_runtime_budget_control_audits.sql",
+	)
 }
 
 func applyLLMGatewayMigrationsThrough(t *testing.T, pool *pgxpool.Pool, last int) {

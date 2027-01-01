@@ -66,6 +66,8 @@ GitHub Actions 只运行确定性测试和离线 fixture，不调用真实付费
 - 全站紧急停止只阻止新模型调用，不影响查询、取消、发布和在途结算。
 - 额度管理控制面为 `Gateway → LLM Gateway BudgetControl`；原用户任务链仍为
   `Gateway → Orchestrator → LLM Gateway`。
+- 管理后台可查看账号授予流水和待对账、调整全站日上限、查看紧急停止审计，以及
+  provider/model 共享熔断状态和最近恢复时间；所有控制变更均写入不可变审计。
 - 隔离 PostgreSQL + miniredis + fake provider 的完整压测覆盖正常、排队、共享
   限流、预算拒绝、熔断恢复和紧急停止；本轮 9 个场景、403 个请求、0 个意外失败。
   机器可读结果和中文报告见
@@ -144,7 +146,8 @@ protection API 使用的 context 是上面的 job 名称。
 - `GENERATE_PLAN / EXPLAIN_RESULT / POLICY_QA` 在同一 Trace 中贯通 Gateway、
   Orchestrator、Algo、LLM Gateway、Agent、工具和发布；
 - worker 接管产生 `run.recover` 和上一 attempt 的 Span Link；
-- 20 个 Grafana 面板与 PostgreSQL／Prometheus 权威账本一致；
+- 25 个 Grafana 面板与 PostgreSQL／Prometheus 权威账本一致，包含模型熔断状态、
+  全站日预算、账号额度和运行时闸门拒绝；
 - Trace 不包含用户问题、模型回答、健康原文、完整政策正文或密钥；
 - Collector 停止时业务不受影响，恢复后 Trace 和 Metrics 自动恢复。
 

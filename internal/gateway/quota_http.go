@@ -16,16 +16,17 @@ import (
 )
 
 type accountQuotaHTTPView struct {
-	AccountID               string `json:"account_id"`
-	Username                string `json:"username"`
-	Nickname                string `json:"nickname"`
-	CurrencyUnit            string `json:"currency_unit"`
-	EligibleGrantedMicroUSD int64  `json:"eligible_granted_micro_usd"`
-	ReservedMicroUSD        int64  `json:"reserved_micro_usd"`
-	SettledMicroUSD         int64  `json:"settled_micro_usd"`
-	AvailableMicroUSD       int64  `json:"available_micro_usd"`
-	Status                  string `json:"status"`
-	OverrunReason           string `json:"overrun_reason,omitempty"`
+	AccountID                     string `json:"account_id"`
+	Username                      string `json:"username"`
+	Nickname                      string `json:"nickname"`
+	CurrencyUnit                  string `json:"currency_unit"`
+	EligibleGrantedMicroUSD       int64  `json:"eligible_granted_micro_usd"`
+	ReservedMicroUSD              int64  `json:"reserved_micro_usd"`
+	SettledMicroUSD               int64  `json:"settled_micro_usd"`
+	PendingReconciliationMicroUSD int64  `json:"pending_reconciliation_micro_usd"`
+	AvailableMicroUSD             int64  `json:"available_micro_usd"`
+	Status                        string `json:"status"`
+	OverrunReason                 string `json:"overrun_reason,omitempty"`
 }
 
 type userQuotaHTTPView struct {
@@ -48,6 +49,12 @@ type runtimeControlHTTPRequest struct {
 	StopNewModelCalls *bool  `json:"stop_new_model_calls"`
 	Reason            string `json:"reason"`
 	IdempotencyKey    string `json:"idempotency_key"`
+}
+
+type platformBudgetLimitHTTPRequest struct {
+	LimitMicroUSD  int64  `json:"limit_micro_usd"`
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"idempotency_key"`
 }
 
 func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
@@ -90,6 +97,41 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 				return err
 			}
 			items = append(items, accountQuotaView(account, reply))
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"items": items})
+	})
+	route.GET("/v1/admin/account-quotas/{account_id}/grants", func(ctx khttp.Context) error {
+		setNoStore(ctx)
+		employeeID, err := service.requireQuotaAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		accountID := strings.TrimSpace(ctx.Vars().Get("account_id"))
+		if err := service.requireActiveQuotaAccount(ctx, accountID); err != nil {
+			return err
+		}
+		reply, err := service.listPrincipalBudgetGrants(
+			ctx,
+			accountID,
+			employeeID,
+			50,
+		)
+		if err != nil {
+			return err
+		}
+		items := make([]map[string]any, 0, len(reply.GetGrants()))
+		for _, grant := range reply.GetGrants() {
+			items = append(items, map[string]any{
+				"grant_id":          grant.GetGrantId(),
+				"principal_id":      grant.GetPrincipalId(),
+				"amount_micro_usd":  grant.GetAmountMicroUsd(),
+				"source":            grant.GetSource(),
+				"idempotency_key":   grant.GetIdempotencyKey(),
+				"expires_at":        timestampString(grant.GetExpiresAt()),
+				"actor_employee_id": grant.GetActorEmployeeId(),
+				"reason":            grant.GetReason(),
+				"created_at":        timestampString(grant.GetCreatedAt()),
+			})
 		}
 		return ctx.Result(http.StatusOK, map[string]any{"items": items})
 	})
@@ -170,6 +212,68 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 		}
 		return ctx.Result(http.StatusOK, platformBudgetView(reply))
 	})
+	route.POST("/v1/admin/platform-budget:update", func(ctx khttp.Context) error {
+		setNoStore(ctx)
+		employeeID, err := service.requireQuotaAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		var request platformBudgetLimitHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &request); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if request.LimitMicroUSD <= 0 ||
+			strings.TrimSpace(request.Reason) == "" ||
+			strings.TrimSpace(request.IdempotencyKey) == "" {
+			return status.Error(
+				codes.InvalidArgument,
+				"PLATFORM_BUDGET_FIELDS_REQUIRED",
+			)
+		}
+		reply, err := service.updatePlatformBudgetLimit(
+			ctx,
+			employeeID,
+			request.LimitMicroUSD,
+			strings.TrimSpace(request.Reason),
+			strings.TrimSpace(request.IdempotencyKey),
+		)
+		if err != nil {
+			return err
+		}
+		return ctx.Result(http.StatusOK, platformBudgetView(reply))
+	})
+	route.GET("/v1/admin/platform-budget/audits", func(ctx khttp.Context) error {
+		setNoStore(ctx)
+		employeeID, err := service.requireQuotaAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		reply, err := service.listPlatformBudgetLimitAudits(
+			ctx,
+			employeeID,
+			50,
+		)
+		if err != nil {
+			return err
+		}
+		items := make([]map[string]any, 0, len(reply.GetAudits()))
+		for _, audit := range reply.GetAudits() {
+			items = append(items, map[string]any{
+				"audit_id":                 audit.GetAuditId(),
+				"idempotency_key":          audit.GetIdempotencyKey(),
+				"period_start":             timestampString(audit.GetPeriodStart()),
+				"previous_limit_micro_usd": audit.GetPreviousLimitMicroUsd(),
+				"new_limit_micro_usd":      audit.GetNewLimitMicroUsd(),
+				"actor_employee_id":        audit.GetActorEmployeeId(),
+				"reason":                   audit.GetReason(),
+				"created_at":               timestampString(audit.GetCreatedAt()),
+			})
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"items": items})
+	})
 	route.GET("/v1/admin/runtime-controls", func(ctx khttp.Context) error {
 		setNoStore(ctx)
 		employeeID, err := service.requireQuotaAdmin(ctx)
@@ -181,6 +285,33 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 			return err
 		}
 		return ctx.Result(http.StatusOK, runtimeControlView(reply))
+	})
+	route.GET("/v1/admin/runtime-controls/audits", func(ctx khttp.Context) error {
+		setNoStore(ctx)
+		employeeID, err := service.requireQuotaAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		reply, err := service.listRuntimeControlAudits(
+			ctx,
+			employeeID,
+			50,
+		)
+		if err != nil {
+			return err
+		}
+		items := make([]map[string]any, 0, len(reply.GetAudits()))
+		for _, audit := range reply.GetAudits() {
+			items = append(items, map[string]any{
+				"audit_id":             audit.GetAuditId(),
+				"idempotency_key":      audit.GetIdempotencyKey(),
+				"stop_new_model_calls": audit.GetStopNewModelCalls(),
+				"actor_employee_id":    audit.GetActorEmployeeId(),
+				"reason":               audit.GetReason(),
+				"created_at":           timestampString(audit.GetCreatedAt()),
+			})
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"items": items})
 	})
 	route.POST("/v1/admin/runtime-controls:update", func(ctx khttp.Context) error {
 		setNoStore(ctx)
@@ -211,6 +342,29 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 			return err
 		}
 		return ctx.Result(http.StatusOK, runtimeControlView(reply))
+	})
+	route.GET("/v1/admin/provider-circuits", func(ctx khttp.Context) error {
+		setNoStore(ctx)
+		employeeID, err := service.requireQuotaAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		reply, err := service.getProviderCircuitStatus(ctx, employeeID)
+		if err != nil {
+			return err
+		}
+		items := make([]map[string]any, 0, len(reply.GetCircuits()))
+		for _, circuit := range reply.GetCircuits() {
+			items = append(items, map[string]any{
+				"provider":          circuit.GetProvider(),
+				"model_id":          circuit.GetModelId(),
+				"state":             circuit.GetState(),
+				"failure_count":     circuit.GetFailureCount(),
+				"open_until":        timestampString(circuit.GetOpenUntil()),
+				"last_recovered_at": timestampString(circuit.GetLastRecoveredAt()),
+			})
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"items": items})
 	})
 }
 
@@ -275,16 +429,17 @@ func accountQuotaView(
 	reply *llmgwv1.PrincipalBudgetReply,
 ) accountQuotaHTTPView {
 	return accountQuotaHTTPView{
-		AccountID:               account.AccountID,
-		Username:                account.Username,
-		Nickname:                account.Nickname,
-		CurrencyUnit:            reply.GetCurrencyUnit(),
-		EligibleGrantedMicroUSD: reply.GetEligibleGrantedMicroUsd(),
-		ReservedMicroUSD:        reply.GetReservedMicroUsd(),
-		SettledMicroUSD:         reply.GetSettledMicroUsd(),
-		AvailableMicroUSD:       reply.GetAvailableMicroUsd(),
-		Status:                  reply.GetStatus(),
-		OverrunReason:           reply.GetOverrunReason(),
+		AccountID:                     account.AccountID,
+		Username:                      account.Username,
+		Nickname:                      account.Nickname,
+		CurrencyUnit:                  reply.GetCurrencyUnit(),
+		EligibleGrantedMicroUSD:       reply.GetEligibleGrantedMicroUsd(),
+		ReservedMicroUSD:              reply.GetReservedMicroUsd(),
+		SettledMicroUSD:               reply.GetSettledMicroUsd(),
+		PendingReconciliationMicroUSD: reply.GetPendingReconciliationMicroUsd(),
+		AvailableMicroUSD:             reply.GetAvailableMicroUsd(),
+		Status:                        reply.GetStatus(),
+		OverrunReason:                 reply.GetOverrunReason(),
 	}
 }
 
@@ -301,6 +456,7 @@ func platformBudgetView(reply *llmgwv1.PlatformBudgetReply) map[string]any {
 		"status":               reply.GetStatus(),
 		"unlimited_local":      reply.GetUnlimitedLocal(),
 		"stop_new_model_calls": reply.GetStopNewModelCalls(),
+		"replayed":             reply.GetReplayed(),
 	}
 }
 

@@ -21963,3 +21963,59 @@ active release。
 - Orchestrator 提交、租约、画像、并发容量 41 项真实 PostgreSQL 回归通过；
 - CI 其余可靠性 PostgreSQL 集成模块 52 项通过；
 - 未调用真实付费模型，未修改 active release。
+
+## 645. 补齐运行时韧性管理端审计、熔断状态与全站上限调整
+
+**日期与范围**：2027-01-01。在最终人工验收前对照 `#174`／`#178` 和运行时
+韧性契约补齐管理端缺口；不改动资格、概率、规则或 active release，不调用真实
+付费模型。
+
+### 补齐内容
+
+- 新增迁移 164：
+  - `llm_platform_budget_setting` 保存管理员修改后的全站日上限，未设置时回退到
+    部署配置；
+  - `llm_platform_budget_limit_audit` 保存操作人、原因、幂等键、周期、前值和
+    新值；
+  - 平台上限调整审计与紧急停止审计均增加 append-only 触发器，禁止修改和删除；
+- 扩展 `LLMBudgetControl` 内部 RPC 与 Gateway 员工管理 API：
+  - 查询账号授予流水；
+  - 查询账号待对账金额；
+  - 查询全站上限调整流水；
+  - 调整全站日上限，校验角色与 CSRF，重复幂等键重放，同键异体返回冲突；
+  - 查询紧急停止审计；
+  - 查询已发布 provider/model 的 `CLOSED / HALF_OPEN / OPEN` 状态、失败数、
+    熔断截止和最近恢复时间；
+- 全站上限调整与预算预占使用同一 PostgreSQL 事务级 lock key 串行化；降低上限
+  立即阻断后续新调用，但不取消已经在途的调用；
+- 共享 Redis 熔断器保存最近恢复时间，并新增
+  `llm_provider_circuit_state{provider,model_id}` Gauge：`0=CLOSED`、
+  `1=HALF_OPEN`、`2=OPEN`；状态转换时即时更新，并每 15 秒按已发布路由校准；
+- Grafana Dashboard 增加第 25 个面板“模型熔断状态”；
+- 额度管理后台新增：
+  - 账号待对账列和增额详情；
+  - 额度授予流水；
+  - 全站日上限调整表单及最近调整审计；
+  - 紧急停止操作审计列表；
+  - Provider 熔断状态与最近恢复时间；
+  - 桌面和手机宽度适配，手机端表格仅在自身容器内横向滚动；
+- 契约同步更新管理接口、`llm_provider_circuit_state` 指标和管理端能力说明。
+
+### 验证
+
+- LLM Gateway 新增真实 PostgreSQL 集成覆盖：
+  - 账号授予流水与待对账金额；
+  - 全站上限调整、幂等重放、冲突、审计、后续预占采用新上限；
+  - 降低上限后立即阻断新调用且 provider 零调用；
+  - 紧急停止审计历史；
+  - 熔断 OPEN 状态与最近恢复时间；
+  - 熔断状态指标由 CLOSED 转为 OPEN；
+- `make check`、`go test ./... -count=1` 通过；
+- 完整 LLM Gateway PostgreSQL 集成通过；
+- Python：842 项通过，51 项按设计跳过；
+- 前端 37 个测试文件、311 项通过，TypeScript 与生产构建通过；
+- `make obs-check compose-check` 通过；
+- 统一 `make load-runtime-resilience` 复跑通过：9 个场景、403 个请求、0 个意外
+  失败；
+- 使用无头浏览器检查 1440px 桌面和 390px 手机宽度：无页面级横向溢出，新增审计
+  表、上限表单和熔断状态面板正常展示。

@@ -110,6 +110,12 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		120,
 		30,
 	)
+	metrics.LLMProviderCircuitState(
+		ctx,
+		"deepseek",
+		"deepseek-v4-pro",
+		2,
+	)
 	metrics.LLMBudgetRejection(ctx, "BUDGET_EXCEEDED")
 	metrics.ReplaceLLMReconciliationPending(
 		ctx,
@@ -135,6 +141,7 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 	metrics.LLMProviderAttempt(ctx, secret, secret, secret, secret)
 	metrics.LLMProviderCost(ctx, secret, secret, secret, 1)
 	metrics.LLMProviderTokenUsage(ctx, secret, secret, secret, 1, 1)
+	metrics.LLMProviderCircuitState(ctx, secret, secret, 2)
 	metrics.LLMBudgetRejection(ctx, secret)
 	metrics.ReplaceLLMReconciliationPending(
 		ctx,
@@ -204,6 +211,7 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		MetricLLMBudgetRejections,
 		MetricLLMBudgetRejectionsSeriesStart,
 		MetricLLMReconciliationPending,
+		MetricLLMProviderCircuitState,
 		MetricEligibilityGateResults,
 	} {
 		if !seen[name] {

@@ -71,6 +71,9 @@ BudgetScope
 - 缓存命中不产生 provider token、费用或新 attempt，也不占用账号或全站额度。
 - `Gateway → LLM Gateway BudgetControl` 是内部管理与额度控制面，不经过 Orchestrator；
   用户任务链仍为 `Gateway → Orchestrator → LLM Gateway`。
+- `BudgetControl` 除额度预占与紧急停止外，还提供账号授予流水、全站日上限调整
+  审计、紧急停止审计和 provider/model 共享熔断状态；这些管理查询不得由 Gateway
+  直接读取或修改预算权威表。
 
 ### 3.2 价格表
 

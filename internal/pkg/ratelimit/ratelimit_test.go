@@ -91,6 +91,11 @@ func TestRedisCircuitBreakerOpensAndHalfOpenProbe(t *testing.T) {
 	if allowed, _, err := breaker.Allow(ctx, "fake", "model"); err != nil || allowed {
 		t.Fatalf("open circuit: allowed=%v err=%v", allowed, err)
 	}
+	opened, err := breaker.Snapshot(ctx, "fake", "model")
+	if err != nil || opened.State != "OPEN" ||
+		opened.FailureCount != 2 || opened.OpenUntil.IsZero() {
+		t.Fatalf("open snapshot: %+v err=%v", opened, err)
+	}
 	time.Sleep(10 * time.Millisecond)
 	first, _, err := breaker.Allow(ctx, "fake", "model")
 	if err != nil || !first {
@@ -105,5 +110,10 @@ func TestRedisCircuitBreakerOpensAndHalfOpenProbe(t *testing.T) {
 	}
 	if allowed, _, err := breaker.Allow(ctx, "fake", "model"); err != nil || !allowed {
 		t.Fatalf("closed after recovery: allowed=%v err=%v", allowed, err)
+	}
+	recovered, err := breaker.Snapshot(ctx, "fake", "model")
+	if err != nil || recovered.State != "CLOSED" ||
+		recovered.LastRecoveredAt.IsZero() {
+		t.Fatalf("recovered snapshot: %+v err=%v", recovered, err)
 	}
 }

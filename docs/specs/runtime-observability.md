@@ -168,6 +168,7 @@ run.otel_trace_sampled            BOOLEAN NULL
 | `run_queue_rejections_total` | Counter | `task_kind,reason` | Orchestrator 全站队列或单账号活跃上限拒绝 |
 | `llm_runtime_gate_rejections_total` | Counter | `gate,reason` | 紧急停止、模型并发或熔断拒绝 |
 | `llm_provider_inflight_requests` | Gauge | `model_role,provider,model_id` | 当前 provider 在途请求数 |
+| `llm_provider_circuit_state` | Gauge | `provider,model_id` | 当前共享熔断状态：0 CLOSED、1 HALF_OPEN、2 OPEN |
 | `llm_budget_rejections_series_start_time_seconds` | Gauge | `reason` | 预算拒绝 counter 某标签序列首次被观测的时间 |
 | `llm_reconciliation_pending` | Gauge | `reason` | 待对账数量 |
 | `eligibility_gate_results_total` | Counter | `task_kind,status` | 每次资格门禁的真实结果；有效状态为 `COMPLETE/PARTIAL/BLOCKED`，`ERROR/UNKNOWN` 仅用于无效或不可用结果 |

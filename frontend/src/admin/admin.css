@@ -6801,6 +6801,10 @@ details[open] > .charter-details-summary::after {
   padding: 22px 24px;
 }
 
+body:has(.quota-admin-shell) {
+  min-width: 0;
+}
+
 .quota-heading-note {
   display: inline-flex;
   align-items: center;
@@ -7210,6 +7214,68 @@ details[open] > .charter-details-summary::after {
   text-align: center;
 }
 
+.quota-empty-state.compact {
+  margin-top: 10px;
+  padding: 14px;
+}
+
+.quota-limit-editor {
+  display: grid;
+  gap: 13px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e9f2;
+}
+
+.quota-limit-editor > div:first-child h3,
+.quota-subheading h3 {
+  margin: 0;
+  color: #2a3d58;
+  font-size: 14px;
+}
+
+.quota-limit-editor > div:first-child p {
+  margin: 4px 0 0;
+  color: #77869a;
+  font-size: 11px;
+}
+
+.quota-limit-form {
+  display: grid;
+  grid-template-columns: minmax(190px, 240px) minmax(260px, 460px) auto;
+  gap: 14px;
+  align-items: end;
+}
+
+.quota-limit-form > button {
+  min-height: 42px;
+  margin-bottom: 24px;
+  white-space: nowrap;
+}
+
+.quota-audit-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e9f2;
+}
+
+.quota-subheading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quota-subheading > span {
+  color: #7d8da1;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.quota-audit-table {
+  min-width: 720px;
+}
+
 .quota-selected-summary {
   display: flex;
   flex-wrap: wrap;
@@ -7334,6 +7400,14 @@ details[open] > .charter-details-summary::after {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .quota-limit-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .quota-limit-form > button {
+    margin-bottom: 0;
+  }
+
   .quota-reason-field {
     grid-column: 1 / -1;
   }
@@ -7373,7 +7447,8 @@ details[open] > .charter-details-summary::after {
 
   .quota-search-row,
   .quota-control-form,
-  .quota-grant-form {
+  .quota-grant-form,
+  .quota-limit-form {
     grid-template-columns: 1fr;
     max-width: none;
   }
@@ -7385,6 +7460,7 @@ details[open] > .charter-details-summary::after {
 
   .quota-search-row button,
   .quota-control-form > button,
+  .quota-limit-form > button,
   .quota-form-actions button {
     width: 100%;
   }

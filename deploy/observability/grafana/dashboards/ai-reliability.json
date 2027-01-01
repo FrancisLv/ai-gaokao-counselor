@@ -802,6 +802,53 @@
           "legendFormat": "{{gate}} / {{reason}}"
         }
       ]
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "模型熔断状态",
+      "description": "当前 provider/model 的共享熔断状态：0 CLOSED、1 HALF_OPEN、2 OPEN。",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 76
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (provider, model_id) (llm_provider_circuit_state) or on() label_replace(label_replace(vector(0), \"provider\", \"暂无数据\", \"\", \"\"), \"model_id\", \"NONE\", \"\", \"\")",
+          "legendFormat": "{{provider}} / {{model_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 2,
+          "decimals": 0,
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "CLOSED"
+                },
+                "1": {
+                  "text": "HALF_OPEN"
+                },
+                "2": {
+                  "text": "OPEN"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      }
     }
   ],
   "refresh": "15s",
@@ -822,5 +869,5 @@
   "timezone": "browser",
   "title": "AI 运行时可靠性与可观测性",
   "uid": "ai-gaokao-runtime-reliability",
-  "version": 2
+  "version": 3
 }

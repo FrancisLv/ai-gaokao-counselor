@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -15,6 +16,17 @@ type CircuitBreaker interface {
 	) (bool, time.Duration, error)
 	RecordSuccess(context.Context, string, string) error
 	RecordFailure(context.Context, string, string) error
+}
+
+type CircuitSnapshot struct {
+	State           string
+	FailureCount    int64
+	OpenUntil       time.Time
+	LastRecoveredAt time.Time
+}
+
+type CircuitStatusReader interface {
+	Snapshot(context.Context, string, string) (CircuitSnapshot, error)
 }
 
 type RedisCircuitBreaker struct {
@@ -60,6 +72,7 @@ func circuitKeys(provider string, model string) []string {
 		base + ":open_until",
 		base + ":probe",
 		base + ":failures",
+		base + ":last_recovered_at",
 	}
 }
 
@@ -87,6 +100,12 @@ return {0, 100}
 var circuitRecordScript = redis.NewScript(`
 local success = ARGV[1] == '1'
 if success then
+  local previous = redis.call('GET', KEYS[1])
+  if previous == 'OPEN' or previous == 'HALF_OPEN' then
+    local clock = redis.call('TIME')
+    local recovered_at = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+    redis.call('SET', KEYS[5], recovered_at)
+  end
   redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
   return 1
 end
@@ -131,6 +150,54 @@ func (b *RedisCircuitBreaker) Allow(
 	return result[0] == 1,
 		time.Duration(result[1]) * time.Millisecond,
 		nil
+}
+
+func (b *RedisCircuitBreaker) Snapshot(
+	ctx context.Context,
+	provider string,
+	model string,
+) (CircuitSnapshot, error) {
+	if b == nil || b.client == nil {
+		return CircuitSnapshot{}, ErrUnavailable
+	}
+	keys := circuitKeys(provider, model)
+	values, err := b.client.MGet(
+		ctx,
+		keys[0],
+		keys[1],
+		keys[3],
+		keys[4],
+	).Result()
+	if err != nil || len(values) != 4 {
+		return CircuitSnapshot{}, ErrUnavailable
+	}
+	snapshot := CircuitSnapshot{State: "CLOSED"}
+	if state, ok := values[0].(string); ok && state != "" {
+		snapshot.State = state
+	}
+	snapshot.FailureCount = parseRedisInt64(values[2])
+	if openUntil := parseRedisInt64(values[1]); openUntil > 0 {
+		snapshot.OpenUntil = time.UnixMilli(openUntil).UTC()
+	}
+	if recoveredAt := parseRedisInt64(values[3]); recoveredAt > 0 {
+		snapshot.LastRecoveredAt = time.UnixMilli(recoveredAt).UTC()
+	}
+	return snapshot, nil
+}
+
+func parseRedisInt64(value any) int64 {
+	switch typed := value.(type) {
+	case string:
+		parsed, _ := strconv.ParseInt(typed, 10, 64)
+		return parsed
+	case []byte:
+		parsed, _ := strconv.ParseInt(string(typed), 10, 64)
+		return parsed
+	case int64:
+		return typed
+	default:
+		return 0
+	}
 }
 
 func (b *RedisCircuitBreaker) RecordSuccess(

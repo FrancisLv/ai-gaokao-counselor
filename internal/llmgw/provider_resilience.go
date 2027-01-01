@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/ratelimit"
 )
 
 func (s *Service) providerCircuitAllows(
@@ -39,19 +41,37 @@ func (s *Service) recordProviderCircuit(
 	if s.circuit == nil {
 		return
 	}
+	persistenceCtx := context.WithoutCancel(ctx)
 	if success {
 		_ = s.circuit.RecordSuccess(
-			context.WithoutCancel(ctx),
+			persistenceCtx,
 			model.provider,
 			model.modelID,
 		)
+	} else {
+		_ = s.circuit.RecordFailure(
+			persistenceCtx,
+			model.provider,
+			model.modelID,
+		)
+	}
+	reader, ok := s.circuit.(ratelimit.CircuitStatusReader)
+	if !ok || s.metrics == nil {
 		return
 	}
-	_ = s.circuit.RecordFailure(
-		context.WithoutCancel(ctx),
+	snapshot, err := reader.Snapshot(
+		persistenceCtx,
 		model.provider,
 		model.modelID,
 	)
+	if err == nil {
+		s.metrics.LLMProviderCircuitState(
+			persistenceCtx,
+			model.provider,
+			model.modelID,
+			circuitStateMetricValue(snapshot.State),
+		)
+	}
 }
 
 func circuitCountsFailure(reason string) bool {

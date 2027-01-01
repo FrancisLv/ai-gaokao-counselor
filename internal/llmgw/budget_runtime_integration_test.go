@@ -4,10 +4,12 @@ package llmgw_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -17,6 +19,7 @@ import (
 
 	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
 	"github.com/choucisan/ai-gaokao-counselor/internal/llmgw"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/ratelimit"
 )
 
 func newBudgetControlClient(
@@ -341,5 +344,289 @@ func TestEmergencyStopBlocksNewCallsAndIsAudited(t *testing.T) {
 	}
 	if auditCount != 1 {
 		t.Fatalf("紧急停止审计数量 = %d, want 1", auditCount)
+	}
+}
+
+func TestPrincipalBudgetGrantsAndPendingReconciliationAreReadable(
+	t *testing.T,
+) {
+	fixture := newLLMTestFixture(t)
+	fixture.seedPrincipalBudget(t, 100000)
+	provider := &fakeProvider{
+		err: errors.New("provider usage unavailable"),
+	}
+	chatClient := fixture.chatClient(t, provider)
+	_, err := chatClient.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-pending-reconciliation-load"),
+	)
+	if err == nil {
+		t.Fatal("未知 usage 应进入待对账")
+	}
+
+	budgetClient := newBudgetControlClient(t, fixture)
+	employeeID := uuid.NewString()
+	if _, err := budgetClient.GrantPrincipalBudget(
+		budgetMetadata(fixture.principal, employeeID),
+		&llmgwv1.GrantPrincipalBudgetRequest{
+			PrincipalId:     fixture.principal,
+			AmountMicroUsd:  50000,
+			Reason:          "验收增额",
+			IdempotencyKey:  "grant-list-1",
+			ActorEmployeeId: employeeID,
+		},
+	); err != nil {
+		t.Fatalf("GrantPrincipalBudget: %v", err)
+	}
+
+	reply, err := budgetClient.GetPrincipalBudget(
+		budgetMetadata(fixture.principal, ""),
+		&llmgwv1.GetPrincipalBudgetRequest{
+			PrincipalId: fixture.principal,
+		},
+	)
+	if err != nil {
+		t.Fatalf("GetPrincipalBudget: %v", err)
+	}
+	if reply.GetPendingReconciliationMicroUsd() <= 0 ||
+		reply.GetPendingReconciliationMicroUsd() > reply.GetReservedMicroUsd() {
+		t.Fatalf("待对账余额 = %+v", reply)
+	}
+
+	grants, err := budgetClient.ListPrincipalBudgetGrants(
+		budgetMetadata(fixture.principal, employeeID),
+		&llmgwv1.ListPrincipalBudgetGrantsRequest{
+			PrincipalId: fixture.principal,
+			Limit:       10,
+		},
+	)
+	if err != nil {
+		t.Fatalf("ListPrincipalBudgetGrants: %v", err)
+	}
+	if len(grants.GetGrants()) != 2 {
+		t.Fatalf("额度流水数量 = %d, want 2", len(grants.GetGrants()))
+	}
+	sources := map[string]bool{}
+	for _, grant := range grants.GetGrants() {
+		sources[grant.GetSource()] = true
+	}
+	if !sources["INITIAL_FREE"] || !sources["ADMIN_GRANT"] {
+		t.Fatalf("额度流水来源 = %v", sources)
+	}
+}
+
+func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
+	t *testing.T,
+) {
+	fixture := newLLMTestFixture(t)
+	budgetClient := newBudgetControlClient(
+		t,
+		fixture,
+		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
+			GlobalDailyLimitMicroUSD: 1_000_000,
+			BillingTimezone:          "Asia/Shanghai",
+		}),
+	)
+	employeeID := uuid.NewString()
+	ctx := budgetMetadata(employeeID, employeeID)
+	request := &llmgwv1.UpdatePlatformBudgetLimitRequest{
+		LimitMicroUsd:   1_500_000,
+		Reason:          "活动容量调整",
+		ActorEmployeeId: employeeID,
+		IdempotencyKey:  "platform-limit-1",
+	}
+	updated, err := budgetClient.UpdatePlatformBudgetLimit(ctx, request)
+	if err != nil {
+		t.Fatalf("UpdatePlatformBudgetLimit: %v", err)
+	}
+	if updated.GetLimitMicroUsd() != 1_500_000 ||
+		updated.GetReplayed() {
+		t.Fatalf("更新结果 = %+v", updated)
+	}
+	replayed, err := budgetClient.UpdatePlatformBudgetLimit(ctx, request)
+	if err != nil || !replayed.GetReplayed() {
+		t.Fatalf("更新幂等重放 = %+v, err=%v", replayed, err)
+	}
+	_, err = budgetClient.UpdatePlatformBudgetLimit(
+		ctx,
+		&llmgwv1.UpdatePlatformBudgetLimitRequest{
+			LimitMicroUsd:   1_700_000,
+			Reason:          "活动容量调整",
+			ActorEmployeeId: employeeID,
+			IdempotencyKey:  "platform-limit-1",
+		},
+	)
+	assertStableError(
+		t,
+		err,
+		codes.Aborted,
+		llmgw.ReasonIdempotencyConflict,
+	)
+
+	audits, err := budgetClient.ListPlatformBudgetLimitAudits(
+		ctx,
+		&llmgwv1.ListPlatformBudgetLimitAuditsRequest{Limit: 10},
+	)
+	if err != nil {
+		t.Fatalf("ListPlatformBudgetLimitAudits: %v", err)
+	}
+	if len(audits.GetAudits()) != 1 ||
+		audits.GetAudits()[0].GetPreviousLimitMicroUsd() != 1_000_000 ||
+		audits.GetAudits()[0].GetNewLimitMicroUsd() != 1_500_000 {
+		t.Fatalf("平台预算审计 = %+v", audits.GetAudits())
+	}
+
+	fixture.seedPrincipalBudget(t, 100_000_000)
+	provider := &fakeProvider{
+		response: successfulProviderResponse("platform-setting-ok"),
+	}
+	chatClient := fixture.chatClientWithOptions(
+		t,
+		provider,
+		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
+			GlobalDailyLimitMicroUSD: 1_000_000,
+			BillingTimezone:          "Asia/Shanghai",
+		}),
+	)
+	if _, err := chatClient.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-platform-limit-setting"),
+	); err != nil {
+		t.Fatalf("使用管理员上限调用 Chat: %v", err)
+	}
+	var periodLimit int64
+	if err := fixture.pool.QueryRow(context.Background(), `
+		SELECT limit_micro_usd
+		FROM llm_platform_budget_period
+		ORDER BY period_start DESC
+		LIMIT 1
+	`).Scan(&periodLimit); err != nil {
+		t.Fatalf("读取当前周期上限: %v", err)
+	}
+	if periodLimit != 1_500_000 {
+		t.Fatalf("当前周期上限 = %d, want 1500000", periodLimit)
+	}
+	lowered, err := budgetClient.UpdatePlatformBudgetLimit(
+		ctx,
+		&llmgwv1.UpdatePlatformBudgetLimitRequest{
+			LimitMicroUsd:   100,
+			Reason:          "降低今日费用上限",
+			ActorEmployeeId: employeeID,
+			IdempotencyKey:  "platform-limit-lower",
+		},
+	)
+	if err != nil {
+		t.Fatalf("降低全站日上限: %v", err)
+	}
+	if lowered.GetStatus() != "HARD_LIMIT_REACHED" ||
+		lowered.GetRemainingMicroUsd() != 0 {
+		t.Fatalf("降低后的全站预算 = %+v", lowered)
+	}
+	_, err = chatClient.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-platform-limit-blocked"),
+	)
+	assertStableError(
+		t,
+		err,
+		codes.ResourceExhausted,
+		llmgw.ReasonGlobalBudgetExceeded,
+	)
+	if calls := len(provider.callsSnapshot()); calls != 1 {
+		t.Fatalf("降低上限后 provider calls = %d, want 1", calls)
+	}
+}
+
+func TestRuntimeControlAuditsAreReadable(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	budgetClient := newBudgetControlClient(t, fixture)
+	employeeID := uuid.NewString()
+	ctx := budgetMetadata(employeeID, employeeID)
+	for index, stop := range []bool{true, false} {
+		if _, err := budgetClient.SetRuntimeControl(
+			ctx,
+			&llmgwv1.SetRuntimeControlRequest{
+				StopNewModelCalls: stop,
+				Reason:            "审计测试",
+				ActorEmployeeId:   employeeID,
+				IdempotencyKey:    "runtime-audit-" + string(rune('1'+index)),
+			},
+		); err != nil {
+			t.Fatalf("SetRuntimeControl %d: %v", index, err)
+		}
+	}
+	audits, err := budgetClient.ListRuntimeControlAudits(
+		ctx,
+		&llmgwv1.ListRuntimeControlAuditsRequest{Limit: 10},
+	)
+	if err != nil {
+		t.Fatalf("ListRuntimeControlAudits: %v", err)
+	}
+	if len(audits.GetAudits()) != 2 ||
+		audits.GetAudits()[0].GetStopNewModelCalls() ||
+		!audits.GetAudits()[1].GetStopNewModelCalls() {
+		t.Fatalf("运行时控制审计 = %+v", audits.GetAudits())
+	}
+}
+
+func TestProviderCircuitStatusReportsOpenAndRecovery(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	redisServer := miniredis.RunT(t)
+	breaker := ratelimit.NewRedisCircuitBreaker(
+		redisServer.Addr(),
+		2,
+		time.Minute,
+	)
+	if err := breaker.RecordFailure(
+		context.Background(),
+		"fake",
+		fixture.model,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := breaker.RecordFailure(
+		context.Background(),
+		"fake",
+		fixture.model,
+	); err != nil {
+		t.Fatal(err)
+	}
+	budgetClient := newBudgetControlClient(
+		t,
+		fixture,
+		llmgw.WithProviderCircuit(breaker),
+	)
+	employeeID := uuid.NewString()
+	ctx := budgetMetadata(employeeID, employeeID)
+	reply, err := budgetClient.GetProviderCircuitStatus(
+		ctx,
+		&llmgwv1.GetProviderCircuitStatusRequest{},
+	)
+	if err != nil {
+		t.Fatalf("GetProviderCircuitStatus: %v", err)
+	}
+	if len(reply.GetCircuits()) != 1 ||
+		reply.GetCircuits()[0].GetState() != "OPEN" ||
+		reply.GetCircuits()[0].GetFailureCount() != 2 ||
+		reply.GetCircuits()[0].GetOpenUntil() == nil {
+		t.Fatalf("熔断状态 = %+v", reply.GetCircuits())
+	}
+	if err := breaker.RecordSuccess(
+		context.Background(),
+		"fake",
+		fixture.model,
+	); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := budgetClient.GetProviderCircuitStatus(
+		ctx,
+		&llmgwv1.GetProviderCircuitStatusRequest{},
+	)
+	if err != nil {
+		t.Fatalf("恢复后 GetProviderCircuitStatus: %v", err)
+	}
+	if recovered.GetCircuits()[0].GetState() != "CLOSED" ||
+		recovered.GetCircuits()[0].GetLastRecoveredAt() == nil {
+		t.Fatalf("恢复状态 = %+v", recovered.GetCircuits())
 	}
 }

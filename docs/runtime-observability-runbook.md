@@ -175,6 +175,8 @@ worker 接管：
    `MODEL_TIMEOUT`、`MODEL_SCHEMA_FAILED`、`MODEL_BUDGET_EXHAUSTED` 等稳定错误码。
 2. 下钻到 `llm.provider_attempt`；预算拒绝时不应增加 provider attempt。
 3. 在 Grafana 查看“Agent 降级”“预算拒绝”“Provider 故障与异常状态”面板。
+   “模型熔断状态”面板使用 `llm_provider_circuit_state`：`0=CLOSED`、
+   `1=HALF_OPEN`、`2=OPEN`；额度管理后台同时展示最近恢复时间。
 4. 可按稳定代码聚合：
 
    ```promql

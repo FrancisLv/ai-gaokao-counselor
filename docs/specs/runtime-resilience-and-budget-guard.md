@@ -383,10 +383,18 @@ GET /v1/account/quota
 ```text
 GET  /v1/admin/account-quotas?query=...
 GET  /v1/admin/account-quotas/{account_id}
+GET  /v1/admin/account-quotas/{account_id}/grants
 POST /v1/admin/account-quotas/{account_id}:grant
+
+GET  /v1/admin/platform-budget
+POST /v1/admin/platform-budget:update
+GET  /v1/admin/platform-budget/audits
 
 GET  /v1/admin/runtime-controls
 POST /v1/admin/runtime-controls:update
+GET  /v1/admin/runtime-controls/audits
+
+GET  /v1/admin/provider-circuits
 ```
 
 管理端必须显示：

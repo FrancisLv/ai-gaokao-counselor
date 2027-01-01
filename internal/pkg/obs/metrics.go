@@ -36,6 +36,7 @@ const (
 	MetricGatewayRateLimitRejections     = "gateway_rate_limit_rejections_total"
 	MetricLLMRuntimeGateRejections       = "llm_runtime_gate_rejections_total"
 	MetricLLMProviderInFlight            = "llm_provider_inflight_requests"
+	MetricLLMProviderCircuitState        = "llm_provider_circuit_state"
 )
 
 var (
@@ -76,6 +77,7 @@ type RuntimeMetrics struct {
 	gatewayRateLimitRejections     metric.Int64Counter
 	llmRuntimeGateRejections       metric.Int64Counter
 	llmProviderInFlight            metric.Int64Gauge
+	llmProviderCircuitState        metric.Int64Gauge
 
 	reconciliationMu      sync.Mutex
 	reconciliationCounts  map[string]int64
@@ -205,6 +207,13 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 			meter,
 			MetricLLMProviderInFlight,
 			metric.WithDescription("provider requests currently in flight"),
+		),
+		llmProviderCircuitState: int64Gauge(
+			meter,
+			MetricLLMProviderCircuitState,
+			metric.WithDescription(
+				"provider circuit state: 0 closed, 1 half-open, 2 open",
+			),
 		),
 		reconciliationCounts:  map[string]int64{},
 		inFlightCounts:        map[string]int64{},
@@ -619,6 +628,25 @@ func (m *RuntimeMetrics) LLMProviderInFlight(
 			attribute.String("model_role", normalizedRole),
 			attribute.String("provider", normalizedProvider),
 			attribute.String("model_id", normalizedModel),
+		),
+	)
+}
+
+func (m *RuntimeMetrics) LLMProviderCircuitState(
+	ctx context.Context,
+	provider string,
+	modelID string,
+	state int64,
+) {
+	if m == nil || m.llmProviderCircuitState == nil {
+		return
+	}
+	m.llmProviderCircuitState.Record(
+		ctx,
+		state,
+		metric.WithAttributes(
+			attribute.String("provider", normalizeProvider(provider)),
+			attribute.String("model_id", normalizeModelID(modelID)),
 		),
 	)
 }

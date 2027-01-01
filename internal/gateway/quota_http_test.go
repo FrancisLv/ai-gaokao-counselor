@@ -22,6 +22,8 @@ type fakeBudgetControl struct {
 	grantEmployee     string
 	stopNewCalls      bool
 	controlReason     string
+	platformLimit     int64
+	platformReason    string
 }
 
 func (f *fakeBudgetControl) EnsurePrincipalBudget(
@@ -38,6 +40,27 @@ func (f *fakeBudgetControl) EnsurePrincipalBudget(
 		SettledMicroUsd:         1000,
 		Status:                  "ACTIVE",
 		ReservedMicroUsd:        0,
+	}, nil
+}
+
+func (f *fakeBudgetControl) ListPrincipalBudgetGrants(
+	_ context.Context,
+	req *llmgwv1.ListPrincipalBudgetGrantsRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.ListPrincipalBudgetGrantsReply, error) {
+	return &llmgwv1.ListPrincipalBudgetGrantsReply{
+		Grants: []*llmgwv1.PrincipalBudgetGrantRecord{
+			{
+				GrantId:         "grant-1",
+				PrincipalId:     req.GetPrincipalId(),
+				AmountMicroUsd:  300000,
+				Source:          "ADMIN_GRANT",
+				IdempotencyKey:  "grant-key",
+				ActorEmployeeId: "employee-1",
+				Reason:          "验收增额",
+				CreatedAt:       timestamppb.New(time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC)),
+			},
+		},
 	}, nil
 }
 
@@ -86,6 +109,45 @@ func (f *fakeBudgetControl) GetPlatformBudget(
 	}, nil
 }
 
+func (f *fakeBudgetControl) UpdatePlatformBudgetLimit(
+	_ context.Context,
+	req *llmgwv1.UpdatePlatformBudgetLimitRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.PlatformBudgetReply, error) {
+	f.platformLimit = req.GetLimitMicroUsd()
+	f.platformReason = req.GetReason()
+	return &llmgwv1.PlatformBudgetReply{
+		CurrencyUnit:      "USD_MICRO",
+		Timezone:          "Asia/Shanghai",
+		PeriodStart:       timestamppb.New(time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)),
+		PeriodEnd:         timestamppb.New(time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)),
+		LimitMicroUsd:     req.GetLimitMicroUsd(),
+		RemainingMicroUsd: req.GetLimitMicroUsd(),
+		Status:            "ACTIVE",
+	}, nil
+}
+
+func (f *fakeBudgetControl) ListPlatformBudgetLimitAudits(
+	_ context.Context,
+	_ *llmgwv1.ListPlatformBudgetLimitAuditsRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.ListPlatformBudgetLimitAuditsReply, error) {
+	return &llmgwv1.ListPlatformBudgetLimitAuditsReply{
+		Audits: []*llmgwv1.PlatformBudgetLimitAuditRecord{
+			{
+				AuditId:               "platform-audit-1",
+				IdempotencyKey:        "platform-key",
+				PeriodStart:           timestamppb.New(time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)),
+				PreviousLimitMicroUsd: 900000,
+				NewLimitMicroUsd:      1000000,
+				ActorEmployeeId:       "employee-1",
+				Reason:                "活动容量调整",
+				CreatedAt:             timestamppb.New(time.Date(2027, 1, 1, 2, 0, 0, 0, time.UTC)),
+			},
+		},
+	}, nil
+}
+
 func (f *fakeBudgetControl) GetRuntimeControl(
 	_ context.Context,
 	_ *llmgwv1.GetRuntimeControlRequest,
@@ -109,6 +171,44 @@ func (f *fakeBudgetControl) SetRuntimeControl(
 		UpdatedByEmployeeId: req.GetActorEmployeeId(),
 		Reason:              req.GetReason(),
 		UpdatedAt:           timestamppb.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)),
+	}, nil
+}
+
+func (f *fakeBudgetControl) ListRuntimeControlAudits(
+	_ context.Context,
+	_ *llmgwv1.ListRuntimeControlAuditsRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.ListRuntimeControlAuditsReply, error) {
+	return &llmgwv1.ListRuntimeControlAuditsReply{
+		Audits: []*llmgwv1.RuntimeControlAuditRecord{
+			{
+				AuditId:           "runtime-audit-1",
+				IdempotencyKey:    "runtime-key",
+				StopNewModelCalls: true,
+				ActorEmployeeId:   "employee-1",
+				Reason:            "供应商账单异常",
+				CreatedAt:         timestamppb.New(time.Date(2027, 1, 1, 2, 10, 0, 0, time.UTC)),
+			},
+		},
+	}, nil
+}
+
+func (f *fakeBudgetControl) GetProviderCircuitStatus(
+	_ context.Context,
+	_ *llmgwv1.GetProviderCircuitStatusRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.GetProviderCircuitStatusReply, error) {
+	return &llmgwv1.GetProviderCircuitStatusReply{
+		Circuits: []*llmgwv1.ProviderCircuitStatus{
+			{
+				Provider:        "deepseek",
+				ModelId:         "deepseek-v4-pro",
+				State:           "OPEN",
+				FailureCount:    3,
+				OpenUntil:       timestamppb.New(time.Date(2027, 1, 1, 2, 15, 0, 0, time.UTC)),
+				LastRecoveredAt: timestamppb.New(time.Date(2027, 1, 1, 1, 50, 0, 0, time.UTC)),
+			},
+		},
 	}, nil
 }
 
@@ -294,5 +394,80 @@ func TestAdminRuntimeControlUpdateCallsBudgetControl(t *testing.T) {
 	}
 	if !budget.stopNewCalls || budget.controlReason != "供应商账单异常" {
 		t.Fatalf("运行时控制调用 = %+v", budget)
+	}
+}
+
+func TestAdminQuotaAuditAndCircuitEndpoints(t *testing.T) {
+	budget := &fakeBudgetControl{}
+	ts := newQuotaHTTPServer(t, []string{"DATA_GOVERNANCE"}, budget)
+	for _, endpoint := range []struct {
+		path     string
+		contains string
+	}{
+		{
+			path:     "/v1/admin/account-quotas/account-1/grants",
+			contains: "ADMIN_GRANT",
+		},
+		{
+			path:     "/v1/admin/platform-budget/audits",
+			contains: "活动容量调整",
+		},
+		{
+			path:     "/v1/admin/runtime-controls/audits",
+			contains: "供应商账单异常",
+		},
+		{
+			path:     "/v1/admin/provider-circuits",
+			contains: "OPEN",
+		},
+	} {
+		request, err := http.NewRequest(
+			http.MethodGet,
+			ts.URL+endpoint.path,
+			nil,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authenticateAdminRequest(request, "employee-1")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d body=%s", endpoint.path, response.StatusCode, payload)
+		}
+		if !strings.Contains(string(payload), endpoint.contains) {
+			t.Fatalf("%s body = %s", endpoint.path, payload)
+		}
+	}
+
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/platform-budget:update",
+		strings.NewReader(`{
+			"limit_micro_usd": 1200000,
+			"reason": "活动容量调整",
+			"idempotency_key": "platform-limit-1"
+		}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateAdminRequest(request, "employee-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("更新平台预算 status = %d body=%s", response.StatusCode, payload)
+	}
+	if budget.platformLimit != 1200000 ||
+		budget.platformReason != "活动容量调整" {
+		t.Fatalf("平台预算更新调用 = %+v", budget)
 	}
 }

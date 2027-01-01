@@ -191,7 +191,7 @@ func (s *Service) GetPlatformBudget(
 	if reply.UnlimitedLocal {
 		return reply, nil
 	}
-	reply.LimitMicroUsd = s.budget.GlobalDailyLimitMicroUSD
+	reply.LimitMicroUsd = s.effectivePlatformLimit(ctx)
 	var (
 		limit, reserved, settled int64
 		status                   string
@@ -383,23 +383,54 @@ func (s *Service) loadPrincipalBudget(
 	`, principalID, s.now()).Scan(&eligible); err != nil {
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "汇总账号授予额度失败")
 	}
+	var pendingReconciliation int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(logical.reserved_cost_micro_usd), 0)
+		FROM llm_logical_call logical
+		WHERE logical.principal_id = $1
+		  AND logical.account_budget_applied = TRUE
+		  AND EXISTS (
+		      SELECT 1
+		      FROM llm_provider_attempt attempt
+		      WHERE attempt.logical_call_pk = logical.logical_call_pk
+		        AND attempt.status = 'PENDING_RECONCILIATION'
+		  )
+	`, principalID).Scan(&pendingReconciliation); err != nil {
+		return nil, newStableError(
+			codes.Internal, 500, "INTERNAL", "汇总账号待对账额度失败",
+		)
+	}
 	available := eligible - reserved - settled
 	if available < 0 {
 		available = 0
 	}
 	reply := &llmgwv1.PrincipalBudgetReply{
-		PrincipalId:             principalID,
-		CurrencyUnit:            "USD_MICRO",
-		EligibleGrantedMicroUsd: eligible,
-		ReservedMicroUsd:        reserved,
-		SettledMicroUsd:         settled,
-		AvailableMicroUsd:       available,
-		Status:                  status,
+		PrincipalId:                   principalID,
+		CurrencyUnit:                  "USD_MICRO",
+		EligibleGrantedMicroUsd:       eligible,
+		ReservedMicroUsd:              reserved,
+		SettledMicroUsd:               settled,
+		AvailableMicroUsd:             available,
+		Status:                        status,
+		PendingReconciliationMicroUsd: pendingReconciliation,
 	}
 	if overrunReason != nil {
 		reply.OverrunReason = *overrunReason
 	}
 	return reply, nil
+}
+
+func (s *Service) effectivePlatformLimit(ctx context.Context) int64 {
+	var limit int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT limit_micro_usd
+		FROM llm_platform_budget_setting
+		WHERE setting_id = 1
+	`).Scan(&limit)
+	if err == nil && limit > 0 {
+		return limit
+	}
+	return s.budget.GlobalDailyLimitMicroUSD
 }
 
 func (s *Service) reservePrincipalBudgetTx(
@@ -465,17 +496,39 @@ func (s *Service) reservePlatformBudgetTx(
 	if s.budget.UnlimitedLocal || s.budget.GlobalDailyLimitMicroUSD <= 0 {
 		return nil, nil
 	}
+	if _, err := tx.Exec(ctx,
+		"SELECT pg_advisory_xact_lock(hashtextextended('llm:platform-budget-limit', 0))",
+	); err != nil {
+		return nil, newStableError(
+			codes.Internal, 500, "INTERNAL", "锁定全站日预算上限失败",
+		)
+	}
 	now := s.now()
 	location := s.budgetLocation()
 	start, end := platformBudgetPeriod(now, location)
+	limit := s.budget.GlobalDailyLimitMicroUSD
+	var configuredLimit int64
+	err := tx.QueryRow(ctx, `
+		SELECT limit_micro_usd
+		FROM llm_platform_budget_setting
+		WHERE setting_id = 1
+	`).Scan(&configuredLimit)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, newStableError(
+			codes.Internal, 500, "INTERNAL", "读取全站日预算上限失败",
+		)
+	}
+	if err == nil {
+		limit = configuredLimit
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO llm_platform_budget_period (
 			period_start, period_end, timezone, limit_micro_usd
 		) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (period_start) DO UPDATE
-		SET period_end = EXCLUDED.period_end
-	`, start, end, s.budget.BillingTimezone,
-		s.budget.GlobalDailyLimitMicroUSD); err != nil {
+		SET period_end = EXCLUDED.period_end,
+		    limit_micro_usd = EXCLUDED.limit_micro_usd
+	`, start, end, s.budget.BillingTimezone, limit); err != nil {
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "初始化全站日预算失败")
 	}
 	result, err := tx.Exec(ctx, `

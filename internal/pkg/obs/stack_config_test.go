@@ -387,6 +387,7 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 		MetricLLMBudgetRejections,
 		MetricGatewayRateLimitRejections,
 		MetricLLMRuntimeGateRejections,
+		MetricLLMProviderCircuitState,
 	} {
 		if !strings.Contains(queryText, metricName) {
 			t.Errorf(
@@ -624,6 +625,13 @@ func TestRuntimeReliabilityDashboardAvoidsDuplicatePendingAndBlankZeros(
 	panels := make(map[int]dashboardPanel, len(dashboard.Panels))
 	for _, panel := range dashboard.Panels {
 		panels[panel.ID] = panel
+	}
+	if panels[25].Title != "模型熔断状态" ||
+		!strings.Contains(
+			panels[25].Targets[0].Expression,
+			MetricLLMProviderCircuitState,
+		) {
+		t.Fatalf("circuit state panel = %#v", panels[25])
 	}
 
 	pending := panels[14]

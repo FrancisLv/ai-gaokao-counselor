@@ -34,11 +34,26 @@ type budgetControlClient interface {
 		*llmgwv1.GrantPrincipalBudgetRequest,
 		...grpc.CallOption,
 	) (*llmgwv1.PrincipalBudgetReply, error)
+	ListPrincipalBudgetGrants(
+		context.Context,
+		*llmgwv1.ListPrincipalBudgetGrantsRequest,
+		...grpc.CallOption,
+	) (*llmgwv1.ListPrincipalBudgetGrantsReply, error)
 	GetPlatformBudget(
 		context.Context,
 		*llmgwv1.GetPlatformBudgetRequest,
 		...grpc.CallOption,
 	) (*llmgwv1.PlatformBudgetReply, error)
+	UpdatePlatformBudgetLimit(
+		context.Context,
+		*llmgwv1.UpdatePlatformBudgetLimitRequest,
+		...grpc.CallOption,
+	) (*llmgwv1.PlatformBudgetReply, error)
+	ListPlatformBudgetLimitAudits(
+		context.Context,
+		*llmgwv1.ListPlatformBudgetLimitAuditsRequest,
+		...grpc.CallOption,
+	) (*llmgwv1.ListPlatformBudgetLimitAuditsReply, error)
 	GetRuntimeControl(
 		context.Context,
 		*llmgwv1.GetRuntimeControlRequest,
@@ -49,6 +64,16 @@ type budgetControlClient interface {
 		*llmgwv1.SetRuntimeControlRequest,
 		...grpc.CallOption,
 	) (*llmgwv1.RuntimeControlReply, error)
+	ListRuntimeControlAudits(
+		context.Context,
+		*llmgwv1.ListRuntimeControlAuditsRequest,
+		...grpc.CallOption,
+	) (*llmgwv1.ListRuntimeControlAuditsReply, error)
+	GetProviderCircuitStatus(
+		context.Context,
+		*llmgwv1.GetProviderCircuitStatusRequest,
+		...grpc.CallOption,
+	) (*llmgwv1.GetProviderCircuitStatusReply, error)
 }
 
 type quotaAccount struct {
@@ -252,6 +277,28 @@ func (s *Service) grantPrincipalBudget(
 	return reply, nil
 }
 
+func (s *Service) listPrincipalBudgetGrants(
+	ctx context.Context,
+	principalID string,
+	employeeID string,
+	limit int32,
+) (*llmgwv1.ListPrincipalBudgetGrantsReply, error) {
+	if s.budget == nil {
+		return nil, status.Error(codes.Unavailable, "BUDGET_CONTROL_UNAVAILABLE")
+	}
+	reply, err := s.budget.ListPrincipalBudgetGrants(
+		outgoingBudgetContext(ctx, principalID, employeeID),
+		&llmgwv1.ListPrincipalBudgetGrantsRequest{
+			PrincipalId: principalID,
+			Limit:       limit,
+		},
+	)
+	if err != nil {
+		return nil, budgetStatusError(err)
+	}
+	return reply, nil
+}
+
 func (s *Service) getPlatformBudget(
 	ctx context.Context,
 	employeeID string,
@@ -262,6 +309,49 @@ func (s *Service) getPlatformBudget(
 	reply, err := s.budget.GetPlatformBudget(
 		outgoingBudgetContext(ctx, employeeID, employeeID),
 		&llmgwv1.GetPlatformBudgetRequest{},
+	)
+	if err != nil {
+		return nil, budgetStatusError(err)
+	}
+	return reply, nil
+}
+
+func (s *Service) updatePlatformBudgetLimit(
+	ctx context.Context,
+	employeeID string,
+	limitMicroUSD int64,
+	reason string,
+	idempotencyKey string,
+) (*llmgwv1.PlatformBudgetReply, error) {
+	if s.budget == nil {
+		return nil, status.Error(codes.Unavailable, "BUDGET_CONTROL_UNAVAILABLE")
+	}
+	reply, err := s.budget.UpdatePlatformBudgetLimit(
+		outgoingBudgetContext(ctx, employeeID, employeeID),
+		&llmgwv1.UpdatePlatformBudgetLimitRequest{
+			LimitMicroUsd:   limitMicroUSD,
+			Reason:          reason,
+			ActorEmployeeId: employeeID,
+			IdempotencyKey:  idempotencyKey,
+		},
+	)
+	if err != nil {
+		return nil, budgetStatusError(err)
+	}
+	return reply, nil
+}
+
+func (s *Service) listPlatformBudgetLimitAudits(
+	ctx context.Context,
+	employeeID string,
+	limit int32,
+) (*llmgwv1.ListPlatformBudgetLimitAuditsReply, error) {
+	if s.budget == nil {
+		return nil, status.Error(codes.Unavailable, "BUDGET_CONTROL_UNAVAILABLE")
+	}
+	reply, err := s.budget.ListPlatformBudgetLimitAudits(
+		outgoingBudgetContext(ctx, employeeID, employeeID),
+		&llmgwv1.ListPlatformBudgetLimitAuditsRequest{Limit: limit},
 	)
 	if err != nil {
 		return nil, budgetStatusError(err)
@@ -304,6 +394,41 @@ func (s *Service) setRuntimeControl(
 			ActorEmployeeId:   employeeID,
 			IdempotencyKey:    idempotencyKey,
 		},
+	)
+	if err != nil {
+		return nil, budgetStatusError(err)
+	}
+	return reply, nil
+}
+
+func (s *Service) listRuntimeControlAudits(
+	ctx context.Context,
+	employeeID string,
+	limit int32,
+) (*llmgwv1.ListRuntimeControlAuditsReply, error) {
+	if s.budget == nil {
+		return nil, status.Error(codes.Unavailable, "BUDGET_CONTROL_UNAVAILABLE")
+	}
+	reply, err := s.budget.ListRuntimeControlAudits(
+		outgoingBudgetContext(ctx, employeeID, employeeID),
+		&llmgwv1.ListRuntimeControlAuditsRequest{Limit: limit},
+	)
+	if err != nil {
+		return nil, budgetStatusError(err)
+	}
+	return reply, nil
+}
+
+func (s *Service) getProviderCircuitStatus(
+	ctx context.Context,
+	employeeID string,
+) (*llmgwv1.GetProviderCircuitStatusReply, error) {
+	if s.budget == nil {
+		return nil, status.Error(codes.Unavailable, "BUDGET_CONTROL_UNAVAILABLE")
+	}
+	reply, err := s.budget.GetProviderCircuitStatus(
+		outgoingBudgetContext(ctx, employeeID, employeeID),
+		&llmgwv1.GetProviderCircuitStatusRequest{},
 	)
 	if err != nil {
 		return nil, budgetStatusError(err)
