@@ -1,0 +1,275 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
+)
+
+type fakeBudgetControl struct {
+	selectedPrincipal string
+	grantAmount       int64
+	grantEmployee     string
+	stopNewCalls      bool
+	controlReason     string
+}
+
+func (f *fakeBudgetControl) EnsurePrincipalBudget(
+	_ context.Context,
+	req *llmgwv1.EnsurePrincipalBudgetRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.PrincipalBudgetReply, error) {
+	f.selectedPrincipal = req.GetPrincipalId()
+	return &llmgwv1.PrincipalBudgetReply{
+		PrincipalId:             req.GetPrincipalId(),
+		CurrencyUnit:            "USD_MICRO",
+		EligibleGrantedMicroUsd: 300000,
+		AvailableMicroUsd:       299000,
+		SettledMicroUsd:         1000,
+		Status:                  "ACTIVE",
+		ReservedMicroUsd:        0,
+	}, nil
+}
+
+func (f *fakeBudgetControl) GetPrincipalBudget(
+	ctx context.Context,
+	req *llmgwv1.GetPrincipalBudgetRequest,
+	options ...grpc.CallOption,
+) (*llmgwv1.PrincipalBudgetReply, error) {
+	return f.EnsurePrincipalBudget(ctx, &llmgwv1.EnsurePrincipalBudgetRequest{
+		PrincipalId: req.GetPrincipalId(),
+	}, options...)
+}
+
+func (f *fakeBudgetControl) GrantPrincipalBudget(
+	_ context.Context,
+	req *llmgwv1.GrantPrincipalBudgetRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.PrincipalBudgetReply, error) {
+	f.selectedPrincipal = req.GetPrincipalId()
+	f.grantAmount = req.GetAmountMicroUsd()
+	f.grantEmployee = req.GetActorEmployeeId()
+	return &llmgwv1.PrincipalBudgetReply{
+		PrincipalId:             req.GetPrincipalId(),
+		CurrencyUnit:            "USD_MICRO",
+		EligibleGrantedMicroUsd: 350000,
+		AvailableMicroUsd:       349000,
+		SettledMicroUsd:         1000,
+		Status:                  "ACTIVE",
+		Replayed:                false,
+	}, nil
+}
+
+func (f *fakeBudgetControl) GetPlatformBudget(
+	_ context.Context,
+	_ *llmgwv1.GetPlatformBudgetRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.PlatformBudgetReply, error) {
+	return &llmgwv1.PlatformBudgetReply{
+		CurrencyUnit:      "USD_MICRO",
+		Timezone:          "Asia/Shanghai",
+		PeriodStart:       timestamppb.New(time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)),
+		PeriodEnd:         timestamppb.New(time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)),
+		LimitMicroUsd:     1000000,
+		RemainingMicroUsd: 900000,
+		Status:            "ACTIVE",
+	}, nil
+}
+
+func (f *fakeBudgetControl) GetRuntimeControl(
+	_ context.Context,
+	_ *llmgwv1.GetRuntimeControlRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.RuntimeControlReply, error) {
+	return &llmgwv1.RuntimeControlReply{
+		StopNewModelCalls: false,
+		UpdatedAt:         timestamppb.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)),
+	}, nil
+}
+
+func (f *fakeBudgetControl) SetRuntimeControl(
+	_ context.Context,
+	req *llmgwv1.SetRuntimeControlRequest,
+	_ ...grpc.CallOption,
+) (*llmgwv1.RuntimeControlReply, error) {
+	f.stopNewCalls = req.GetStopNewModelCalls()
+	f.controlReason = req.GetReason()
+	return &llmgwv1.RuntimeControlReply{
+		StopNewModelCalls:   req.GetStopNewModelCalls(),
+		UpdatedByEmployeeId: req.GetActorEmployeeId(),
+		Reason:              req.GetReason(),
+		UpdatedAt:           timestamppb.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)),
+	}, nil
+}
+
+type fakeAccountDirectory struct {
+	accounts []quotaAccount
+}
+
+func (f *fakeAccountDirectory) SearchActiveAccounts(
+	_ context.Context,
+	_ string,
+	_ int,
+) ([]quotaAccount, error) {
+	return f.accounts, nil
+}
+
+func (f *fakeAccountDirectory) AccountExists(
+	_ context.Context,
+	accountID string,
+) (bool, error) {
+	for _, account := range f.accounts {
+		if account.AccountID == accountID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func newQuotaHTTPServer(
+	t *testing.T,
+	adminRoles []string,
+	budget *fakeBudgetControl,
+) *httptest.Server {
+	t.Helper()
+	admin := &fakeAdminStore{roles: adminRoles, strictRoles: true}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		admin,
+	))
+	service.SetBudgetControl(budget)
+	service.SetAccountDirectory(&fakeAccountDirectory{accounts: []quotaAccount{
+		{AccountID: "account-1", Username: "demo", Nickname: "演示账号"},
+	}})
+	server := newGatewayKratosServer()
+	RegisterQuotaRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func TestUserQuotaHTTPUsesAuthenticatedAccountAndHidesInternalCost(t *testing.T) {
+	budget := &fakeBudgetControl{}
+	ts := newQuotaHTTPServer(t, []string{"DATA_GOVERNANCE"}, budget)
+	request, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/account/quota",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	payload, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.StatusCode, payload)
+	}
+	if budget.selectedPrincipal != "account-1" {
+		t.Fatalf("budget principal = %q", budget.selectedPrincipal)
+	}
+	if strings.Contains(string(payload), "micro_usd") ||
+		strings.Contains(string(payload), "300000") {
+		t.Fatalf("用户额度接口泄漏内部成本: %s", payload)
+	}
+}
+
+func TestAdminQuotaGrantRequiresRoleAndCSRF(t *testing.T) {
+	budget := &fakeBudgetControl{}
+	ts := newQuotaHTTPServer(t, []string{"RULE_REVIEWER"}, budget)
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/account-quotas/account-1:grant",
+		strings.NewReader(`{"amount_micro_usd":50000,"reason":"演示","idempotency_key":"grant-1"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateAdminRequest(request, "employee-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("无额度角色 status = %d", response.StatusCode)
+	}
+
+	ts = newQuotaHTTPServer(t, []string{"DATA_GOVERNANCE"}, budget)
+	request, err = http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/account-quotas/account-1:grant",
+		strings.NewReader(`{"amount_micro_usd":50000,"reason":"演示","idempotency_key":"grant-1"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateAdminRequest(request, "employee-1")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("增额 status = %d body=%s", response.StatusCode, payload)
+	}
+	if budget.grantAmount != 50000 ||
+		budget.selectedPrincipal != "account-1" ||
+		budget.grantEmployee != "employee-1" {
+		t.Fatalf("增额调用 = %+v", budget)
+	}
+	var view map[string]any
+	if err := json.Unmarshal(payload, &view); err != nil {
+		t.Fatal(err)
+	}
+	if view["available_micro_usd"].(float64) != 349000 {
+		t.Fatalf("管理端返回值 = %v", view)
+	}
+}
+
+func TestAdminRuntimeControlUpdateCallsBudgetControl(t *testing.T) {
+	budget := &fakeBudgetControl{}
+	ts := newQuotaHTTPServer(t, []string{"DATA_GOVERNANCE"}, budget)
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/runtime-controls:update",
+		strings.NewReader(`{
+			"stop_new_model_calls": true,
+			"reason": "供应商账单异常",
+			"idempotency_key": "stop-runtime-1"
+		}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateAdminRequest(request, "employee-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		payload, _ := io.ReadAll(response.Body)
+		t.Fatalf("status = %d body=%s", response.StatusCode, payload)
+	}
+	if !budget.stopNewCalls || budget.controlReason != "供应商账单异常" {
+		t.Fatalf("运行时控制调用 = %+v", budget)
+	}
+}

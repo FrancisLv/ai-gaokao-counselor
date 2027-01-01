@@ -164,6 +164,10 @@ run.otel_trace_sampled            BOOLEAN NULL
 | `llm_provider_cost_micro_usd_total` | Counter | `model_role,model_id,provider` | 已结算费用 |
 | `llm_provider_tokens_total` | Counter | `model_role,model_id,provider,direction` | 已结算输入/输出 token |
 | `llm_budget_rejections_total` | Counter | `reason` | 预算拒绝和耗尽 |
+| `gateway_rate_limit_rejections_total` | Counter | `endpoint_class,reason` | Gateway 限流、容量和限流依赖拒绝 |
+| `run_queue_rejections_total` | Counter | `task_kind,reason` | Orchestrator 全站队列或单账号活跃上限拒绝 |
+| `llm_runtime_gate_rejections_total` | Counter | `gate,reason` | 紧急停止、模型并发或熔断拒绝 |
+| `llm_provider_inflight_requests` | Gauge | `model_role,provider,model_id` | 当前 provider 在途请求数 |
 | `llm_budget_rejections_series_start_time_seconds` | Gauge | `reason` | 预算拒绝 counter 某标签序列首次被观测的时间 |
 | `llm_reconciliation_pending` | Gauge | `reason` | 待对账数量 |
 | `eligibility_gate_results_total` | Counter | `task_kind,status` | 每次资格门禁的真实结果；有效状态为 `COMPLETE/PARTIAL/BLOCKED`，`ERROR/UNKNOWN` 仅用于无效或不可用结果 |
@@ -205,6 +209,7 @@ run.otel_trace_sampled            BOOLEAN NULL
 6. worker 接管/恢复次数；
 7. 资格 `UNKNOWN`、规则门禁拒绝和非法输出拦截；
 8. 最近失败/慢请求列表，可通过 `trace_id` 打开 Jaeger Trace。
+9. 全站日预算使用率、账号额度账户数、Gateway 限流拒绝和模型运行时闸门拒绝。
 
 Dashboard 的业务计数与结果以 PostgreSQL 权威账本为准，通过独立的
 `application-postgres` 数据源读取；这些面板不得用 Prometheus counter 外推

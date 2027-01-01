@@ -65,9 +65,6 @@ func (s *Service) executeGovernedCallImpl(
 	if err := validateRouteDataClassification(route, governed.DataClassification); err != nil {
 		return nil, err
 	}
-	if err := s.ensureBudgetScopeActive(ctx, governed); err != nil {
-		return nil, err
-	}
 	prompt, err := s.loadPromptTemplate(ctx, governed)
 	if err != nil {
 		return nil, err

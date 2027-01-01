@@ -649,6 +649,7 @@ func TestReconciliationReleasesReservationOnceAfterConfirmedNoCharge(t *testing.
 
 func TestReconciliationUsageAboveReservationLocksBudgetAndBlocksNextChat(t *testing.T) {
 	fixture := newLLMTestFixture(t)
+	fixture.seedPrincipalBudget(t, 10_000_000)
 	provider := &fakeProvider{err: errors.New("usage unavailable after disconnect")}
 	client := fixture.chatClient(t, provider)
 	req := fixture.chatRequest("logical-reconcile-overrun")

@@ -12,6 +12,7 @@ from opentelemetry import metrics
 METRIC_OTHER = "other"
 
 RUN_SUBMITTED_TOTAL = "run_submitted_total"
+RUN_QUEUE_REJECTIONS_TOTAL = "run_queue_rejections_total"
 RUN_TERMINAL_TOTAL = "run_terminal_total"
 RUN_QUEUE_WAIT_SECONDS = "run_queue_wait_seconds"
 RUN_ACTIVE_EXECUTION_SECONDS = "run_active_execution_seconds"
@@ -201,6 +202,10 @@ _RUN_SUBMITTED = _METER.create_counter(
     RUN_SUBMITTED_TOTAL,
     description="accepted runs",
 )
+_RUN_QUEUE_REJECTIONS = _METER.create_counter(
+    RUN_QUEUE_REJECTIONS_TOTAL,
+    description="run admission rejections",
+)
 _RUN_TERMINAL = _METER.create_counter(
     RUN_TERMINAL_TOTAL,
     description="terminal run transitions",
@@ -338,6 +343,30 @@ def record_run_submitted(task_kind: str) -> None:
                 _TASK_KINDS,
                 upper=True,
             )
+        },
+    )
+
+
+def record_run_queue_rejection(
+    task_kind: str,
+    reason: str,
+) -> None:
+    _RUN_QUEUE_REJECTIONS.add(
+        1,
+        {
+            "task_kind": _normalize_known(
+                task_kind,
+                _TASK_KINDS,
+                upper=True,
+            ),
+            "reason": _normalize_known(
+                reason,
+                {
+                    "GLOBAL_QUEUE_FULL",
+                    "PRINCIPAL_ACTIVE_LIMIT",
+                },
+                upper=True,
+            ),
         },
     )
 

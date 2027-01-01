@@ -59,6 +59,16 @@ func (s *Service) settleCall(
 	if affected != 1 {
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "预算预留状态不一致")
 	}
+	if err := settleAccountPlatformBudgetTx(
+		ctx,
+		tx,
+		prepared.logicalCallPK,
+		prepared.reservedCost,
+		actualCostMicroUSD,
+		finishedAt,
+	); err != nil {
+		return nil, err
+	}
 
 	affected, err = queries.MarkAttemptSucceeded(
 		ctx,
@@ -187,6 +197,16 @@ func (s *Service) releaseKnownUnchargedFailure(
 	if affected != 1 {
 		return newStableError(codes.Internal, 500, "INTERNAL", "预算预留状态不一致")
 	}
+	if err := settleAccountPlatformBudgetTx(
+		persistenceCtx,
+		tx,
+		prepared.logicalCallPK,
+		prepared.reservedCost,
+		0,
+		finishedAt,
+	); err != nil {
+		return err
+	}
 	affected, err = queries.MarkAttemptNoCharge(
 		persistenceCtx,
 		llmgwdb.MarkAttemptNoChargeParams{
@@ -314,6 +334,15 @@ func (s *Service) markBudgetOverrun(
 	}
 	if affected != 1 {
 		return newStableError(codes.Internal, 500, "INTERNAL", "预算作用域状态不一致")
+	}
+	if err := markAccountPlatformOverrunTx(
+		ctx,
+		tx,
+		prepared.logicalCallPK,
+		"ACTUAL_USAGE_EXCEEDS_RESERVATION",
+		finishedAt,
+	); err != nil {
+		return err
 	}
 
 	affected, err = queries.MarkAttemptBudgetOverrun(

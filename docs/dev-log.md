@@ -21711,3 +21711,80 @@ workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复
 - 合并提交：`2abe159c8672194abf8082fad2f4485041ff1681`
 - 关联实现票：`#169`、`#170`、`#171`、`#172`
 - 契约状态已更新为“已实施；已在 GitHub-hosted runner 完成正式验收”
+
+## 639. 定义用户额度、全站费用保护与运行时韧性契约
+
+**日期与范围**：2026-12-31。为 FR-21 创建 issue #174，并定义用户账号额度、
+全站日费用上限、共享限流、并发闸门、供应商退避熔断和紧急停止契约。本轮只新增
+设计与决策记录，不修改运行代码、数据库 schema 或 active release。
+
+### 实现
+
+- 新增
+  `docs/specs/runtime-resilience-and-budget-guard.md`，明确：
+  - 固定 `principal + session` token／成本硬上限不再阻断新调用，旧账本转为
+    会话使用量聚合、统计和历史审计；
+  - 按用户 principal 归属、跨 session 共享的账号额度作为主要费用限制；
+  - 初始免费额度配置化、一次性幂等授予，管理后台通过审计命令增额；
+  - 管理控制面采用 `Gateway → LLM Gateway BudgetControl` 内部 gRPC，不经过
+    Orchestrator，也不允许 Gateway 直接写预算表；
+  - 全站日费用硬上限、阈值告警、紧急停止和配置失败关闭；
+  - run 主动执行时间、步骤、工具和模型调用上限继续承担单次执行防失控；
+  - Gateway 多维共享令牌桶、Orchestrator run 排队与并发、LLM Gateway 模型
+    在途并发；
+  - 供应商有界退避、抖动、共享熔断和半开恢复；
+  - 验收指标、至少 100 个有效样本的压测与兼容文档更新清单；
+- 新增 ADR-0138，记录 PostgreSQL 财务账本、Redis 临时限流状态、服务职责边界
+  和被否决备选；
+- 更新 `GLOSSARY.md`，区分两层 Budget Guard、历史 session 使用量作用域、
+  用户账号额度、全站日上限、并发闸门和熔断器。
+- Francis 审阅确认后，将契约状态更新为“设计已确认”；实现拆分并创建
+  #175（额度与 BudgetControl）、#176（共享限流与并发）、#177（退避熔断与运行时
+  指标）、#178（界面、Dashboard 与压测验收），前序票构成阻塞链，四张实现票均标记
+  `ready-for-agent`。
+
+### 验证
+
+- 新契约未修改 `00`–`161` 历史迁移，不要求本版本支持真实支付；
+- 新契约显式替代 LLM Gateway 对新调用的固定 session 费用硬上限，实施前必须
+  同步更新对应契约和 PRD，同时保留历史 session 账本；
+- 新契约要求默认 CI 不调用真实付费模型；
+- 本轮未运行真实模型，未修改 active release。
+
+## 640. 实施用户额度、费用保护与运行时韧性 #175–#178
+
+**日期与范围**：2027-01-01。按 #175–#178 完成 FR-21 实现与自动验证；不调用
+真实付费模型，不修改 active release。
+
+### 实现
+
+- #175：新增迁移 162，建立账号额度账户、不可变授予账本、全站日预算周期和
+  logical call 关联字段；LLM Gateway 在同一事务中预占/结算/对账账号与全站预算，
+  解除旧 session 费用硬上限对新调用的阻断；新增 `LLMBudgetControl` 内部 gRPC，
+  Gateway 提供用户额度查询、管理员增额、平台预算查询接口；
+- #176：新增 Redis 令牌桶、共享登录限额、SSE 租约与续期、模型在途并发租约；
+  Gateway 按 IP/账号/接口类别返回稳定 `429/503 + Retry-After`；Orchestrator
+  增加全站排队、单账号活跃 run 和 worker 并发配置；LLM Gateway 增加 provider
+  全局与模型维度并发限制；
+- #177：新增迁移 163 和全站紧急停止审计；providers 使用有界指数退避+抖动和
+  共享 Redis `CLOSED/OPEN/HALF_OPEN` 熔断；新增 Gateway 限流、模型运行时闸门、
+  provider 在途和 run 排队拒绝指标；
+- #178：账号页增加“AI 服务额度”卡片；新增 `/admin/quota.html` 与
+  `QuotaAdminPage.vue`，支持账号额度查询、审计增额、全站预算和紧急停止；Grafana
+  Dashboard 增加全站预算、账号额度、Gateway 限流和模型闸门面板；新增隔离环境
+  100 有效样本压测用例；
+- 压测暴露预占与结算的锁顺序死锁，统一为
+  `session 使用量 → 用户账号 → 全站周期`，修复后 100 样本全部通过。
+
+### 验证
+
+- `make sqlc-check`：通过；
+- Go 默认测试：`go test ./... -count=1` 全部通过；
+- LLM Gateway PostgreSQL 集成：在隔离测试库通过，包含幂等授予、跨 session
+  账号额度、全局并发预算、紧急停止、provider 并发、熔断、迁移和缓存回归；
+- 临时 Redis + Lua 脚本回归：令牌桶、并发租约、续期和共享熔断状态转换通过；
+- 100 样本压测：`samples=100 error_rate=0 p95=21.24ms p99=31.95ms`
+  （隔离 PostgreSQL + fake provider，不代表真实 provider 延迟）；
+- Python：`make py-check py-test` 841 项通过，51 项按设计跳过；
+- 前端：36 个测试文件、309 项通过；`npm run build` 通过；
+- Compose 配置与新环境变量已同步；未调用真实付费模型。

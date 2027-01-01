@@ -183,10 +183,10 @@ func TestReportExplainGovernanceRejectsBeforeProvider(t *testing.T) {
 				seedReportExplainGovernance(
 					t, fixture, true, true, true,
 				)
-				fixture.seedBudget(t, 1, 10_000)
+				fixture.seedPrincipalBudget(t, 1)
 			},
 			wantCode:   codes.ResourceExhausted,
-			wantReason: llmgw.ReasonBudgetExceeded,
+			wantReason: llmgw.ReasonAccountBudgetExceeded,
 		},
 	}
 	for _, tc := range cases {

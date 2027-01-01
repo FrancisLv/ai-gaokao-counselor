@@ -15,6 +15,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-kratos/kratos/v2"
@@ -25,6 +27,7 @@ import (
 	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
 	"github.com/choucisan/ai-gaokao-counselor/internal/llmgw"
 	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/ratelimit"
 )
 
 type bootstrap struct {
@@ -175,8 +178,17 @@ func main() {
 			}),
 		)
 	}
+	serviceOptions = append(
+		serviceOptions,
+		llmgw.WithBudgetPolicy(loadBudgetPolicy()),
+	)
+	serviceOptions = append(
+		serviceOptions,
+		loadProviderResilienceOptions()...,
+	)
 	service := llmgw.NewService(pool, provider, serviceOptions...)
 	llmgwv1.RegisterLLMGatewayServer(gs, service)
+	llmgwv1.RegisterLLMBudgetControlServer(gs, service)
 	metricsCtx, metricsCancel := context.WithCancel(
 		context.Background(),
 	)
@@ -192,6 +204,150 @@ func main() {
 	)
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func loadProviderResilienceOptions() []llmgw.Option {
+	addr := strings.TrimSpace(os.Getenv("CONCURRENCY_REDIS_ADDR"))
+	if addr == "" {
+		addr = strings.TrimSpace(os.Getenv("RATE_LIMIT_REDIS_ADDR"))
+	}
+	parse := func(name string) int64 {
+		raw := strings.TrimSpace(os.Getenv(name))
+		if raw == "" {
+			return 0
+		}
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 {
+			log.Fatalf("%s 必须是非负整数", name)
+		}
+		return value
+	}
+	maxTotal := parse("LLM_MAX_INFLIGHT_TOTAL")
+	maxPerModel := parse("LLM_MAX_INFLIGHT_PER_MODEL")
+	waitMS := parse("LLM_PROVIDER_ACQUIRE_WAIT_MS")
+	if waitMS == 0 {
+		waitMS = 1000
+	}
+	retryBaseMS := parse("LLM_RETRY_BASE_DELAY_MS")
+	if retryBaseMS == 0 {
+		retryBaseMS = 100
+	}
+	retryMaxMS := parse("LLM_RETRY_MAX_DELAY_MS")
+	if retryMaxMS == 0 {
+		retryMaxMS = 1000
+	}
+	jitterRatio := 0.2
+	if raw := strings.TrimSpace(os.Getenv("LLM_RETRY_JITTER_RATIO")); raw != "" {
+		parsed, err := strconv.ParseFloat(raw, 64)
+		if err != nil || parsed < 0 || parsed > 1 {
+			log.Fatal("LLM_RETRY_JITTER_RATIO 必须在 0 到 1 之间")
+		}
+		jitterRatio = parsed
+	}
+	options := []llmgw.Option{
+		llmgw.WithRetryPolicy(
+			time.Duration(retryBaseMS)*time.Millisecond,
+			time.Duration(retryMaxMS)*time.Millisecond,
+			jitterRatio,
+			nil,
+		),
+	}
+	appEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+	production := appEnv == "production" || appEnv == "staging"
+	if addr == "" {
+		if production {
+			log.Fatal("正式和预发环境必须配置模型并发 Redis")
+		}
+		return options
+	}
+	if maxTotal <= 0 || maxPerModel <= 0 {
+		if production {
+			log.Fatal("正式和预发环境必须配置模型在途并发上限")
+		}
+		return options
+	}
+	limiter := ratelimit.NewRedisLimiter(addr)
+	pingCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	err := limiter.Ping(pingCtx)
+	cancel()
+	if err != nil {
+		log.Fatal("模型并发 Redis 不可用")
+	}
+	circuit := ratelimit.NewRedisCircuitBreaker(
+		addr,
+		3,
+		30*time.Second,
+	)
+	pingCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	err = circuit.Ping(pingCtx)
+	cancel()
+	if err != nil {
+		log.Fatal("模型熔断 Redis 不可用")
+	}
+	options = append(
+		options,
+		llmgw.WithProviderConcurrency(
+			limiter,
+			maxTotal,
+			maxPerModel,
+			time.Duration(waitMS)*time.Millisecond,
+		),
+		llmgw.WithProviderCircuit(circuit),
+	)
+	return options
+}
+
+func loadBudgetPolicy() llmgw.BudgetPolicy {
+	timezone := strings.TrimSpace(os.Getenv("BUDGET_TIMEZONE"))
+	if timezone == "" {
+		timezone = "Asia/Shanghai"
+	}
+	if _, err := time.LoadLocation(timezone); err != nil &&
+		timezone != "Asia/Shanghai" {
+		log.Fatalf("BUDGET_TIMEZONE 无效: %v", err)
+	}
+	defaultFree := int64(300000)
+	if raw := strings.TrimSpace(
+		os.Getenv("DEFAULT_FREE_ACCOUNT_BUDGET_MICRO_USD"),
+	); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed < 0 {
+			log.Fatal("DEFAULT_FREE_ACCOUNT_BUDGET_MICRO_USD 必须是非负整数")
+		}
+		defaultFree = parsed
+	}
+	var globalLimit int64
+	if raw := strings.TrimSpace(
+		os.Getenv("GLOBAL_DAILY_BUDGET_MICRO_USD"),
+	); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed <= 0 {
+			log.Fatal("GLOBAL_DAILY_BUDGET_MICRO_USD 必须是正整数")
+		}
+		globalLimit = parsed
+	}
+	appEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+	unlimitedLocal := strings.EqualFold(
+		strings.TrimSpace(os.Getenv("GLOBAL_BUDGET_UNLIMITED_LOCAL")),
+		"true",
+	)
+	if appEnv == "production" || appEnv == "staging" {
+		if globalLimit <= 0 {
+			log.Fatal("正式和预发环境必须配置 GLOBAL_DAILY_BUDGET_MICRO_USD")
+		}
+		if unlimitedLocal {
+			log.Fatal("正式和预发环境禁止 GLOBAL_BUDGET_UNLIMITED_LOCAL")
+		}
+	}
+	if globalLimit <= 0 && appEnv != "production" && appEnv != "staging" {
+		unlimitedLocal = true
+	}
+	return llmgw.BudgetPolicy{
+		GlobalDailyLimitMicroUSD:   globalLimit,
+		BillingTimezone:            timezone,
+		DefaultFreeAccountMicroUSD: defaultFree,
+		UnlimitedLocal:             unlimitedLocal,
 	}
 }
 

@@ -385,6 +385,8 @@ func TestObservabilityStackConfiguration(t *testing.T) {
 	for _, metricName := range []string{
 		MetricAgentRecovery,
 		MetricLLMBudgetRejections,
+		MetricGatewayRateLimitRejections,
+		MetricLLMRuntimeGateRejections,
 	} {
 		if !strings.Contains(queryText, metricName) {
 			t.Errorf(

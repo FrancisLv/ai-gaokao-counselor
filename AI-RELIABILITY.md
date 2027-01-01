@@ -54,6 +54,21 @@ GitHub Actions 只运行确定性测试和离线 fixture，不调用真实付费
 真实模型质量评测不进入普通 PR。它必须通过明确费用／Token 上限和人工授权运行，
 结果保存为不可变 EvalRun；Fork PR 不获得模型密钥。
 
+### 运行时费用与容量保护
+
+- 用户账号额度跨全部 session、run 和模型调用共享；新用户一次性配置化赠送，
+  管理员通过后台增额并保留审计。
+- 全站日费用上限按 `Asia/Shanghai` 自然日累计；正式和预发环境必须显式配置。
+- PostgreSQL 是费用预占、结算、待对账与超限状态的唯一权威；Redis 只保存共享
+  限流、SSE 租约、模型并发租约和熔断状态。
+- Gateway 按可信 IP、账号和接口类别执行令牌桶限流；Orchestrator 限制排队与
+  活跃 run；LLM Gateway 限制 provider 在途请求并执行退避、抖动和共享熔断。
+- 全站紧急停止只阻止新模型调用，不影响查询、取消、发布和在途结算。
+- 额度管理控制面为 `Gateway → LLM Gateway BudgetControl`；原用户任务链仍为
+  `Gateway → Orchestrator → LLM Gateway`。
+- 隔离 PostgreSQL + fake provider 的 100 样本压测：`error_rate=0`，
+  `P95=21.24ms`、`P99=31.95ms`；该结果不代表真实 provider 延迟。
+
 ### 管理员启用 required checks
 
 Workflow 首次在 GitHub 运行后，需要在仓库设置中给 `release` 分支启用保护：
@@ -171,7 +186,7 @@ LLMGW_TEST_DSN='postgresql://.../llmgw_test' \
   全国数据完整。
 - 常规 CI 不调用真实付费模型；真实模型质量由人工授权评测和不可变 EvalRun 证明。
 - 统一端到端可靠性报告、检索 Evidence Precision 和 rerank／Verifier 消融尚未完成。
-- 通用限流、并发闸门、熔断、全站日费用上限和 Playwright E2E 尚未实现。
+- Playwright 全链路 E2E、真实供应商 100 样本压测和商业 SLA 尚未实现。
 - 本系统不保证录取，不宣称“零幻觉”或“完整自主 Agent”，也不声称达到商业 SLA。
 
 ## 8. 面试演示顺序

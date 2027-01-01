@@ -2,6 +2,7 @@ package llmgw
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
@@ -114,13 +115,52 @@ func (s *Service) reserveCall(
 		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "读取预算作用域失败")
 	}
 	budgetScopeID = budgetRow.BudgetScopeID
-	budgetStatus := budgetRow.BudgetStatus
-	if budgetStatus == "BUDGET_OVERRUN" {
+	var stopNewModelCalls bool
+	if err := tx.QueryRow(ctx, `
+		SELECT stop_new_model_calls
+		FROM llm_runtime_control
+		WHERE control_id = 1
+	`).Scan(&stopNewModelCalls); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, newStableError(
-			codes.ResourceExhausted, 429, ReasonBudgetOverrun,
-			"预算作用域已因实际用量超预留而停止后续模型调用",
+			codes.Internal, 500, "INTERNAL", "读取模型调用紧急开关失败",
 		)
 	}
+	if stopNewModelCalls {
+		return nil, nil, newStableError(
+			codes.Unavailable, 503, ReasonModelCallsDisabled,
+			"系统已暂停新的模型调用",
+		)
+	}
+	affected, err := queries.ReserveBudget(ctx, llmgwdb.ReserveBudgetParams{
+		ProviderTokensReserved: reservedTokens,
+		CostReservedMicroUsd:   reservedCost,
+		Column3:                databaseUUID(budgetScopeID),
+	})
+	if err != nil {
+		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "记录会话使用量失败")
+	}
+	if affected != 1 {
+		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "记录会话使用量失败")
+	}
+	accountApplied, err := s.reservePrincipalBudgetTx(
+		ctx,
+		tx,
+		req.PrincipalID,
+		reservedCost,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	platformPeriodStart, err := s.reservePlatformBudgetTx(
+		ctx,
+		tx,
+		reservedCost,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	prepared.accountBudgetApplied = accountApplied
+	prepared.platformPeriodStart = platformPeriodStart
 
 	err = queries.InsertLogicalCall(ctx, llmgwdb.InsertLogicalCallParams{
 		Column1:                databaseUUID(prepared.logicalCallPK),
@@ -155,30 +195,13 @@ func (s *Service) reserveCall(
 	if err != nil {
 		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "创建逻辑调用账本失败")
 	}
-
-	affected, err := queries.ReserveBudget(ctx, llmgwdb.ReserveBudgetParams{
-		ProviderTokensReserved: reservedTokens,
-		CostReservedMicroUsd:   reservedCost,
-		Column3:                databaseUUID(budgetScopeID),
-	})
-	if err != nil {
-		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "原子预占预算失败")
-	}
-	if affected != 1 {
-		budgetStatus, err = queries.GetBudgetStatusByID(
-			ctx,
-			databaseUUID(budgetScopeID),
-		)
-		if err != nil {
-			return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "读取预算拒绝原因失败")
-		}
-		if budgetStatus == "BUDGET_OVERRUN" {
-			return nil, nil, newStableError(
-				codes.ResourceExhausted, 429, ReasonBudgetOverrun,
-				"预算作用域已因实际用量超预留而停止后续模型调用",
-			)
-		}
-		return nil, nil, newStableError(codes.ResourceExhausted, 429, ReasonBudgetExceeded, "会话预算不足")
+	if _, err := tx.Exec(ctx, `
+		UPDATE llm_logical_call
+		SET account_budget_applied = $2,
+		    platform_budget_period_start = $3
+		WHERE logical_call_pk = $1::uuid
+	`, databaseUUID(prepared.logicalCallPK), accountApplied, platformPeriodStart); err != nil {
+		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "记录分层预算关联失败")
 	}
 
 	if err := queries.InsertFirstAttempt(ctx, llmgwdb.InsertFirstAttemptParams{

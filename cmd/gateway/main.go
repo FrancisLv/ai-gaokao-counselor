@@ -1,7 +1,8 @@
 // svc-gateway：唯一对外的入口（Kratos HTTP + SSE）。
 //
 // 职责：HTTP/SSE 接入、鉴权、限流、会话、HITL 门控与推送。
-// 它是对 svc-orchestrator 的「上游调用方」；绝不直接连接模型或算法。
+// 它是对 svc-orchestrator 的「上游调用方」，不直接连接模型供应商或算法；
+// 额度管理控制面直接调用 svc-llm-gateway 的 BudgetControl 内部 gRPC。
 package main
 
 import (
@@ -19,10 +20,12 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	gatewayv1 "github.com/choucisan/ai-gaokao-counselor/api/gateway/v1"
+	llmgwv1 "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1"
 	orchestratorv1 "github.com/choucisan/ai-gaokao-counselor/api/orchestrator/v1"
 	"github.com/choucisan/ai-gaokao-counselor/internal/gateway"
 	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/middleware"
 	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/obs"
+	"github.com/choucisan/ai-gaokao-counselor/internal/pkg/ratelimit"
 )
 
 // 正式报告同时携带候选、专业、证据与校验详情，可能超过 gRPC 默认 4 MiB。
@@ -49,6 +52,15 @@ func main() {
 		log.Fatal(err)
 	}
 	defer conn.Close()
+	llmGatewayAddr := os.Getenv("LLM_GATEWAY_ENDPOINT")
+	if llmGatewayAddr == "" {
+		llmGatewayAddr = "localhost:9001"
+	}
+	llmGatewayConn, err := newOrchestratorClient(llmGatewayAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer llmGatewayConn.Close()
 
 	dsn := os.Getenv("GATEWAY_DSN")
 	var pool *pgxpool.Pool
@@ -133,10 +145,38 @@ func main() {
 	if gatewayAddr == "" {
 		gatewayAddr = ":8000"
 	}
+	var runtimeRateLimiter *gateway.RuntimeRateLimiter
+	redisAddr := strings.TrimSpace(os.Getenv("RATE_LIMIT_REDIS_ADDR"))
+	appEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+	if redisAddr == "" {
+		if appEnv == "production" || appEnv == "staging" {
+			log.Fatal("正式和预发环境必须配置 RATE_LIMIT_REDIS_ADDR")
+		}
+	} else {
+		redisLimiter := ratelimit.NewRedisLimiter(redisAddr)
+		pingCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := redisLimiter.Ping(pingCtx)
+		cancel()
+		if err != nil {
+			log.Fatal("共享限流 Redis 不可用")
+		}
+		runtimeRateLimiter = gateway.NewRuntimeRateLimiter(
+			redisLimiter,
+			gateway.DefaultRateLimitPolicy(),
+		)
+	}
+	httpFilters := []http.FilterFunc{}
+	if runtimeRateLimiter != nil {
+		httpFilters = append(
+			httpFilters,
+			gateway.RateLimitFilter(runtimeRateLimiter),
+		)
+	}
 	hs := http.NewServer(
 		http.Address(gatewayAddr),
 		http.Timeout(60*time.Second),
 		http.Middleware(middleware.Default()...),
+		http.Filter(httpFilters...),
 	)
 	orchestratorClient := orchestratorv1.NewOrchestratorClient(conn)
 	var service *gateway.Service
@@ -171,7 +211,16 @@ func main() {
 		if employees != nil {
 			service.SetEmployeeIdentity(employees, employeeAuthOptions)
 		}
+		accountDirectory, err := gateway.NewPostgresAccountDirectory(pool)
+		if err != nil {
+			log.Fatal(err)
+		}
+		service.SetAccountDirectory(accountDirectory)
 	}
+	service.SetBudgetControl(
+		llmgwv1.NewLLMBudgetControlClient(llmGatewayConn),
+	)
+	service.SetRuntimeRateLimiter(runtimeRateLimiter)
 	gatewayv1.RegisterGatewayHTTPServer(
 		hs,
 		service,
@@ -184,6 +233,7 @@ func main() {
 	gateway.RegisterCharterAdminRoutes(hs, service)
 	gateway.RegisterProfileScopeRoutes(hs, service)
 	gateway.RegisterEmployeeAdminAuthRoutes(hs, service)
+	gateway.RegisterQuotaRoutes(hs, service)
 	if identity != nil {
 		go func() {
 			ticker := time.NewTicker(24 * time.Hour)

@@ -26,6 +26,7 @@
 | [Rule Template Projection Contract](./rule-template-projection.md) | 规则模板适用范围、确定性省份投影、依赖失效与省份激活 | 实施中 |
 | [Evidence Contract](./evidence-contract.md) | 文档/结构化/派生证据、claim 验证与发布门禁 | 已确认 |
 | [LLM Gateway Contract](./llm-gateway-contract.md) | 角色路由、预算预占结算、缓存、重试与调用账本 | 已确认 |
+| [Runtime Resilience and Budget Guard Contract](./runtime-resilience-and-budget-guard.md) | 账号额度、全站费用上限、共享限流、并发闸门、退避熔断与紧急停止 | 已实施，待最终人工验收 |
 | [Evaluation and SLO Contract](./evaluation-slo-contract.md) | golden set、指标公式、基线、CI 与发布门禁 | 已确认 |
 | [Charter Rule Extraction Evaluation](./charter-rule-extraction-evaluation.md) | 规则抽取 golden set、影子差异、指标与版本化切换 | 已实现切片 |
 | [Charter Rule Extraction Efficiency](./charter-rule-extraction-efficiency.md) | 来源单元有界并发、失败隔离、批次检查点、恢复与独立预筛门禁 | 已实现，待按门禁启用 |

@@ -323,9 +323,6 @@ SET provider_tokens_reserved = provider_tokens_reserved + $1,
     cost_reserved_micro_usd = cost_reserved_micro_usd + $2,
     updated_at = NOW()
 WHERE budget_scope_id = $3::uuid
-  AND budget_status = 'ACTIVE'
-  AND provider_tokens_settled + provider_tokens_reserved + $1 <= token_limit
-  AND cost_settled_micro_usd + cost_reserved_micro_usd + $2 <= cost_limit_micro_usd
 `
 
 type ReserveBudgetParams struct {

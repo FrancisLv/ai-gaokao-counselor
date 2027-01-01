@@ -5,6 +5,7 @@ import {
   changePassword,
   deleteAccount,
   getAccount,
+  getAccountQuota,
   getGlobalHealthPrerequisiteState,
   logoutAccount,
   regenerateRecoveryCodes,
@@ -15,6 +16,7 @@ import {
 } from "../api/gateway";
 import type {
   Account,
+  AccountQuotaView,
   GlobalHealthStateAnswer,
 } from "../api/gateway";
 import type { GlobalHealthPrerequisiteView } from "../api/types";
@@ -31,6 +33,7 @@ const SECOND_SUBJECTS = ["化学", "生物", "政治", "地理"];
 const FALLBACK_EXAM_YEARS = [2024, 2025, 2026, 2027, 2028, 2029, 2030];
 
 const account = ref<Account | null>(null);
+const quota = ref<AccountQuotaView | null>(null);
 const nickname = ref("");
 const examYear = ref<number | null>(null);
 const availableExamYears = ref<number[]>([]);
@@ -79,6 +82,11 @@ onMounted(async () => {
       cause instanceof Error
         ? `加载健康前置状态失败：${cause.message}`
         : "加载健康前置状态失败。";
+  }
+  try {
+    quota.value = await getAccountQuota();
+  } catch {
+    quota.value = null;
   }
 });
 
@@ -340,6 +348,24 @@ async function updateGlobalHealth(
           </p>
 
           <div class="account-settings-grid">
+            <article
+              v-if="quota"
+              class="settings-card account-card-wide"
+              id="account-quota"
+            >
+              <h2>AI 服务额度</h2>
+              <p class="settings-description">{{ quota.message }}</p>
+              <div class="button-row">
+                <span
+                  class="session-badge"
+                  :data-state="quota.state"
+                >
+                  {{ quota.available ? "额度可用" : quota.state === "EXHAUSTED" ? "额度已用完" : "额度受限" }}
+                </span>
+                <span>已使用 {{ quota.used_percent }}%</span>
+              </div>
+            </article>
+
             <article v-if="account" class="settings-card">
               <h2>账号资料</h2>
               <p class="settings-description">用于识别当前登录账号，不会作为志愿画像的一部分。</p>

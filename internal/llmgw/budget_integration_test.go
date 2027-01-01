@@ -17,9 +17,9 @@ import (
 	"github.com/choucisan/ai-gaokao-counselor/internal/llmgw"
 )
 
-func TestConcurrentChatsEnforceTokenBudgetBeforeProvider(t *testing.T) {
+func TestConcurrentChatsEnforceAccountBudgetBeforeProvider(t *testing.T) {
 	fixture := newLLMTestFixture(t)
-	fixture.seedBudget(t, 5000, 150000)
+	fixture.seedPrincipalBudget(t, 5000)
 	provider := &fakeProvider{
 		response: llmgw.ProviderResponse{
 			Content: "ok", InputTokens: 100, OutputTokens: 50,
@@ -57,7 +57,7 @@ func TestConcurrentChatsEnforceTokenBudgetBeforeProvider(t *testing.T) {
 			continue
 		}
 		if status.Code(err) == codes.ResourceExhausted &&
-			kerrors.Reason(err) == llmgw.ReasonBudgetExceeded {
+			kerrors.Reason(err) == llmgw.ReasonAccountBudgetExceeded {
 			rejections++
 			continue
 		}
@@ -71,41 +71,33 @@ func TestConcurrentChatsEnforceTokenBudgetBeforeProvider(t *testing.T) {
 	}
 
 	var (
-		settledTokens  int64
-		reservedTokens int64
-		settledCost    int64
-		reservedCost   int64
-		attempts       int
+		reservedCost int64
+		settledCost  int64
+		attempts     int
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT provider_tokens_settled,
-		       provider_tokens_reserved,
-		       cost_settled_micro_usd,
-		       cost_reserved_micro_usd
-		FROM llm_budget_scope
-		WHERE principal_id = $1 AND session_id = $2`,
-		fixture.principal, fixture.sessionID,
-	).Scan(&settledTokens, &reservedTokens, &settledCost, &reservedCost); err != nil {
-		t.Fatalf("读取并发 token 预算: %v", err)
+		SELECT reserved_micro_usd, settled_micro_usd
+		FROM llm_principal_budget_account
+		WHERE principal_id = $1`,
+		fixture.principal,
+	).Scan(&reservedCost, &settledCost); err != nil {
+		t.Fatalf("读取并发账号预算: %v", err)
 	}
 	if err := fixture.pool.QueryRow(context.Background(),
 		`SELECT count(*) FROM llm_provider_attempt`,
 	).Scan(&attempts); err != nil {
 		t.Fatalf("统计并发 token attempt: %v", err)
 	}
-	if settledTokens+reservedTokens > 5000 ||
-		settledCost+reservedCost > 150000 ||
-		attempts != successes {
+	if settledCost+reservedCost > 5000 || attempts != successes {
 		t.Fatalf(
-			"并发 token 账本 = tokens %d/%d cost %d/%d attempts %d success %d",
-			settledTokens, reservedTokens, settledCost, reservedCost, attempts, successes,
+			"并发账号账本 = cost %d/%d attempts %d success %d",
+			settledCost, reservedCost, attempts, successes,
 		)
 	}
 }
 
-func TestConcurrentChatsEnforceCostBudgetBeforeProvider(t *testing.T) {
+func TestConcurrentChatsEnforceGlobalBudgetBeforeProvider(t *testing.T) {
 	fixture := newLLMTestFixture(t)
-	fixture.seedBudget(t, 50000, 5000)
 	provider := &fakeProvider{
 		response: llmgw.ProviderResponse{
 			Content: "ok", InputTokens: 100, OutputTokens: 50,
@@ -116,7 +108,14 @@ func TestConcurrentChatsEnforceCostBudgetBeforeProvider(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		},
 	}
-	client := fixture.chatClient(t, provider)
+	client := fixture.chatClientWithOptions(
+		t,
+		provider,
+		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
+			GlobalDailyLimitMicroUSD: 5000,
+			BillingTimezone:          "Asia/Shanghai",
+		}),
+	)
 
 	const requests = 12
 	errs := make(chan error, requests)
@@ -143,7 +142,7 @@ func TestConcurrentChatsEnforceCostBudgetBeforeProvider(t *testing.T) {
 			continue
 		}
 		if status.Code(err) == codes.ResourceExhausted &&
-			kerrors.Reason(err) == llmgw.ReasonBudgetExceeded {
+			kerrors.Reason(err) == llmgw.ReasonGlobalBudgetExceeded {
 			rejections++
 			continue
 		}
@@ -157,35 +156,44 @@ func TestConcurrentChatsEnforceCostBudgetBeforeProvider(t *testing.T) {
 	}
 
 	var (
-		settledTokens  int64
-		reservedTokens int64
-		settledCost    int64
-		reservedCost   int64
-		attempts       int
+		reservedCost int64
+		settledCost  int64
+		attempts     int
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT provider_tokens_settled,
-		       provider_tokens_reserved,
-		       cost_settled_micro_usd,
-		       cost_reserved_micro_usd
-		FROM llm_budget_scope
-		WHERE principal_id = $1 AND session_id = $2`,
-		fixture.principal, fixture.sessionID,
-	).Scan(&settledTokens, &reservedTokens, &settledCost, &reservedCost); err != nil {
-		t.Fatalf("读取并发成本预算: %v", err)
+		SELECT COALESCE(SUM(reserved_micro_usd), 0),
+		       COALESCE(SUM(settled_micro_usd), 0)
+		FROM llm_platform_budget_period`,
+	).Scan(&reservedCost, &settledCost); err != nil {
+		t.Fatalf("读取并发全站预算: %v", err)
 	}
 	if err := fixture.pool.QueryRow(context.Background(),
 		`SELECT count(*) FROM llm_provider_attempt`,
 	).Scan(&attempts); err != nil {
 		t.Fatalf("统计并发成本 attempt: %v", err)
 	}
-	if settledTokens+reservedTokens > 50000 ||
-		settledCost+reservedCost > 5000 ||
-		attempts != successes {
+	if settledCost+reservedCost > 5000 || attempts != successes {
 		t.Fatalf(
-			"并发成本账本 = tokens %d/%d cost %d/%d attempts %d success %d",
-			settledTokens, reservedTokens, settledCost, reservedCost, attempts, successes,
+			"并发全站账本 = cost %d/%d attempts %d success %d",
+			settledCost, reservedCost, attempts, successes,
 		)
+	}
+}
+
+func TestLegacySessionLimitDoesNotBlockNewCalls(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	fixture.seedBudget(t, 1, 1)
+	provider := &fakeProvider{response: llmgw.ProviderResponse{
+		Content: "ok", InputTokens: 100, OutputTokens: 50,
+		FinishReason: "STOP",
+		UsageStatus:  llmgw.ProviderUsageTrusted,
+	}}
+	client := fixture.chatClient(t, provider)
+	if _, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-legacy-session-limit"),
+	); err != nil {
+		t.Fatalf("旧 session 上限不应阻断新调用: %v", err)
 	}
 }
 

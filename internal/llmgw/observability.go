@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	kerrors "github.com/go-kratos/kratos/v2/errors"
 	"go.opentelemetry.io/otel"
@@ -94,6 +95,29 @@ func (s *Service) finishLogicalCallSpan(
 		if isBudgetRejection(reason) && s.metrics != nil {
 			s.metrics.LLMBudgetRejection(ctx, reason)
 		}
+		if s.metrics != nil {
+			switch reason {
+			case ReasonModelCallsDisabled:
+				s.metrics.LLMRuntimeGateRejection(
+					ctx,
+					"EMERGENCY_STOP",
+					reason,
+				)
+			case ReasonProviderCapacityExceeded:
+				s.metrics.LLMRuntimeGateRejection(
+					ctx,
+					"PROVIDER_CAPACITY",
+					reason,
+				)
+			case ReasonProviderCircuitOpen,
+				ReasonProviderCircuitUnavailable:
+				s.metrics.LLMRuntimeGateRejection(
+					ctx,
+					"PROVIDER_CIRCUIT",
+					reason,
+				)
+			}
+		}
 	} else {
 		span.SetStatus(codes.Ok, "")
 	}
@@ -139,14 +163,39 @@ func (s *Service) callProviderAttempt(
 			),
 		),
 	)
+	leases, capacityErr := s.acquireProviderCapacity(ctx, prepared)
+	if capacityErr != nil {
+		span.SetAttributes(
+			attribute.String(
+				"stable_error_code",
+				ReasonProviderCapacityExceeded,
+			),
+		)
+		span.SetStatus(codes.Error, ReasonProviderCapacityExceeded)
+		span.End()
+		return ProviderResponse{}, capacityErr
+	}
+	defer func() {
+		if len(leases) == 0 {
+			return
+		}
+		releaseCtx, cancel := context.WithTimeout(
+			context.Background(),
+			2*time.Second,
+		)
+		defer cancel()
+		s.releaseProviderCapacity(releaseCtx, leases)
+	}()
 	requestCtx, requestSpan := startProviderRequestSpan(
 		ctx,
 		prepared.providerRequest,
 	)
+	s.recordProviderInFlight(prepared, 1)
 	response, err := s.provider.Chat(
 		requestCtx,
 		prepared.providerRequest,
 	)
+	s.recordProviderInFlight(prepared, -1)
 	finishProviderRequestSpan(
 		requestSpan,
 		response,
@@ -189,6 +238,22 @@ func (s *Service) callProviderAttempt(
 	}
 	span.End()
 	return response, err
+}
+
+func (s *Service) recordProviderInFlight(
+	prepared *preparedCall,
+	delta int64,
+) {
+	if s.metrics == nil || prepared == nil {
+		return
+	}
+	s.metrics.LLMProviderInFlight(
+		context.Background(),
+		prepared.role,
+		prepared.selected.provider,
+		prepared.selected.modelID,
+		delta,
+	)
 }
 
 func (s *Service) recordProviderCost(
@@ -363,7 +428,8 @@ func providerAttemptReason(err error) string {
 
 func isBudgetRejection(reason string) bool {
 	switch strings.ToUpper(strings.TrimSpace(reason)) {
-	case ReasonBudgetExceeded, ReasonBudgetOverrun,
+	case ReasonBudgetExceeded, ReasonAccountBudgetExceeded,
+		ReasonGlobalBudgetExceeded, ReasonBudgetOverrun,
 		"BUDGET_EXHAUSTED":
 		return true
 	default:

@@ -278,9 +278,15 @@
 | 三类证据 | 文档事实（绑原文片段）/ 结构化事实（绑行身份 + 字段 + 版本）/ 派生事实（绑输入快照 + 样本 + 算法参数版本，确定性重算） | — |
 | Verifier（事实校验器） | 按三类证据将报告事实性陈述逐条比对的环节 | — |
 | HITL | Human-in-the-loop，流程中的人工确认 / 补问暂停点（interrupt/resume） | — |
-| Budget Guard | 会话级 token / 成本预算闸门，原子预占 + 结算 | — |
+| Budget Guard | 两层模型费用硬闸门：用户账号额度和全站日费用上限共同执行原子预占、结算与待对账；run 时间／步骤限制另行负责防失控 | 不再使用固定 session 费用或 token 硬上限，也不是入口限流 |
 | logical_call_id / attempt_id | logical_call_id 标识一次语义调用；attempt_id 标识一次供应商尝试 | — |
-| budget_scope_id | 服务端生成的 `principal + session` 预算作用域；跨 run 不重置 | 不接受客户端覆盖 |
+| budget_scope_id | 服务端生成的 `principal + session` 会话使用量聚合与历史预算审计身份；保留旧数据，不作为新模型调用的费用硬门禁 | 不接受客户端覆盖，不替代用户账号额度或全站日上限 |
+| 用户账号额度（account quota） | 按可信用户 principal 归属、跨全部 session／run／模型调用共享的 `USD_MICRO` 模型费用余额，由一次性初始赠送和管理员增额形成 | 不受 session 切换重置，也不是每日重置额度 |
+| 用户额度授予（account quota grant） | 向用户账号追加额度的不可变审计记录，包含金额、来源、幂等键、可选有效期和增额操作人／原因 | 不是可变余额字段，不原地修改或删除 |
+| 全站日费用上限（global daily budget cap） | 按配置时区自然日统计的全站供应商模型费用硬上限，由 LLM Gateway 原子预占并作为平台费用保险丝 | 不是用户额度，也不是请求限流阈值 |
+| 紧急停止（emergency stop） | 立即阻止新模型调用进入 provider 的全站控制状态，不影响查询、取消、发布、在途结算和待对账 | 不等于取消已受理 run，也不清除账本 |
+| 并发闸门（concurrency gate） | 限制排队 run、活跃 run、SSE 连接或模型在途请求的容量控制；超限返回明确排队或可重试容量拒绝 | 不表示费用余额，不伪装成 500 |
+| 熔断器（circuit breaker） | 按 provider 与 model 统计连续可用性失败，并在 `CLOSED / OPEN / HALF_OPEN` 间转换，以避免持续向故障模型派发请求 | 不因 Schema、事实或数字门禁失败打开，不释放未知费用 |
 | 预占 / 结算（reservation / settlement） | 调用前按成本上界锁定预算，调用后按实际 usage 结算并释放差额 | 未知费用不得立即释放 |
 | price_table_version | 带生效日期、货币和汇率版本的模型价格表版本 | 不使用未版本化价格 |
 | AuditBasis（审计依据） | algo 输出的可复现依据：用户位次 / 百分位、样本年份、method、province、category | — |

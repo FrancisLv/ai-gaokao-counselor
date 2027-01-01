@@ -395,6 +395,7 @@ func TestSensitiveScanCoversEscapedRolesAndRenderedMessages(t *testing.T) {
 func TestBudgetOverrunPrecedesCacheHitAndCreatesNoLogicalCall(t *testing.T) {
 	fixture := newLLMTestFixture(t)
 	fixture.enableResultCache(t)
+	fixture.seedPrincipalBudget(t, 10_000_000)
 	provider := &fakeProvider{response: trustedProviderResponse("可缓存但随后超限")}
 	client := fixture.chatClient(t, provider)
 
@@ -409,13 +410,12 @@ func TestBudgetOverrunPrecedesCacheHitAndCreatesNoLogicalCall(t *testing.T) {
 		t.Fatal("首次调用不应命中缓存")
 	}
 	if _, err := fixture.pool.Exec(context.Background(), `
-		UPDATE llm_budget_scope
-		SET budget_status = 'BUDGET_OVERRUN',
+		UPDATE llm_principal_budget_account
+		SET status = 'BUDGET_OVERRUN',
 		    overrun_at = NOW(),
 		    overrun_reason = 'TEST_OVERRUN'
-		WHERE principal_id = $1 AND session_id = $2`,
+		WHERE principal_id = $1`,
 		fixture.principal,
-		fixture.sessionID,
 	); err != nil {
 		t.Fatalf("锁存预算超限: %v", err)
 	}

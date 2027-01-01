@@ -9,3 +9,6 @@ data:
   # 下游：svc-orchestrator（本服务是它的上游）
   orchestrator:
     endpoint: orchestrator:9100
+  # 额度与运行时控制面；仅内部 gRPC，不向浏览器暴露。
+  llmGateway:
+    endpoint: llm-gateway:9001

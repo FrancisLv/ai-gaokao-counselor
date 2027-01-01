@@ -132,7 +132,7 @@ func TestProviderCostMetricCountsOnceAcrossCacheAndReplay(
 
 func TestBudgetRejectionMetricAndStableError(t *testing.T) {
 	fixture := newLLMTestFixture(t)
-	fixture.seedBudget(t, 1, 1)
+	fixture.seedPrincipalBudget(t, 1)
 	provider := &fakeProvider{
 		response: llmgw.ProviderResponse{
 			Content:      "must not be called",
@@ -161,11 +161,11 @@ func TestBudgetRejectionMetricAndStableError(t *testing.T) {
 	if err == nil {
 		t.Fatal("budget rejection unexpectedly succeeded")
 	}
-	if got := kerrors.Reason(err); got != llmgw.ReasonBudgetExceeded {
+	if got := kerrors.Reason(err); got != llmgw.ReasonAccountBudgetExceeded {
 		t.Fatalf(
 			"stable reason = %q, want %q",
 			got,
-			llmgw.ReasonBudgetExceeded,
+			llmgw.ReasonAccountBudgetExceeded,
 		)
 	}
 	if got := int64MetricValue(

@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 from time import time_ns
 from collections.abc import Callable, Mapping, Sequence
@@ -634,6 +635,17 @@ def eligibility_advisory_display_state(
     return "MATCHED" if str(value) in audience_values else "SUPPRESSED"
 
 
+def _positive_env_int(name: str, default: int) -> int:
+    raw = str(os.getenv(name, str(default))).strip()
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} 必须为正整数") from exc
+    if value <= 0:
+        raise ValueError(f"{name} 必须为正整数")
+    return value
+
+
 class RunLifecycle:
     """调用方与测试共同使用的唯一持久任务 seam。"""
 
@@ -695,6 +707,15 @@ class RunLifecycle:
         if not consent_policy_version.strip():
             raise ValueError("consent_policy_version 不能为空")
         self._consent_policy_version = consent_policy_version
+        self._max_queued_runs = _positive_env_int(
+            "ORCHESTRATOR_MAX_QUEUED_RUNS", 500
+        )
+        self._max_active_runs_per_principal = _positive_env_int(
+            "ORCHESTRATOR_MAX_ACTIVE_RUNS_PER_PRINCIPAL", 10
+        )
+        self._max_active_runs = _positive_env_int(
+            "ORCHESTRATOR_MAX_ACTIVE_RUNS", 1
+        )
         self._saver_cm = None
         self._saver: AsyncPostgresSaver | None = None
         self._profile_graph = None
@@ -1032,6 +1053,8 @@ class RunLifecycle:
                         await self._ensure_profile_runtime()
                         await self._process_profile_run(receipt.run_id)
                     return receipt
+
+                await self._enforce_runtime_capacity(conn, command)
 
                 if (
                     command.task_kind == "EXPLAIN_RESULT"
@@ -5851,9 +5874,9 @@ class RunLifecycle:
                     ))
                       AND {run_principal_filter}
                     ORDER BY created_at, run_id
-                    LIMIT 20
+                    LIMIT %s
                     """,
-                    (now, *principal_params),
+                    (now, *principal_params, self._max_active_runs),
                 )
             ).fetchall()
             expired_hitl = await (
@@ -5895,6 +5918,49 @@ class RunLifecycle:
     async def run_due_work_once(self) -> None:
         """内部 worker scheduler 的公开协作方法；仍由 RunLifecycle 掌握状态机。"""
         await self._run_due_work_once()
+
+    async def _enforce_runtime_capacity(
+        self,
+        conn,
+        command: SubmitRunCommand,
+    ) -> None:
+        queued = await (
+            await conn.execute(
+                "SELECT count(*)::int FROM run WHERE state = 'QUEUED'"
+            )
+        ).fetchone()
+        if queued is not None and int(queued["count"]) >= self._max_queued_runs:
+            runtime_metrics.record_run_queue_rejection(
+                command.task_kind,
+                "GLOBAL_QUEUE_FULL",
+            )
+            raise RunLifecycleError(
+                "CAPACITY_EXCEEDED",
+                "当前排队任务已满，请稍后重试。",
+            )
+        active = await (
+            await conn.execute(
+                """
+                SELECT count(*)::int
+                FROM run
+                WHERE principal_id = %s
+                  AND state IN ('QUEUED', 'RUNNING')
+                """,
+                (command.principal_id,),
+            )
+        ).fetchone()
+        if (
+            active is not None
+            and int(active["count"]) >= self._max_active_runs_per_principal
+        ):
+            runtime_metrics.record_run_queue_rejection(
+                command.task_kind,
+                "PRINCIPAL_ACTIVE_LIMIT",
+            )
+            raise RunLifecycleError(
+                "CAPACITY_EXCEEDED",
+                "当前账号的进行中任务过多，请稍后重试。",
+            )
 
     async def ResumeRun(self, command: ResumeRunCommand) -> RunReceipt:
         if await self._expire_due_hitl(

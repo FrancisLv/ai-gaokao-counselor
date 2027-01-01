@@ -13,6 +13,8 @@ services:
     ports: ["8000:8000"]
     environment:
       - ORCHESTRATOR_ENDPOINT=orchestrator:9100
+      - LLM_GATEWAY_ENDPOINT=llm-gateway:9001
+      - RATE_LIMIT_REDIS_ADDR=redis:6379
       - GATEWAY_DSN=postgres://app:app@postgres:5432/gaokao?sslmode=disable
       - GATEWAY_COOKIE_SECURE=false
       - ADMIN_MFA_MODE=${ADMIN_MFA_MODE:-totp}
@@ -21,6 +23,10 @@ services:
       postgres:
         condition: service_healthy
       orchestrator:
+        condition: service_started
+      llm-gateway:
+        condition: service_started
+      redis:
         condition: service_started
 
   llm-gateway:
@@ -36,6 +42,9 @@ services:
       - ../.env
     environment:
       - LLMGW_DSN=postgres://app:app@postgres:5432/gaokao?sslmode=disable
+      - CONCURRENCY_REDIS_ADDR=redis:6379
+      - LLM_MAX_INFLIGHT_TOTAL=16
+      - LLM_MAX_INFLIGHT_PER_MODEL=8
     working_dir: /
     volumes:
       - ../configs:/configs:ro
@@ -43,6 +52,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
 
   algo:
     build:
@@ -77,6 +88,9 @@ services:
       - ORCHESTRATOR_DSN=postgres://app:app@postgres:5432/gaokao?sslmode=disable
       - ALGO_ADDR=algo:9002
       - LLM_GATEWAY_ADDR=llm-gateway:9001
+      - ORCHESTRATOR_MAX_QUEUED_RUNS=100
+      - ORCHESTRATOR_MAX_ACTIVE_RUNS_PER_PRINCIPAL=2
+      - ORCHESTRATOR_MAX_ACTIVE_RUNS=1
     depends_on: [postgres, redis, algo, llm-gateway]
 
   postgres:

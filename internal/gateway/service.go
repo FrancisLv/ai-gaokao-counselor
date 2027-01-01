@@ -79,6 +79,9 @@ type Service struct {
 	charterRulePlanCheck        CharterRulePlanCheckStore
 	authOptions                 AuthOptions
 	employeeAuthOptions         EmployeeAuthOptions
+	budget                      budgetControlClient
+	accountDirectory            accountDirectory
+	runtimeRateLimiter          *RuntimeRateLimiter
 }
 
 type CharterImportStore interface {
@@ -172,6 +175,10 @@ func (s *Service) SetEmployeeIdentity(
 ) {
 	s.employeeIdentity = identity
 	s.employeeAuthOptions = options
+}
+
+func (s *Service) SetRuntimeRateLimiter(limiter *RuntimeRateLimiter) {
+	s.runtimeRateLimiter = limiter
 }
 
 // NewService 构造 Service；orchestrator 连接由 main 负责生命周期。
@@ -338,6 +345,9 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requireBudgetReady(ctx, principal); err != nil {
+		return nil, err
+	}
 	examContext := &orchestratorv1.AccountExamContext{
 		ApplicationYear: int32(examYear),
 		Subjects:        append([]string(nil), account.Subjects...),
@@ -451,6 +461,9 @@ func (s *Service) ResumeRun(ctx context.Context, req *orchestratorv1.ResumeRunRe
 	if strings.TrimSpace(req.GetIdempotencyKey()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
 	}
+	if err := s.requireBudgetReady(ctx, principal); err != nil {
+		return nil, err
+	}
 	return s.client.ResumeRun(outgoingPrincipal(ctx, principal), req)
 }
 
@@ -470,6 +483,9 @@ func (s *Service) ConfirmRunHandoff(
 	}
 	if strings.TrimSpace(req.GetIdempotencyKey()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+	}
+	if err := s.requireBudgetReady(ctx, principal); err != nil {
+		return nil, err
 	}
 	reply, err := s.client.ConfirmRunHandoff(
 		outgoingPrincipal(ctx, principal),
@@ -523,6 +539,9 @@ func (s *Service) CreatePolicyQuery(
 	}
 	account, examYear, category, err := s.requireExamAccount(ctx, principal)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireBudgetReady(ctx, principal); err != nil {
 		return nil, err
 	}
 	reply, err := s.client.SubmitRun(
@@ -579,6 +598,9 @@ func (s *Service) ConfirmProfile(ctx context.Context, req *gatewayv1.ConfirmProf
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requireBudgetReady(ctx, principal); err != nil {
+		return nil, err
+	}
 	reply, err := s.client.ResumeRun(outgoingPrincipal(ctx, principal), resume)
 	if err != nil {
 		return nil, err
@@ -604,6 +626,9 @@ func (s *Service) BackfillProfile(ctx context.Context, req *gatewayv1.BackfillPr
 	}
 	resume, err := resumeRequest(payload, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireBudgetReady(ctx, principal); err != nil {
 		return nil, err
 	}
 	reply, err := s.client.ResumeRun(outgoingPrincipal(ctx, principal), resume)
@@ -659,13 +684,58 @@ func (s *Service) WatchRun(ctx context.Context, req *gatewayv1.WatchRunRequest) 
 	if strings.TrimSpace(req.GetRunId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "RUN_ID_REQUIRED")
 	}
-	return s.client.WatchRun(
+	leases, err := s.runtimeRateLimiter.acquireSSE(ctx, principal)
+	if err != nil {
+		return nil, err
+	}
+	renewCtx, cancelRenew := context.WithCancel(context.Background())
+	if len(leases) > 0 && s.runtimeRateLimiter != nil {
+		interval := s.runtimeRateLimiter.policy.SSETTL / 3
+		if interval <= 0 {
+			interval = time.Minute
+		}
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-renewCtx.Done():
+					return
+				case <-ticker.C:
+					leaseCtx, cancel := context.WithTimeout(
+						context.Background(),
+						2*time.Second,
+					)
+					s.runtimeRateLimiter.renewLeases(leaseCtx, leases)
+					cancel()
+				}
+			}
+		}()
+	}
+	stream, err := s.client.WatchRun(
 		outgoingPrincipal(ctx, principal),
 		&orchestratorv1.WatchRunRequest{
 			RunId:         req.GetRunId(),
 			AfterEventSeq: req.GetAfterEventSeq(),
 		},
 	)
+	if err != nil {
+		cancelRenew()
+		s.runtimeRateLimiter.releaseLeases(context.Background(), leases)
+		return nil, err
+	}
+	return &leasedRunEventStream{
+		runEventStream: stream,
+		release: func() {
+			cancelRenew()
+			releaseCtx, cancel := context.WithTimeout(
+				context.Background(),
+				2*time.Second,
+			)
+			defer cancel()
+			s.runtimeRateLimiter.releaseLeases(releaseCtx, leases)
+		},
+	}, nil
 }
 
 func (s *Service) ListSessions(
@@ -726,6 +796,9 @@ func (s *Service) SubmitConversationMessage(
 		MessageText:         req.GetMessageText(),
 		IdempotencyKey:      req.GetIdempotencyKey(),
 		RegionAnswer:        req.GetRegionAnswer(),
+	}
+	if err := s.requireBudgetReady(ctx, principal); err != nil {
+		return nil, err
 	}
 	reply, err := s.client.SubmitConversationMessage(
 		outgoingCtx,
@@ -1232,6 +1305,12 @@ func (s *Service) requirePrincipal(ctx context.Context) (string, error) {
 		if strings.TrimSpace(account.AccountID) == "" {
 			return "", status.Error(codes.Unauthenticated, "PRINCIPAL_REQUIRED")
 		}
+		if err := s.runtimeRateLimiter.allowPrincipal(
+			ctx,
+			account.AccountID,
+		); err != nil {
+			return "", err
+		}
 		return account.AccountID, nil
 	}
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
@@ -1259,6 +1338,12 @@ func (s *Service) requireEmployeePrincipal(ctx context.Context) (string, error) 
 	}
 	if strings.TrimSpace(employee.EmployeeID) == "" {
 		return "", status.Error(codes.Unauthenticated, "EMPLOYEE_SESSION_REQUIRED")
+	}
+	if err := s.runtimeRateLimiter.allowPrincipal(
+		ctx,
+		"employee:"+employee.EmployeeID,
+	); err != nil {
+		return "", err
 	}
 	return employee.EmployeeID, nil
 }

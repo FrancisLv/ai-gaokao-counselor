@@ -208,6 +208,28 @@ func (f *llmTestFixture) seedBudget(t *testing.T, tokenLimit, costLimit int64) s
 	return budgetScopeID
 }
 
+func (f *llmTestFixture) seedPrincipalBudget(
+	t *testing.T,
+	amountMicroUSD int64,
+) {
+	t.Helper()
+	if _, err := f.pool.Exec(context.Background(), `
+		INSERT INTO llm_principal_budget_account (principal_id)
+		VALUES ($1)
+		ON CONFLICT (principal_id) DO NOTHING
+	`, f.principal); err != nil {
+		t.Fatalf("seed principal budget account: %v", err)
+	}
+	if _, err := f.pool.Exec(context.Background(), `
+		INSERT INTO llm_principal_budget_grant (
+			principal_id, amount_micro_usd, source, idempotency_key
+		) VALUES ($1, $2, 'INITIAL_FREE', 'seed-budget')
+		ON CONFLICT (principal_id, idempotency_key) DO NOTHING
+	`, f.principal, amountMicroUSD); err != nil {
+		t.Fatalf("seed principal budget grant: %v", err)
+	}
+}
+
 func applyLLMGatewayMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyLLMGatewayMigrationsThrough(t, pool, 35)
@@ -215,6 +237,16 @@ func applyLLMGatewayMigrations(t *testing.T, pool *pgxpool.Pool) {
 		t,
 		pool,
 		"114_llm_transport_error_detail.sql",
+	)
+	applyLLMGatewayMigration(
+		t,
+		pool,
+		"162_runtime_resilience_budget.sql",
+	)
+	applyLLMGatewayMigration(
+		t,
+		pool,
+		"163_runtime_resilience_controls.sql",
 	)
 }
 

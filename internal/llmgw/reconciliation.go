@@ -236,6 +236,16 @@ func (r *Reconciler) Reconcile(
 				codes.Internal, 500, "INTERNAL", "对账预算预留状态不一致",
 			)
 		}
+		if err := settleAccountPlatformBudgetTx(
+			ctx,
+			tx,
+			row.logicalCallPK,
+			row.logicalReservedCost,
+			valueOrZero(costMicroUSD),
+			reconciledAt,
+		); err != nil {
+			return ReconciliationResult{}, err
+		}
 	} else {
 		affected, execErr := queries.LockBudgetScopeOverrun(
 			ctx,
@@ -253,6 +263,15 @@ func (r *Reconciler) Reconcile(
 			return ReconciliationResult{}, newStableError(
 				codes.Internal, 500, "INTERNAL", "对账超限预算作用域状态不一致",
 			)
+		}
+		if err := markAccountPlatformOverrunTx(
+			ctx,
+			tx,
+			row.logicalCallPK,
+			"RECONCILIATION_EXCEEDS_RESERVATION",
+			reconciledAt,
+		); err != nil {
+			return ReconciliationResult{}, err
 		}
 	}
 

@@ -110,20 +110,11 @@ func TestStreamChatRejectsBeforeStartWithoutProviderAttempt(t *testing.T) {
 			name: "budget",
 			prepare: func(t *testing.T, fixture *llmTestFixture) {
 				t.Helper()
-				if _, err := fixture.pool.Exec(context.Background(), `
-					INSERT INTO llm_budget_scope (
-						budget_scope_id, principal_id, session_id, token_limit,
-						cost_limit_micro_usd, provider_tokens_reserved,
-						cost_reserved_micro_usd
-					) VALUES (gen_random_uuid(), $1, $2, 1, 1, 1, 1)`,
-					fixture.principal, fixture.sessionID,
-				); err != nil {
-					t.Fatalf("预占预算: %v", err)
-				}
+				fixture.seedPrincipalBudget(t, 1)
 			},
 			mutate:     func(*llmgwv1.ChatRequest) {},
 			wantCode:   codes.ResourceExhausted,
-			wantReason: llmgw.ReasonBudgetExceeded,
+			wantReason: llmgw.ReasonAccountBudgetExceeded,
 		},
 		{
 			name:    "sensitive",

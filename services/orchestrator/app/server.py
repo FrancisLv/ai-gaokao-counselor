@@ -1000,6 +1000,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
 
     async def _abort_lifecycle(self, context, exc: RunLifecycleError):
         code = {
+            "CAPACITY_EXCEEDED": grpc.StatusCode.RESOURCE_EXHAUSTED,
             "RUN_NOT_FOUND": grpc.StatusCode.NOT_FOUND,
             "INTERRUPT_NOT_FOUND": grpc.StatusCode.NOT_FOUND,
             "RUN_FORBIDDEN": grpc.StatusCode.PERMISSION_DENIED,

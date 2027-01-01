@@ -24,6 +24,46 @@ func (s *Service) executeProviderAttempts(
 				return nil, err
 			}
 		}
+		allowed, _, circuitErr := s.providerCircuitAllows(
+			ctx,
+			prepared.selected,
+		)
+		if circuitErr != nil {
+			return nil, s.releaseKnownUnchargedFailure(
+				ctx,
+				prepared,
+				"",
+				ReasonProviderCircuitUnavailable,
+				circuitErr,
+			)
+		}
+		if !allowed {
+			if candidateIndex+1 < candidateCount {
+				if err := s.finishRetryableAttempt(
+					ctx,
+					prepared,
+					&ProviderFailure{
+						Code:      ReasonProviderCircuitOpen,
+						Retryable: true,
+					},
+				); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			return nil, s.releaseKnownUnchargedFailure(
+				ctx,
+				prepared,
+				"",
+				ReasonProviderCircuitOpen,
+				newStableError(
+					codes.Unavailable,
+					503,
+					ReasonProviderCircuitOpen,
+					"供应商熔断已打开，请稍后重试",
+				),
+			)
+		}
 
 		providerCtx, cancel := context.WithTimeout(ctx, prepared.providerRequest.Timeout)
 		providerResponse, providerErr := s.callProviderAttempt(
@@ -33,6 +73,16 @@ func (s *Service) executeProviderAttempts(
 		)
 		cancel()
 		if providerErr != nil {
+			var capacityErr *providerCapacityError
+			if errors.As(providerErr, &capacityErr) {
+				return nil, s.releaseKnownUnchargedFailure(
+					ctx,
+					prepared,
+					"",
+					ReasonProviderCapacityExceeded,
+					capacityErr.stable,
+				)
+			}
 			if observer != nil && ctx.Err() != nil &&
 				errors.Is(providerErr, context.Canceled) {
 				return nil, s.markProviderUnknownWithReason(
@@ -41,7 +91,26 @@ func (s *Service) executeProviderAttempts(
 			}
 			var failure *ProviderFailure
 			if errors.As(providerErr, &failure) {
+				if circuitCountsFailure(failure.Code) {
+					s.recordProviderCircuit(
+						ctx,
+						prepared.selected,
+						false,
+					)
+				}
 				if failure.Retryable && candidateIndex+1 < candidateCount {
+					if err := s.waitRetry(
+						ctx,
+						candidateIndex+1,
+					); err != nil {
+						return nil, s.releaseKnownUnchargedFailure(
+							ctx,
+							prepared,
+							failure.ProviderRequestID,
+							failure.Code,
+							stableProviderFailure(failure),
+						)
+					}
 					if err := s.finishRetryableAttempt(ctx, prepared, failure); err != nil {
 						return nil, err
 					}
@@ -52,8 +121,14 @@ func (s *Service) executeProviderAttempts(
 			if errors.Is(providerErr, ErrProviderNotCharged) {
 				return nil, s.releaseUnchargedCall(ctx, prepared)
 			}
+			s.recordProviderCircuit(
+				ctx,
+				prepared.selected,
+				false,
+			)
 			return nil, s.markProviderUnknown(ctx, prepared, providerErr)
 		}
+		s.recordProviderCircuit(ctx, prepared.selected, true)
 		if !trustedProviderUsage(providerResponse) {
 			return nil, s.markProviderUnknown(
 				ctx, prepared, errors.New("provider usage is missing or untrusted"),

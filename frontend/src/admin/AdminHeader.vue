@@ -13,6 +13,7 @@ const props = defineProps<{
     | "ruleExtraction"
     | "ruleSets"
     | "majorClasses"
+    | "quota"
     | "account";
 }>();
 
@@ -87,6 +88,15 @@ async function logout(): Promise<void> {
         :aria-current="active === 'majorClasses' ? 'page' : undefined"
       >
         范围解析
+      </a>
+      <a
+        v-if="session.roles.includes('DATA_GOVERNANCE')"
+        class="admin-nav-link"
+        :class="{ active: active === 'quota' }"
+        href="/admin/quota.html"
+        :aria-current="active === 'quota' ? 'page' : undefined"
+      >
+        额度管理
       </a>
     </nav>
 

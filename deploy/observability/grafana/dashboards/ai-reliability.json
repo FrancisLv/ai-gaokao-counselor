@@ -41,7 +41,9 @@
       ],
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         },
@@ -98,7 +100,9 @@
       ],
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         },
@@ -165,7 +169,9 @@
       ],
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         },
@@ -230,7 +236,9 @@
       ],
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         },
@@ -684,6 +692,116 @@
           "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), events AS (SELECT rr.created_at AS event_time, r.task_kind, rr.payload->>'degradation_reason' AS reason FROM run_result rr JOIN run r ON r.run_id=rr.run_id WHERE rr.created_at >= NOW() - INTERVAL '115 minutes' AND rr.payload->>'degraded'='true' AND COALESCE(rr.payload->>'degradation_reason','') <> ''), groups AS (SELECT DISTINCT task_kind, reason FROM events) SELECT b.time, g.task_kind || ' / ' || g.reason AS metric, (SELECT COUNT(*) FROM events e WHERE e.task_kind=g.task_kind AND e.reason=g.reason AND e.event_time > b.time - INTERVAL '1 hour' AND e.event_time <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
         }
       ]
+    },
+    {
+      "id": 21,
+      "type": "stat",
+      "title": "全站日预算使用率",
+      "description": "当前计费周期已预占与已结算成本占全站日上限的比例，直接读取 PostgreSQL 权威账本。",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 62
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN limit_micro_usd <= 0 THEN 0 ELSE (reserved_micro_usd + settled_micro_usd)::double precision / limit_micro_usd::double precision END AS value FROM llm_platform_budget_period ORDER BY period_start DESC LIMIT 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "noValue": "0"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "账号额度账户数",
+      "description": "已初始化账号额度的活跃用户数量。",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 62
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) FILTER (WHERE status = 'ACTIVE')::double precision AS value FROM llm_principal_budget_account"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Gateway 限流与容量拒绝",
+      "description": "近 1 小时按接口类别和原因聚合的入口拒绝次数。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 68
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (endpoint_class, reason) (increase(gateway_rate_limit_rejections_total[1h])) or on() vector(0)",
+          "legendFormat": "{{endpoint_class}} / {{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "模型运行时闸门拒绝",
+      "description": "近 1 小时紧急停止、模型并发和熔断拒绝次数。",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 68
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (gate, reason) (increase(llm_runtime_gate_rejections_total[1h])) or on() vector(0)",
+          "legendFormat": "{{gate}} / {{reason}}"
+        }
+      ]
     }
   ],
   "refresh": "15s",
@@ -704,5 +822,5 @@
   "timezone": "browser",
   "title": "AI 运行时可靠性与可观测性",
   "uid": "ai-gaokao-runtime-reliability",
-  "version": 1
+  "version": 2
 }

@@ -136,6 +136,7 @@ func (s *Service) Register(
 	if err != nil {
 		return nil, err
 	}
+	s.ensurePrincipalBudgetBestEffort(ctx, result.Account.AccountID)
 	if err := setAuthenticatedCookies(ctx, s.authOptions, result.SessionToken, result.ExpiresAt); err != nil {
 		return nil, err
 	}
@@ -156,8 +157,16 @@ func (s *Service) Login(
 		return nil, status.Error(codes.InvalidArgument, "LOGIN_FIELDS_REQUIRED")
 	}
 	clientIP := requestClientIP(ctx)
+	username := strings.TrimSpace(req.GetUsername())
+	if err := s.runtimeRateLimiter.allowLoginAttempt(
+		ctx,
+		username,
+		clientIP,
+	); err != nil {
+		return nil, err
+	}
 	result, err := s.identity.Login(ctx, LoginInput{
-		Username: strings.TrimSpace(req.GetUsername()),
+		Username: username,
 		Password: req.GetPassword(),
 		ClientIP: clientIP,
 	})
@@ -167,6 +176,7 @@ func (s *Service) Login(
 	if err != nil {
 		return nil, err
 	}
+	s.ensurePrincipalBudgetBestEffort(ctx, result.Account.AccountID)
 	if err := setAuthenticatedCookies(
 		ctx,
 		s.authOptions,
@@ -175,6 +185,7 @@ func (s *Service) Login(
 	); err != nil {
 		return nil, err
 	}
+	s.runtimeRateLimiter.resetLoginAttempts(ctx, username, clientIP)
 	return &gatewayv1.LoginReply{
 		Account: s.accountView(result.Account),
 	}, nil

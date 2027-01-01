@@ -379,11 +379,12 @@ func (s *Service) recordResultCacheHit(
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "读取缓存命中预算作用域失败")
 	}
 	budgetScopeID = budgetRow.BudgetScopeID
-	if budgetRow.BudgetStatus == "BUDGET_OVERRUN" {
-		return nil, newStableError(
-			codes.ResourceExhausted, 429, ReasonBudgetOverrun,
-			"预算作用域已因实际用量超预留而停止后续模型调用",
-		)
+	if err := s.assertRuntimeBudgetsAllowCacheTx(
+		ctx,
+		tx,
+		req.PrincipalID,
+	); err != nil {
+		return nil, err
 	}
 
 	completedAt := s.now()

@@ -725,15 +725,7 @@ func TestChatRejectsMissingPriceBeforeProvider(t *testing.T) {
 
 func TestChatBudgetRejectCreatesNoProviderAttempt(t *testing.T) {
 	fixture := newLLMTestFixture(t)
-	if _, err := fixture.pool.Exec(context.Background(), `
-		INSERT INTO llm_budget_scope (
-			budget_scope_id, principal_id, session_id, token_limit,
-			cost_limit_micro_usd, provider_tokens_reserved, cost_reserved_micro_usd
-		) VALUES (gen_random_uuid(), $1, $2, 1, 1, 1, 1)`,
-		fixture.principal, fixture.sessionID,
-	); err != nil {
-		t.Fatalf("预占预算: %v", err)
-	}
+	fixture.seedPrincipalBudget(t, 1)
 	provider := &fakeProvider{response: llmgw.ProviderResponse{
 		Content: "unexpected", InputTokens: 1, OutputTokens: 1, FinishReason: "STOP",
 	}}
@@ -743,7 +735,7 @@ func TestChatBudgetRejectCreatesNoProviderAttempt(t *testing.T) {
 		trustedChatContext(fixture.principal),
 		fixture.chatRequest("logical-budget"),
 	)
-	assertStableError(t, err, codes.ResourceExhausted, llmgw.ReasonBudgetExceeded)
+	assertStableError(t, err, codes.ResourceExhausted, llmgw.ReasonAccountBudgetExceeded)
 	if calls := provider.callsSnapshot(); len(calls) != 0 {
 		t.Fatalf("预算拒绝仍调用 provider %d 次", len(calls))
 	}
@@ -760,6 +752,7 @@ func TestChatBudgetRejectCreatesNoProviderAttempt(t *testing.T) {
 
 func TestBudgetOverrunBlocksSubsequentChatBeforeProvider(t *testing.T) {
 	fixture := newLLMTestFixture(t)
+	fixture.seedPrincipalBudget(t, 10_000_000)
 	provider := &fakeProvider{response: llmgw.ProviderResponse{
 		Content: "用量异常", InputTokens: 1_000_000, OutputTokens: 1,
 		FinishReason: "STOP",
@@ -778,10 +771,10 @@ func TestBudgetOverrunBlocksSubsequentChatBeforeProvider(t *testing.T) {
 
 	var budgetStatus, callStatus string
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT budget.budget_status, call.status
-		FROM llm_budget_scope budget
+		SELECT budget.status, call.status
+		FROM llm_principal_budget_account budget
 		JOIN llm_logical_call call
-		  ON call.budget_scope_id = budget.budget_scope_id
+		  ON call.principal_id = budget.principal_id
 		WHERE call.logical_call_id = 'logical-overrun-first'`,
 	).Scan(&budgetStatus, &callStatus); err != nil {
 		t.Fatalf("读取超限状态: %v", err)

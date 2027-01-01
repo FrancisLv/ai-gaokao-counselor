@@ -6,6 +6,7 @@ option go_package = "github.com/choucisan/ai-gaokao-counselor/api/llmgw/v1;llmgw
 
 import "api/common/v1/common.proto";
 import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
 
 // svc-llm-gateway（Go）实现；svc-orchestrator 调用。
 // 职责：按 role 路由模型、缓存、预算闸门、重试/降级、成本记账。**模型 key 只存在于此服务。**
@@ -13,6 +14,20 @@ import "google/protobuf/struct.proto";
 service LLMGateway {
   rpc Chat(ChatRequest) returns (ChatResponse);
   rpc StreamChat(ChatRequest) returns (stream ChatDelta);
+}
+
+// 内部控制面：只供 svc-gateway 经受控内部端点调用，不暴露给客户端。
+// 账号额度、全站日预算与紧急停止的权威写入仍归 svc-llm-gateway。
+service LLMBudgetControl {
+  rpc EnsurePrincipalBudget(EnsurePrincipalBudgetRequest)
+      returns (PrincipalBudgetReply);
+  rpc GetPrincipalBudget(GetPrincipalBudgetRequest)
+      returns (PrincipalBudgetReply);
+  rpc GrantPrincipalBudget(GrantPrincipalBudgetRequest)
+      returns (PrincipalBudgetReply);
+  rpc GetPlatformBudget(GetPlatformBudgetRequest) returns (PlatformBudgetReply);
+  rpc GetRuntimeControl(GetRuntimeControlRequest) returns (RuntimeControlReply);
+  rpc SetRuntimeControl(SetRuntimeControlRequest) returns (RuntimeControlReply);
 }
 
 message Msg {
@@ -143,4 +158,66 @@ message ChatDelta {
   string content = 1;
   bool   done    = 2;
   ChatStreamEvent event = 3;
+}
+
+message EnsurePrincipalBudgetRequest {
+  string principal_id = 1;
+}
+
+message GetPrincipalBudgetRequest {
+  string principal_id = 1;
+}
+
+message GrantPrincipalBudgetRequest {
+  string principal_id = 1;
+  int64 amount_micro_usd = 2;
+  string reason = 3;
+  string idempotency_key = 4;
+  string actor_employee_id = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message PrincipalBudgetReply {
+  string principal_id = 1;
+  string currency_unit = 2;
+  int64 eligible_granted_micro_usd = 3;
+  int64 reserved_micro_usd = 4;
+  int64 settled_micro_usd = 5;
+  int64 available_micro_usd = 6;
+  string status = 7;
+  string overrun_reason = 8;
+  bool replayed = 9;
+}
+
+message GetPlatformBudgetRequest {}
+
+message PlatformBudgetReply {
+  string currency_unit = 1;
+  string timezone = 2;
+  google.protobuf.Timestamp period_start = 3;
+  google.protobuf.Timestamp period_end = 4;
+  int64 limit_micro_usd = 5;
+  int64 reserved_micro_usd = 6;
+  int64 settled_micro_usd = 7;
+  int64 remaining_micro_usd = 8;
+  string status = 9;
+  bool unlimited_local = 10;
+  bool stop_new_model_calls = 11;
+}
+
+message GetRuntimeControlRequest {}
+
+message SetRuntimeControlRequest {
+  bool stop_new_model_calls = 1;
+  string reason = 2;
+  string actor_employee_id = 3;
+  string idempotency_key = 4;
+}
+
+message RuntimeControlReply {
+  bool stop_new_model_calls = 1;
+  string updated_by_employee_id = 2;
+  string reason = 3;
+  google.protobuf.Timestamp updated_at = 4;
+  bool replayed = 5;
 }

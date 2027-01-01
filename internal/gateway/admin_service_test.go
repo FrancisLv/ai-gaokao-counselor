@@ -17,6 +17,7 @@ import (
 
 type fakeAdminStore struct {
 	roles                 []string
+	strictRoles           bool
 	forbidden             bool
 	reviewDecision        string
 	reviewedID            string
@@ -53,7 +54,15 @@ func (f *fakeAdminStore) RequireAdmin(context.Context, string) error {
 	return nil
 }
 
-func (f *fakeAdminStore) RequireRole(context.Context, string, string) error {
+func (f *fakeAdminStore) RequireRole(_ context.Context, _ string, role string) error {
+	if f.strictRoles {
+		for _, existing := range f.roles {
+			if existing == role {
+				return nil
+			}
+		}
+		return ErrAdminForbidden
+	}
 	return nil
 }
 

@@ -33,6 +33,9 @@ const (
 	MetricLLMBudgetRejectionsSeriesStart = "llm_budget_rejections_series_start_time_seconds"
 	MetricLLMReconciliationPending       = "llm_reconciliation_pending"
 	MetricEligibilityGateResults         = "eligibility_gate_results_total"
+	MetricGatewayRateLimitRejections     = "gateway_rate_limit_rejections_total"
+	MetricLLMRuntimeGateRejections       = "llm_runtime_gate_rejections_total"
+	MetricLLMProviderInFlight            = "llm_provider_inflight_requests"
 )
 
 var (
@@ -70,9 +73,14 @@ type RuntimeMetrics struct {
 	llmBudgetRejectionsSeriesStart metric.Float64Gauge
 	llmReconciliationPending       metric.Int64Gauge
 	eligibilityGateResults         metric.Int64Counter
+	gatewayRateLimitRejections     metric.Int64Counter
+	llmRuntimeGateRejections       metric.Int64Counter
+	llmProviderInFlight            metric.Int64Gauge
 
 	reconciliationMu      sync.Mutex
 	reconciliationCounts  map[string]int64
+	inFlightMu            sync.Mutex
+	inFlightCounts        map[string]int64
 	seriesStartMu         sync.Mutex
 	agentRecoveryStarts   map[string]float64
 	budgetRejectionStarts map[string]float64
@@ -183,7 +191,23 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 			MetricEligibilityGateResults,
 			metric.WithDescription("eligibility gate results"),
 		),
+		gatewayRateLimitRejections: int64Counter(
+			meter,
+			MetricGatewayRateLimitRejections,
+			metric.WithDescription("gateway rate and capacity rejections"),
+		),
+		llmRuntimeGateRejections: int64Counter(
+			meter,
+			MetricLLMRuntimeGateRejections,
+			metric.WithDescription("model runtime gate rejections"),
+		),
+		llmProviderInFlight: int64Gauge(
+			meter,
+			MetricLLMProviderInFlight,
+			metric.WithDescription("provider requests currently in flight"),
+		),
 		reconciliationCounts:  map[string]int64{},
+		inFlightCounts:        map[string]int64{},
 		agentRecoveryStarts:   map[string]float64{},
 		budgetRejectionStarts: map[string]float64{},
 	}
@@ -528,6 +552,77 @@ func (m *RuntimeMetrics) LLMBudgetRejection(
 	)
 }
 
+func (m *RuntimeMetrics) GatewayRateLimitRejection(
+	ctx context.Context,
+	endpointClass string,
+	reason string,
+) {
+	if m == nil || m.gatewayRateLimitRejections == nil {
+		return
+	}
+	m.gatewayRateLimitRejections.Add(
+		ctx,
+		1,
+		metric.WithAttributes(
+			attribute.String(
+				"endpoint_class",
+				normalizeEndpointClass(endpointClass),
+			),
+			attribute.String("reason", normalizeReason(reason)),
+		),
+	)
+}
+
+func (m *RuntimeMetrics) LLMRuntimeGateRejection(
+	ctx context.Context,
+	gate string,
+	reason string,
+) {
+	if m == nil || m.llmRuntimeGateRejections == nil {
+		return
+	}
+	m.llmRuntimeGateRejections.Add(
+		ctx,
+		1,
+		metric.WithAttributes(
+			attribute.String("gate", normalizeReason(gate)),
+			attribute.String("reason", normalizeReason(reason)),
+		),
+	)
+}
+
+func (m *RuntimeMetrics) LLMProviderInFlight(
+	ctx context.Context,
+	role string,
+	provider string,
+	modelID string,
+	delta int64,
+) {
+	if m == nil || m.llmProviderInFlight == nil || delta == 0 {
+		return
+	}
+	normalizedRole := normalizeModelRole(role)
+	normalizedProvider := normalizeProvider(provider)
+	normalizedModel := normalizeModelID(modelID)
+	key := normalizedRole + "\x00" + normalizedProvider + "\x00" + normalizedModel
+	m.inFlightMu.Lock()
+	current := m.inFlightCounts[key] + delta
+	if current < 0 {
+		current = 0
+	}
+	m.inFlightCounts[key] = current
+	m.inFlightMu.Unlock()
+	m.llmProviderInFlight.Record(
+		ctx,
+		current,
+		metric.WithAttributes(
+			attribute.String("model_role", normalizedRole),
+			attribute.String("provider", normalizedProvider),
+			attribute.String("model_id", normalizedModel),
+		),
+	)
+}
+
 func (m *RuntimeMetrics) AdjustLLMReconciliationPending(
 	ctx context.Context,
 	reason string,
@@ -836,6 +931,17 @@ func normalizeEligibilityStatus(value string) string {
 
 func normalizeReason(value string) string {
 	return normalizeToken(value, 64)
+}
+
+func normalizeEndpointClass(value string) string {
+	normalized := strings.ToUpper(strings.TrimSpace(value))
+	switch normalized {
+	case "AUTH", "GENERATION", "STREAM", "READ", "WRITE",
+		"ADMIN_UPLOAD", "ADMIN_CONTROL":
+		return normalized
+	default:
+		return metricOther
+	}
 }
 
 func normalizeToken(value string, maximum int) string {

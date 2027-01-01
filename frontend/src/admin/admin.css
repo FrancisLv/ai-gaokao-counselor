@@ -6796,6 +6796,40 @@ details[open] > .charter-details-summary::after {
   font-size: 11px;
 }
 
+.quota-admin-shell .admin-panel {
+  margin-bottom: 16px;
+}
+
+.quota-search-row,
+.quota-grant-panel label,
+.quota-runtime-control label {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.quota-search-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.quota-admin-shell table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 14px;
+}
+
+.quota-admin-shell th,
+.quota-admin-shell td {
+  padding: 10px 8px;
+  border-bottom: 1px solid #dbe4ef;
+  text-align: left;
+}
+
+.quota-admin-shell td small {
+  display: block;
+  color: #7a899e;
+}
+
 @media (max-width: 760px) {
   .major-class-resolution-filters {
     grid-template-columns: 1fr;

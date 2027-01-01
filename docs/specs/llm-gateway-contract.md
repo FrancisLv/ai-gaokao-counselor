@@ -25,7 +25,9 @@ LLM Gateway 是模型供应商的唯一适配层。调用方不得持有供应�
 
 1. **模型由服务端路由。** 调用方只传 `role`，不能传供应商 key、任意 base URL 或任意模型名。
 2. **预算硬上限先于供应商调用。** 未成功原子预占时不得发起请求。
-3. **预算跨 run 累计。** 作用域固定为 `principal_id + session_id`，创建新 run、修订或重试不重置。
+3. **会话使用量跨 run 累计，财务额度跨 session 累计。** 旧
+   `principal_id + session_id` 账本保留为使用量统计；真实费用硬预算为用户账号额度
+   和全站日费用上限，创建新 session 不获得新余额。
 4. **逻辑调用与供应商尝试分离。** `logical_call_id` 对应用户语义上的一次模型调用；`attempt_id` 对应每次供应商请求。
 5. **未知费用不能立即释放。** 超时、断流或供应商未明确计费时，预占保持待对账状态。
 6. **缓存必须版本化。** 命中条件包含 prompt、schema、路由、模型、release 和敏感数据策略。
@@ -59,14 +61,16 @@ BudgetScope
 ```
 
 - `budget_scope_id` 由服务端根据 principal 与 session 生成，不接受客户端覆盖。
-- 预算按 provider 实际 token 计；缓存命中不消耗 provider token，但受网关限流保护。
-- 成本统一用 `USD_MICRO` 存储，`1 USD = 1,000,000`。
-- `(provider_tokens_settled + provider_tokens_reserved)` 与
-  `(cost_settled_micro_usd + cost_reserved_micro_usd)` 必须同时不超过各自上限。
-- 并发预占通过带 `budget_status = 'ACTIVE'` 与双上限条件的单条
-  `UPDATE ... RETURNING/affected rows` 完成；禁止先查余额再无条件更新。
-- `BUDGET_OVERRUN` 是作用域级持久封锁状态。已有预占的在途调用可以完成结算或对账，
-  但新 logical call 不得创建 provider attempt 或访问供应商。
+- `llm_budget_scope` 继续记录 session 的 token 和费用使用量，但
+  `token_limit`／`cost_limit_micro_usd` 不再是新调用硬门禁；历史
+  `BUDGET_OVERRUN` 不删除、不改写。
+- 真实费用硬预算由用户账号额度和全站日费用上限执行，统一使用 `USD_MICRO`。
+  两层预占、结算、待对账和 `BUDGET_OVERRUN` 在同一个 PostgreSQL 事务中提交，
+  固定锁顺序为 session 使用量 → 账号 → 全站。
+- 并发调用接近账号或全站上限时必须原子裁决，禁止先查余额再无条件更新。
+- 缓存命中不产生 provider token、费用或新 attempt，也不占用账号或全站额度。
+- `Gateway → LLM Gateway BudgetControl` 是内部管理与额度控制面，不经过 Orchestrator；
+  用户任务链仍为 `Gateway → Orchestrator → LLM Gateway`。
 
 ### 3.2 价格表
 
@@ -502,6 +506,12 @@ ReconciliationRequest
 | reason | 行为 |
 | --- | --- |
 | `BUDGET_EXCEEDED` | 不发起请求 |
+| `ACCOUNT_BUDGET_EXCEEDED` | 用户账号额度不足，不调用 provider |
+| `GLOBAL_BUDGET_EXCEEDED` | 全站日费用额度不足，不调用 provider |
+| `MODEL_CALLS_DISABLED` | 紧急停止生效，不创建新 provider attempt |
+| `PROVIDER_CAPACITY_EXCEEDED` | 模型在途并发不足，不调用 provider |
+| `PROVIDER_CIRCUIT_OPEN` | provider/model 熔断打开，按备用路由或失败关闭 |
+| `PROVIDER_CIRCUIT_UNAVAILABLE` | 熔断状态不可确认，失败关闭 |
 | `PRICE_UNAVAILABLE` | 不发起请求 |
 | `MODEL_NOT_ALLOWED` | 拒绝路由 |
 | `PROMPT_TEMPLATE_NOT_ALLOWED` | 拒绝未注册 system prompt |
@@ -526,10 +536,10 @@ message 不得拼接供应商原始正文。
 
 | ID | 场景 | 期望 |
 | --- | --- | --- |
-| LG-01 | 并发调用同时接近预算上限 | 原子预占，总量不超上限 |
-| LG-02 | 同一 session 创建多个 run | 预算跨 run 累计 |
-| LG-03 | 新 session 使用同一 principal | 新预算作用域，不串账 |
-| LG-04 | 预算不足 | `BUDGET_EXCEEDED`，provider 零调用 |
+| LG-01 | 并发调用同时接近账号或全站上限 | 原子预占，总量不超上限 |
+| LG-02 | 同一账号在多个 session/run 调用 | 账号额度跨 session 累计，session 只记录使用量 |
+| LG-03 | 新 session 使用同一 principal | 不获得新费用余额 |
+| LG-04 | 账号或全站预算不足 | 对应预算拒绝，provider 零调用 |
 | LG-05 | 同缓存键重复调用 | 命中缓存，provider attempt 为 0 |
 | LG-06 | release 改变 | 缓存键变化，不命中旧结果 |
 | LG-07 | 同 logical_call_id 同请求 | 返回原结果，不重复计费 |

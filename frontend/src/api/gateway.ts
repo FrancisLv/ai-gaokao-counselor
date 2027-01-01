@@ -150,6 +150,48 @@ export type Account = {
   supportedApplicationYear?: number;
 };
 
+export type AccountQuotaView = {
+  available: boolean;
+  state: "AVAILABLE" | "EXHAUSTED" | "BLOCKED";
+  used_percent: number;
+  message: string;
+};
+
+export type AdminAccountQuota = {
+  account_id: string;
+  username?: string;
+  nickname?: string;
+  currency_unit: string;
+  eligible_granted_micro_usd: number;
+  reserved_micro_usd: number;
+  settled_micro_usd: number;
+  available_micro_usd: number;
+  status: string;
+  overrun_reason?: string;
+};
+
+export type AdminPlatformBudget = {
+  currency_unit: string;
+  timezone: string;
+  period_start: string;
+  period_end: string;
+  limit_micro_usd: number;
+  reserved_micro_usd: number;
+  settled_micro_usd: number;
+  remaining_micro_usd: number;
+  status: string;
+  unlimited_local: boolean;
+  stop_new_model_calls: boolean;
+};
+
+export type AdminRuntimeControl = {
+  stop_new_model_calls: boolean;
+  updated_by_employee_id: string;
+  reason: string;
+  updated_at: string;
+  replayed: boolean;
+};
+
 export type WishlistSummary = {
   draftVersionId: string;
   resultVersion: string;
@@ -260,6 +302,92 @@ export async function logoutAccount(): Promise<void> {
 export async function getAccount(): Promise<{ account: Account }> {
   const response = await fetch("/v1/account", {
     headers: headers(false),
+  });
+  return parseResponse(response);
+}
+
+export async function getAccountQuota(): Promise<AccountQuotaView> {
+  const response = await fetch("/v1/account/quota", {
+    headers: headers(false),
+  });
+  return parseResponse(response);
+}
+
+export async function listAdminAccountQuotas(
+  query = "",
+): Promise<{ items: AdminAccountQuota[] }> {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("query", query.trim());
+  const queryString = params.toString();
+  const response = await fetch(
+    `/v1/admin/account-quotas${queryString ? `?${queryString}` : ""}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse(response);
+}
+
+export async function getAdminAccountQuota(
+  accountId: string,
+): Promise<AdminAccountQuota> {
+  const response = await fetch(
+    `/v1/admin/account-quotas/${encodeURIComponent(accountId)}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse(response);
+}
+
+export async function grantAdminAccountQuota(
+  accountId: string,
+  input: {
+    amountMicroUsd: number;
+    reason: string;
+    idempotencyKey: string;
+    expiresAt?: string;
+  },
+): Promise<AdminAccountQuota> {
+  const response = await fetch(
+    `/v1/admin/account-quotas/${encodeURIComponent(accountId)}:grant`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        amount_micro_usd: input.amountMicroUsd,
+        reason: input.reason,
+        idempotency_key: input.idempotencyKey,
+        expires_at: input.expiresAt || undefined,
+      }),
+    },
+  );
+  return parseResponse(response);
+}
+
+export async function getAdminPlatformBudget(): Promise<AdminPlatformBudget> {
+  const response = await fetch("/v1/admin/platform-budget", {
+    headers: headers(false, true),
+  });
+  return parseResponse(response);
+}
+
+export async function getAdminRuntimeControl(): Promise<AdminRuntimeControl> {
+  const response = await fetch("/v1/admin/runtime-controls", {
+    headers: headers(false, true),
+  });
+  return parseResponse(response);
+}
+
+export async function updateAdminRuntimeControl(input: {
+  stopNewModelCalls: boolean;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<AdminRuntimeControl> {
+  const response = await fetch("/v1/admin/runtime-controls:update", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify({
+      stop_new_model_calls: input.stopNewModelCalls,
+      reason: input.reason,
+      idempotency_key: input.idempotencyKey,
+    }),
   });
   return parseResponse(response);
 }
