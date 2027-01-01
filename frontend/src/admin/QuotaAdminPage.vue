@@ -33,6 +33,47 @@ const authRequired = ref(false);
 const canManage = computed(() =>
   session.value.roles.includes("DATA_GOVERNANCE"),
 );
+const minimumExpiryLocal = computed(() =>
+  localDateTimeInputValue(new Date()),
+);
+const amountPreview = computed(() => {
+  const amount = Number(amountMicroUSD.value);
+  return Number.isInteger(amount) && amount > 0
+    ? formatUSD(amount)
+    : "—";
+});
+const budgetUsagePercent = computed(() => {
+  if (
+    !platform.value ||
+    platform.value.unlimited_local ||
+    platform.value.limit_micro_usd <= 0
+  ) {
+    return 0;
+  }
+  const used =
+    platform.value.settled_micro_usd + platform.value.reserved_micro_usd;
+  return Math.min(
+    100,
+    Math.max(
+      0,
+      Math.round((used * 100) / platform.value.limit_micro_usd),
+    ),
+  );
+});
+const selectedAccountName = computed(
+  () =>
+    selected.value?.nickname ||
+    selected.value?.username ||
+    selected.value?.account_id ||
+    "",
+);
+const platformTimeZoneLabel = computed(() => {
+  const timeZone = platform.value?.timezone;
+  if (!timeZone) return "";
+  return timeZone === "Asia/Shanghai"
+    ? "北京时间（Asia/Shanghai）"
+    : timeZone;
+});
 
 onMounted(() => {
   void loadPage();
@@ -44,6 +85,67 @@ function newKey(prefix: string): string {
 
 function formatUSD(micro: number): string {
   return `$${(micro / 1_000_000).toFixed(4)}`;
+}
+
+function localDateTimeInputValue(date: Date): string {
+  const local = new Date(
+    date.getTime() - date.getTimezoneOffset() * 60_000,
+  );
+  return local.toISOString().slice(0, 16);
+}
+
+function formatDateTime(value?: string, timeZone?: string): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  try {
+    return new Intl.DateTimeFormat("zh-CN", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      ...(timeZone ? { timeZone } : {}),
+    }).format(date);
+  } catch {
+    return date.toLocaleString("zh-CN", { hour12: false });
+  }
+}
+
+function platformStatusLabel(value: AdminPlatformBudget): string {
+  if (value.unlimited_local) return "本地不限额";
+  return (
+    {
+      ACTIVE: "运行正常",
+      HARD_LIMIT_REACHED: "已达日上限",
+      BUDGET_OVERRUN: "预算超支",
+    }[value.status] ?? value.status
+  );
+}
+
+function platformStatusTone(value: AdminPlatformBudget): string {
+  if (value.unlimited_local) return "neutral";
+  return (
+    {
+      ACTIVE: "success",
+      HARD_LIMIT_REACHED: "warning",
+      BUDGET_OVERRUN: "danger",
+    }[value.status] ?? "neutral"
+  );
+}
+
+function accountStatusLabel(status: string): string {
+  return (
+    {
+      ACTIVE: "正常",
+      BUDGET_OVERRUN: "预算超支",
+    }[status] ?? status
+  );
+}
+
+function accountStatusTone(status: string): string {
+  return status === "BUDGET_OVERRUN" ? "danger" : "success";
 }
 
 async function loadPage(): Promise<void> {
@@ -84,6 +186,12 @@ function selectAccount(account: AdminAccountQuota): void {
   expiresAt.value = "";
   notice.value = "";
   error.value = "";
+}
+
+function clearSelectedAccount(): void {
+  selected.value = null;
+  reason.value = "";
+  expiresAt.value = "";
 }
 
 async function submitGrant(): Promise<void> {
@@ -163,6 +271,10 @@ async function changeRuntimeControl(): Promise<void> {
           查看用户账号额度、执行审计增额，并控制全站日预算与模型调用紧急停止。
         </p>
       </div>
+      <div class="quota-heading-note">
+        <span aria-hidden="true"></span>
+        查询、增额与停机操作均保留审计记录
+      </div>
     </section>
 
     <p v-if="authRequired" class="admin-alert error">
@@ -173,59 +285,172 @@ async function changeRuntimeControl(): Promise<void> {
     <p v-if="error" class="admin-alert error">{{ error }}</p>
 
     <template v-if="!authRequired">
-      <section v-if="platform" class="admin-panel">
-        <h2>全站日预算</h2>
-        <p>
-          周期：{{ platform.period_start }} 至 {{ platform.period_end }}（{{
-            platform.timezone
-          }}）
-        </p>
-        <p>
-          已结算 {{ formatUSD(platform.settled_micro_usd) }} · 已预留
-          {{ formatUSD(platform.reserved_micro_usd) }} · 剩余
-          {{ formatUSD(platform.remaining_micro_usd) }} · 状态
-          {{ platform.unlimited_local ? "本地不限额" : platform.status }}
-        </p>
+      <section v-if="platform" class="admin-panel quota-platform-panel">
+        <header class="quota-panel-header">
+          <div>
+            <span class="admin-section-kicker">全局费用保险丝</span>
+            <h2>全站日预算</h2>
+            <p class="quota-panel-description">
+              按自然日限制全部用户共享的模型供应商费用。
+            </p>
+          </div>
+          <span
+            class="quota-status-pill"
+            :data-tone="platformStatusTone(platform)"
+          >
+            {{ platformStatusLabel(platform) }}
+          </span>
+        </header>
+
+        <div class="quota-budget-hero">
+          <article class="quota-budget-remaining">
+            <span>今日剩余额度</span>
+            <strong>
+              {{
+                platform.unlimited_local
+                  ? "不限额"
+                  : formatUSD(platform.remaining_micro_usd)
+              }}
+            </strong>
+            <small v-if="!platform.unlimited_local">
+              日预算已使用 {{ budgetUsagePercent }}%
+            </small>
+            <small v-else>当前本地环境未启用全站日预算上限</small>
+          </article>
+
+          <dl class="quota-budget-stats">
+            <div>
+              <dt>日预算上限</dt>
+              <dd>
+                {{
+                  platform.unlimited_local
+                    ? "不限额"
+                    : formatUSD(platform.limit_micro_usd)
+                }}
+              </dd>
+            </div>
+            <div>
+              <dt>已结算</dt>
+              <dd>{{ formatUSD(platform.settled_micro_usd) }}</dd>
+            </div>
+            <div>
+              <dt>进行中预占</dt>
+              <dd>{{ formatUSD(platform.reserved_micro_usd) }}</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div
+          v-if="!platform.unlimited_local"
+          class="quota-budget-progress"
+          role="progressbar"
+          aria-label="全站日预算使用率"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-valuenow="budgetUsagePercent"
+        >
+          <span :style="{ width: `${budgetUsagePercent}%` }"></span>
+        </div>
+
+        <div class="quota-period-strip">
+          <span class="quota-period-label">计费周期</span>
+          <div>
+            <strong>
+              {{ formatDateTime(platform.period_start, platform.timezone) }}
+            </strong>
+            <span>至</span>
+            <strong>
+              {{ formatDateTime(platform.period_end, platform.timezone) }}
+            </strong>
+          </div>
+          <small>{{ platformTimeZoneLabel }}</small>
+        </div>
       </section>
 
       <section v-if="control" class="admin-panel quota-runtime-control">
-        <h2>模型调用紧急停止</h2>
-        <p>
-          当前状态：
-          <strong>
-            {{ control.stop_new_model_calls ? "已停止新模型调用" : "正常允许" }}
-          </strong>
-        </p>
-        <label>
-          操作原因
-          <input
-            v-model="controlReason"
-            type="text"
-            placeholder="例如：供应商账单异常"
-          />
-        </label>
-        <button
-          class="primary-button"
-          type="button"
-          :disabled="busy"
-          @click="changeRuntimeControl"
-        >
-          {{
-            control.stop_new_model_calls
-              ? "恢复新模型调用"
-              : "紧急停止新模型调用"
-          }}
-        </button>
+        <header class="quota-panel-header">
+          <div>
+            <span class="admin-section-kicker">全站运行时闸门</span>
+            <h2>模型调用紧急停止</h2>
+            <p class="quota-panel-description">
+              停止后不会再发起新的模型调用，查询、取消和在途结算不受影响。
+            </p>
+          </div>
+          <span
+            class="quota-status-pill"
+            :data-tone="control.stop_new_model_calls ? 'danger' : 'success'"
+          >
+            {{
+              control.stop_new_model_calls
+                ? "已停止新模型调用"
+                : "正常允许"
+            }}
+          </span>
+        </header>
+
+        <div class="quota-control-summary">
+          <span>
+            最近更新 {{ formatDateTime(control.updated_at) }}
+          </span>
+          <span v-if="control.reason">
+            最近原因：{{ control.reason }}
+          </span>
+        </div>
+
+        <div class="quota-control-form">
+          <label class="quota-field">
+            操作原因
+            <input
+              v-model="controlReason"
+              type="text"
+              maxlength="200"
+              autocomplete="off"
+              placeholder="例如：供应商账单异常"
+              aria-label="修改运行时控制的原因"
+            />
+            <small>原因会进入审计记录，请简要说明操作目的。</small>
+          </label>
+          <button
+            class="primary-button"
+            :class="{
+              'quota-stop-button': !control.stop_new_model_calls,
+            }"
+            type="button"
+            :disabled="busy"
+            @click="changeRuntimeControl"
+          >
+            {{
+              control.stop_new_model_calls
+                ? "恢复新模型调用"
+                : "紧急停止新模型调用"
+            }}
+          </button>
+        </div>
       </section>
 
       <section class="admin-panel quota-account-search">
-        <h2>用户账号额度</h2>
+        <header class="quota-panel-header">
+          <div>
+            <span class="admin-section-kicker">账号额度</span>
+            <h2>用户账号额度</h2>
+            <p class="quota-panel-description">
+              搜索用户账号，查看可用、授予、预占和已结算额度。
+            </p>
+          </div>
+          <span class="quota-count-badge">
+            当前 {{ accounts.length }} 个账号
+          </span>
+        </header>
+
         <div class="quota-search-row">
           <input
             v-model="query"
             type="search"
+            maxlength="80"
+            autocomplete="off"
             placeholder="输入用户名或昵称搜索"
-            @keydown.enter="searchAccounts"
+            aria-label="按用户名或昵称搜索账号"
+            @keydown.enter.prevent="searchAccounts"
           />
           <button
             class="secondary-button"
@@ -236,61 +461,163 @@ async function changeRuntimeControl(): Promise<void> {
             搜索
           </button>
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>账号</th>
-              <th>可用</th>
-              <th>已结算</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="account in accounts" :key="account.account_id">
-              <td>
-                {{ account.nickname || account.username || account.account_id }}
-                <small>{{ account.username || account.account_id }}</small>
-              </td>
-              <td>{{ formatUSD(account.available_micro_usd) }}</td>
-              <td>{{ formatUSD(account.settled_micro_usd) }}</td>
-              <td>{{ account.status }}</td>
-              <td>
-                <button
-                  class="secondary-button"
-                  type="button"
-                  @click="selectAccount(account)"
-                >
-                  增额
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+
+        <div v-if="accounts.length" class="quota-table-wrap">
+          <table class="quota-account-table">
+            <thead>
+              <tr>
+                <th>账号</th>
+                <th class="numeric">可用额度</th>
+                <th class="numeric">授予总额</th>
+                <th class="numeric">已预占</th>
+                <th class="numeric">已结算</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="account in accounts" :key="account.account_id">
+                <td>
+                  <div class="quota-account-name">
+                    <strong>
+                      {{
+                        account.nickname ||
+                        account.username ||
+                        account.account_id
+                      }}
+                    </strong>
+                    <small>
+                      {{ account.username || account.account_id }}
+                    </small>
+                  </div>
+                </td>
+                <td class="numeric">
+                  {{ formatUSD(account.available_micro_usd) }}
+                </td>
+                <td class="numeric">
+                  {{ formatUSD(account.eligible_granted_micro_usd) }}
+                </td>
+                <td class="numeric">
+                  {{ formatUSD(account.reserved_micro_usd) }}
+                </td>
+                <td class="numeric">
+                  {{ formatUSD(account.settled_micro_usd) }}
+                </td>
+                <td>
+                  <span
+                    class="quota-status-pill"
+                    :data-tone="accountStatusTone(account.status)"
+                  >
+                    {{ accountStatusLabel(account.status) }}
+                  </span>
+                </td>
+                <td>
+                  <button
+                    class="secondary-button quota-select-button"
+                    type="button"
+                    @click="selectAccount(account)"
+                  >
+                    增额
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="quota-empty-state">
+          未找到符合条件的账号，请调整用户名或昵称后重新搜索。
+        </div>
       </section>
 
       <section v-if="selected" class="admin-panel quota-grant-panel">
-        <h2>为 {{ selected.nickname || selected.username || selected.account_id }} 增额</h2>
-        <label>
-          额度（USD_MICRO）
-          <input v-model.number="amountMicroUSD" type="number" min="1" />
-        </label>
-        <label>
-          原因
-          <input v-model="reason" type="text" placeholder="填写增额原因" />
-        </label>
-        <label>
-          可选有效期
-          <input v-model="expiresAt" type="datetime-local" />
-        </label>
-        <button
-          class="primary-button"
-          type="button"
-          :disabled="busy"
-          @click="submitGrant"
-        >
-          {{ busy ? "提交中…" : "确认增额" }}
-        </button>
+        <header class="quota-panel-header">
+          <div>
+            <span class="admin-section-kicker">审计增额</span>
+            <h2>为{{ selectedAccountName }}增额</h2>
+          </div>
+          <button
+            class="secondary-button quota-close-button"
+            type="button"
+            @click="clearSelectedAccount"
+          >
+            关闭
+          </button>
+        </header>
+
+        <div class="quota-selected-summary">
+          <div>
+            <span>当前可用额度</span>
+            <strong>{{ formatUSD(selected.available_micro_usd) }}</strong>
+          </div>
+          <div>
+            <span>已授予总额</span>
+            <strong>
+              {{ formatUSD(selected.eligible_granted_micro_usd) }}
+            </strong>
+          </div>
+          <div>
+            <span>当前状态</span>
+            <strong>{{ accountStatusLabel(selected.status) }}</strong>
+          </div>
+        </div>
+
+        <div class="quota-grant-form">
+          <label class="quota-field quota-amount-field">
+            增额数量
+            <div class="quota-input-with-suffix">
+              <input
+                v-model.number="amountMicroUSD"
+                type="number"
+                min="1"
+                step="1"
+                inputmode="numeric"
+                aria-label="增额数量"
+              />
+              <span>USD_MICRO</span>
+            </div>
+            <small>折合 {{ amountPreview }}；300000 = $0.3000。</small>
+          </label>
+          <label class="quota-field quota-reason-field">
+            增额原因
+            <input
+              v-model="reason"
+              type="text"
+              maxlength="200"
+              autocomplete="off"
+              placeholder="填写增额原因"
+              aria-label="增额原因"
+            />
+            <small>原因会写入审计流水，请勿填写密码或其他敏感信息。</small>
+          </label>
+          <label class="quota-field quota-expiry-field">
+            可选有效期
+            <input
+              v-model="expiresAt"
+              type="datetime-local"
+              :min="minimumExpiryLocal"
+              aria-label="增额有效期"
+            />
+            <small>留空表示长期有效；未使用部分到期后不再可用。</small>
+          </label>
+          <div class="quota-form-actions">
+            <button
+              class="secondary-button"
+              type="button"
+              :disabled="busy"
+              @click="clearSelectedAccount"
+            >
+              取消
+            </button>
+            <button
+              class="primary-button"
+              type="button"
+              :disabled="busy"
+              @click="submitGrant"
+            >
+              {{ busy ? "提交中…" : "确认增额" }}
+            </button>
+          </div>
+        </div>
       </section>
     </template>
   </main>
