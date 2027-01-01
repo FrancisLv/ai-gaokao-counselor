@@ -33,6 +33,8 @@ type userQuotaHTTPView struct {
 	Available       bool   `json:"available"`
 	State           string `json:"state"`
 	Currency        string `json:"currency"`
+	TotalAmount     string `json:"total_amount"`
+	UsedAmount      string `json:"used_amount"`
 	RemainingAmount string `json:"remaining_amount"`
 	UsedPercent     int    `json:"used_percent"`
 	Message         string `json:"message"`
@@ -391,11 +393,24 @@ func userQuotaView(reply *llmgwv1.PrincipalBudgetReply) userQuotaHTTPView {
 	if availableMicroUSD < 0 {
 		availableMicroUSD = 0
 	}
+	totalMicroUSD := reply.GetEligibleGrantedMicroUsd()
+	if totalMicroUSD < 0 {
+		totalMicroUSD = 0
+	}
+	usedMicroUSD := totalMicroUSD - availableMicroUSD
+	if usedMicroUSD < 0 {
+		usedMicroUSD = 0
+	}
+	if usedMicroUSD > totalMicroUSD {
+		usedMicroUSD = totalMicroUSD
+	}
 	view := userQuotaHTTPView{
 		Available: availableMicroUSD > 0 &&
 			reply.GetStatus() != "BUDGET_OVERRUN",
 		State:           "AVAILABLE",
 		Currency:        "USD",
+		TotalAmount:     formatUSDMicroAmount(totalMicroUSD),
+		UsedAmount:      formatUSDMicroAmount(usedMicroUSD),
 		RemainingAmount: formatUSDMicroAmount(availableMicroUSD),
 		Message:         "AI 服务额度可用",
 	}
@@ -406,10 +421,8 @@ func userQuotaView(reply *llmgwv1.PrincipalBudgetReply) userQuotaHTTPView {
 		view.State = "EXHAUSTED"
 		view.Message = "AI 服务额度已用完。当前不能发起新的智能问答，请联系管理员增加额度后继续使用；历史报告仍可查看。"
 	}
-	if reply.GetEligibleGrantedMicroUsd() > 0 {
-		used := reply.GetEligibleGrantedMicroUsd() -
-			reply.GetAvailableMicroUsd()
-		view.UsedPercent = int(used * 100 / reply.GetEligibleGrantedMicroUsd())
+	if totalMicroUSD > 0 {
+		view.UsedPercent = int(usedMicroUSD * 100 / totalMicroUSD)
 	}
 	return view
 }

@@ -292,7 +292,10 @@ func TestUserQuotaHTTPUsesAuthenticatedAccountAndHidesInternalCost(t *testing.T)
 	if err := json.Unmarshal(payload, &view); err != nil {
 		t.Fatal(err)
 	}
-	if view["currency"] != "USD" || view["remaining_amount"] != "0.299" {
+	if view["currency"] != "USD" ||
+		view["total_amount"] != "0.30" ||
+		view["used_amount"] != "0.001" ||
+		view["remaining_amount"] != "0.299" {
 		t.Fatalf("用户额度展示字段 = %v", view)
 	}
 }

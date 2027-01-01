@@ -123,11 +123,11 @@ function applyExamContext(value: Account): void {
     .filter((subject) => SECOND_SUBJECTS.includes(subject));
 }
 
-function formatQuotaAmount(value: AccountQuotaView): string {
-  if (value.currency === "USD") {
-    return `$${value.remaining_amount}`;
+function formatQuotaAmount(amount: string, currency: string): string {
+  if (currency === "USD") {
+    return `$${amount}`;
   }
-  return `${value.remaining_amount} ${value.currency}`;
+  return `${amount} ${currency}`;
 }
 
 function toggleSecondSubject(subject: string): void {
@@ -360,17 +360,50 @@ async function updateGlobalHealth(
               class="settings-card account-card-wide"
               id="account-quota"
             >
-              <h2>AI 服务额度</h2>
-              <p class="settings-description">{{ quota.message }}</p>
-              <div class="button-row">
+              <div class="account-quota-heading">
+                <h2>AI 服务额度</h2>
                 <span
                   class="session-badge"
                   :data-state="quota.state"
                 >
-                  {{ quota.available ? "额度可用" : quota.state === "EXHAUSTED" ? "额度已用完" : "额度受限" }}
+                  {{
+                    quota.available
+                      ? "额度可用"
+                      : quota.state === "EXHAUSTED"
+                        ? "额度已用完"
+                        : "额度受限"
+                  }}
                 </span>
-                <span>剩余额度 {{ formatQuotaAmount(quota) }}</span>
-                <span>已使用 {{ quota.used_percent }}%</span>
+              </div>
+              <p class="settings-description">{{ quota.message }}</p>
+              <div
+                class="account-quota-progress"
+                role="progressbar"
+                aria-label="AI 服务额度使用率"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuenow="quota.used_percent"
+              >
+                <span
+                  :data-state="quota.state"
+                  :style="{
+                    width: `${Math.min(100, Math.max(0, quota.used_percent))}%`,
+                  }"
+                >
+                </span>
+              </div>
+              <div class="account-quota-caption">
+                <span>
+                  已使用
+                  {{ formatQuotaAmount(quota.used_amount, quota.currency) }}
+                  /
+                  {{ formatQuotaAmount(quota.total_amount, quota.currency) }}
+                  （已使用 {{ quota.used_percent }}%）
+                </span>
+                <strong>
+                  剩余
+                  {{ formatQuotaAmount(quota.remaining_amount, quota.currency) }}
+                </strong>
               </div>
             </article>
 

@@ -37,8 +37,10 @@ describe("account settings", () => {
             available: true,
             state: "AVAILABLE",
             currency: "USD",
-            remaining_amount: "0.30",
-            used_percent: 0,
+            total_amount: "0.30",
+            used_amount: "0.024742",
+            remaining_amount: "0.275258",
+            used_percent: 8,
             message: "AI 服务额度可用",
           });
         }
@@ -50,8 +52,15 @@ describe("account settings", () => {
     await flushPromises();
 
     const quotaCard = wrapper.get("#account-quota");
-    expect(quotaCard.text()).toContain("剩余额度 $0.30");
-    expect(quotaCard.text()).toContain("已使用 0%");
+    expect(quotaCard.text()).toContain("已使用");
+    expect(quotaCard.text()).toContain("$0.024742");
+    expect(quotaCard.text()).toContain("$0.30");
+    expect(quotaCard.text()).toContain("已使用 8%");
+    expect(quotaCard.text()).toContain("剩余");
+    expect(quotaCard.text()).toContain("$0.275258");
+    const progress = quotaCard.get('[role="progressbar"]');
+    expect(progress.attributes("aria-valuenow")).toBe("8");
+    expect(progress.get("span").attributes("style")).toContain("width: 8%");
     wrapper.unmount();
   });
 
