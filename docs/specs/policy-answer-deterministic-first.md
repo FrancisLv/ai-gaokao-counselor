@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r2 机械硬门禁通过，人工审阅发现的范围、重复、文案与顺序问题已按 54 条复核收口；离线回归通过，待新真实批次验证，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r6 机械硬门禁通过，人工复核发现的重复、例外表达、学校规则完整性与澄清文案问题已在 `0c6e15e` 修复；待新真实批次 r7 验证，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -313,6 +313,32 @@ r2 人工审阅进一步发现 `ri-009` 的模型上下文包含第一章总则�
 真实评测执行器还会把澄清 interrupt 的用户问题文案写入 outcome answer，使中文
 审阅稿能够展示第 5、31、32、33 条实际澄清提示。所有改动通过离线全量测试，
 但没有改变 r2 不可变证据；仍需新真实批次完成最终签核。
+
+### 11.1 r6 人工复核与修复
+
+v0.3.2 r6 以 54/54 通过机械硬门禁，但人工复核发现 5 类仍会被机械门禁漏过的
+用户可见问题：
+
+- `ri-052`：摘要已经回答外语单科和两类色觉限制，后续 `FACT` 块又完整重复；
+- `ri-058`：残留裸“依据”、重复句号，没有直接回答“有没有例外”；
+- `ri-004`：事实 ID 全部引用，但同一事实中的第十四条第 1、5、6、7 条仍遗漏；
+- `ri-036/037`：多专业组澄清错误归因为“问题中提到了多个专业组”，未说明
+  应选择选项或补充专业组代码；
+- `ri-007`：检索不可用摘要与 limitation 重复。
+
+提交 `0c6e15e` 完成以下修复：
+
+- 政策块按共享事实 ID 与内容相似度去重；摘要只保留未被后续事实块覆盖的句子；
+- 清理裸“依据”和连续标点；对明确询问“有没有例外”的回答改写为直接表达
+  “有例外：……不在此限制范围内；除此之外……”；
+- 学校级规则枚举保留模型摘要，并按原文来源顺序输出同一批绑定事实的完整正文，
+  普通与 durable 路径共享；
+- 多专业组澄清统一说明“从下方选项中选择一个，或补充专业组代码”；
+- `POLICY_RETRIEVAL_UNAVAILABLE` 不再重复追加 limitation；
+- 使用 r6 持久化模型响应离线回放验证 `ri-004/052/058`，并补充普通、durable
+  与 PostgreSQL 集成回归。
+
+r6 证据保持不变；代码修复仍需新真实批次 r7 和人工签核，目标 STAGING 未激活。
 
 ## 12. 非目标
 

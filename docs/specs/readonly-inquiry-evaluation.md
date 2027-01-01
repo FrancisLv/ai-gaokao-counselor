@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r6 机械硬门禁通过（54/54、64 attempts、`1,092,690 CNY_MICRO`），`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；待 Francis 逐条审阅 r6 中文审阅稿，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r6 机械硬门禁通过，人工复核发现 5 项回答重复、格式、规则完整性和澄清文案问题并已在 `0c6e15e` 修复；离线与真实样本回放通过，待新真实批次 r7 验证，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -242,6 +242,19 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
   - 证据位于 `data/eval/readonly-inquiry-20270101-v032-real-r6/`。r6 结束后
     已恢复紧急停止并关闭隔离网关；目标 STAGING 保持未激活，必须由 Francis
     审阅新的 `real-model-review-zh.md` 后再做发布签核。
+- r6 人工复核发现 `ri-052` 重复政策块、`ri-058` 裸“依据”/重复句号及例外表达
+  不直接、`ri-004` 遗漏第十四条部分编号子项、`ri-036/037` 澄清归因错误与
+  `ri-007` 降级文案重复。以上问题已在提交 `0c6e15e` 修复：
+  - 政策摘要与后续 `FACT` 块按事实引用和内容相似度去重；
+  - 清理裸“依据”和连续标点，并对明确“有没有例外”的问法直接重组为
+    “有例外：……不在此限制范围内；除此之外……”；
+  - 学校级规则回答保留模型摘要，按原文来源顺序回填同一批已绑定事实的完整
+    正文，普通与 durable 路径一致；
+  - 多专业组澄清统一引导用户从选项选择或补充专业组代码；检索不可用不再重复
+    追加 limitation。
+- 修复后使用 r6 已保存的真实模型响应离线回放，`ri-004/052/058` 输出均达到
+  预期；r6 证据保持不可变。新真实批次 r7 仍需独立预算授权，通过后方可进入
+  人工签核。
 
 ## 1. 目标与边界
 
