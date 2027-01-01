@@ -21788,3 +21788,50 @@ workflow，验证真实数据库迁移、租约、幂等、预算、Agent 恢复
 - Python：`make py-check py-test` 841 项通过，51 项按设计跳过；
 - 前端：36 个测试文件、309 项通过；`npm run build` 通过；
 - Compose 配置与新环境变量已同步；未调用真实付费模型。
+
+## 641. 重新部署用户额度与运行时韧性并完成部署后自验
+
+**日期与范围**：2027-01-01。在分支
+`codex/runtime-resilience-budget-guard`（实现提交 `020c512`，部署前预算状态修复
+`24ba485`）重新部署本地验收栈，并完成部署后自验；不调用真实付费模型，不修改
+active release。
+
+### 部署
+
+- 部署前备份验收数据库
+  `ai_gaokao_spec135_acceptance_20261225` 至
+  `/private/tmp/ai-gaokao-runtime-resilience-predeploy-20270101.dump`（约 511 MB）；
+- 部署前备份相关 launchd plist 至
+  `/private/tmp/ai-gaokao-runtime-resilience-plists-20270101/`；
+- 对验收数据库执行迁移 162、163，确认账号额度、不可变授予账本、全站日预算、
+  运行时控制和审计表均已建立，紧急停止初始为关闭；
+- 启动专用 Redis（`ai-gaokao-counselor-redis`，`127.0.0.1:6379`）并确认 `PONG`；
+- 更新 Gateway、Orchestrator 与 LLM Gateway 的 launchd 环境配置，包括全站日预算、
+  初始免费额度、共享限流、并发闸门、退避与熔断配置；
+- 重建并恢复全部服务；Gateway、Orchestrator、LLM Gateway、Algo、Frontend、
+  Redis、Grafana、Prometheus 与 Jaeger 均正常监听。
+
+### 自验结果
+
+- 未登录访问 `/v1/account/quota` 返回 `401`；认证模式返回
+  `mfaRequired=false`；`/account.html` 与 `/admin/quota.html` 均返回 `200`；
+- 使用临时用户验证注册后自动获得 `300000 USD_MICRO` 初始免费额度；管理员通过
+  预算控制接口增额 `50000 USD_MICRO` 后，总额度为 `350000 USD_MICRO`，账本分别
+  记录 `INITIAL_FREE` 与 `ADMIN_GRANT`；
+- 通过临时管理员验证平台预算查询与紧急停止开启／恢复流程，确认控制接口和审计
+  记录可用；
+- 对登录端点连续发送 31 次无效请求，得到 `30 × 401 + 1 × 429`；Prometheus 收到
+  `gateway_rate_limit_rejections_total{endpoint_class="AUTH",reason="RATE_LIMITED"}=1`；
+- Grafana Dashboard `ai-gaokao-runtime-reliability` 加载版本 21，共 24 个面板，
+  包含全站日预算、账号额度、Gateway 限流与模型运行时闸门；
+- 自验发现全站日周期首次尚未产生调用时管理接口返回空预算状态，已在 `24ba485`
+  修复为默认 `ACTIVE`，重建并重启 LLM Gateway 后复核通过；
+- 清理本次自验创建的临时用户、临时管理员、额度账本、会话与
+  `/private/tmp/ai-gaokao-runtime-*` 临时密码／Cookie／响应文件；恢复被临时占用
+  的邀请码，并确认紧急停止为关闭、无临时员工关联；
+- 最终复核 Gateway、Frontend、Grafana、Prometheus 与 Jaeger 均返回 `200`。
+
+### 结论
+
+部署后自验通过；未触发真实付费模型调用，active release 未变化。`#178` 与父票
+`#174` 保留打开状态，等待 Francis 使用自己的账号与管理员账号完成最终人工验收。
