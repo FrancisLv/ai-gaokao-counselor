@@ -1095,6 +1095,298 @@ class ReportExplanationFailureTests(
 class PolicyAnswerFailureTests(
     unittest.IsolatedAsyncioTestCase
 ):
+    async def test_personal_eligibility_answer_starts_with_candidate_identity(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        evidence = _fixture_result(
+            dataset,
+            "ri-009-policy-personal-eligibility",
+        ).evidence[0]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            async def answer(self, request):
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "北京工业大学北京-都柏林国际学院"
+                                "只录取有该学院专业志愿的考生，无该"
+                                "学院专业志愿者不予调剂；该学院录取"
+                                "考生的外语单科高考成绩不得低于"
+                                "110分（满分150分）。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "北京工业大学 203专业组"
+                                "（院校代码 112002700）"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        outcome = await PolicyAnswerAgent(
+            Model(),
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-personal-eligibility",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text=(
+                "我能不能报考北京工业大学 203 专业组？"
+                "招生章程有哪些资格限制？"
+            ),
+            resolution=replace(
+                _policy_resolution(
+                    school_id="30",
+                    personal_eligibility=True,
+                ),
+                resolved_university_name="北京工业大学",
+                resolved_university_code="112002700",
+                resolved_major_group="203",
+            ),
+            school_name="北京工业大学",
+        )
+
+        answer = outcome.payload["answer"]
+        self.assertTrue(
+            answer.startswith(
+                "北京工业大学 203专业组（院校代码 112002700）"
+            ),
+            answer,
+        )
+        self.assertIn("外语单科高考成绩不得低于110分", answer)
+        self.assertIn(
+            "HANDOFF_ELIGIBILITY_CHECK",
+            [
+                action["kind"]
+                for action in outcome.payload[
+                    "suggested_actions"
+                ]
+            ],
+        )
+
+    async def test_policy_summary_does_not_repeat_following_fact_sentence(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        evidence = _fixture_result(
+            dataset,
+            "ri-010-policy-general-rules-auto-scope",
+        ).evidence[0]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            async def answer(self, request):
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "北京工业大学录取体检标准执行"
+                                "国家相关体检工作指导意见，并对"
+                                "部分专业（类）设色盲、色弱限报要求。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "录取的体检标准执行国家相关体检工作"
+                                "指导意见。根据专业（类）特点，土木"
+                                "工程、土木类、计算机科学与技术、"
+                                "信息安全、物联网工程等专业色盲考生"
+                                "限报。建筑学、城乡规划、设计学类、"
+                                "美术学类等专业色盲、色弱考生限报。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        outcome = await PolicyAnswerAgent(
+            Model(),
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-health-standard",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text=(
+                "北京工业大学招生章程对录取体检标准"
+                "有什么规定？"
+            ),
+            resolution=replace(
+                _policy_resolution(school_id="30"),
+                resolved_university_name="北京工业大学",
+                policy_scope_kind="TARGETED_POLICY",
+                deterministic_policy_scope="TARGETED_POLICY",
+                policy_scope_decision_source="DETERMINISTIC",
+            ),
+            school_name="北京工业大学",
+        )
+
+        answer = outcome.payload["answer"]
+        self.assertEqual(outcome.payload["answer_mode"], "LLM_ASSISTED")
+        self.assertEqual(
+            answer.count(
+                "体检标准执行国家相关体检工作指导意见"
+            ),
+            1,
+        )
+        self.assertIn("计算机科学与技术", answer)
+        self.assertIn("色盲、色弱考生限报", answer)
+
+    async def test_named_major_answer_focuses_each_requested_constraint(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        evidence = _fixture_result(
+            dataset,
+            "ri-056-policy-bju-computer-color-language",
+        ).evidence[0]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            async def answer(self, request):
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "根据专业（类）特点，土木工程、"
+                                "土木类、智能建造、建筑环境与能源"
+                                "应用工程（建环和信计双学士学位）、"
+                                "材料类、交通运输类、生物医学工程、"
+                                "生物技术、计算机科学与技术、"
+                                "信息安全、物联网工程等专业色盲"
+                                "考生限报。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "英语专业只招收英语考生，其它专业"
+                                "不限考生语种，入学后公共外语只"
+                                "开设英语。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        outcome = await PolicyAnswerAgent(
+            Model(),
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-named-major",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text=(
+                "北京工业大学计算机科学与技术专业色盲能报吗？"
+                "外语语种有要求吗？"
+            ),
+            resolution=replace(
+                _policy_resolution(school_id="30"),
+                resolved_university_name="北京工业大学",
+                policy_scope_kind="NAMED_MAJOR",
+                deterministic_policy_scope="NAMED_MAJOR",
+                policy_scope_decision_source="DETERMINISTIC",
+            ),
+            school_name="北京工业大学",
+        )
+
+        answer = outcome.payload["answer"]
+        self.assertEqual(
+            outcome.payload["answer_mode"],
+            "LLM_ASSISTED",
+        )
+        self.assertIn(
+            "计算机科学与技术专业色盲考生限报",
+            answer,
+        )
+        self.assertIn(
+            "计算机科学与技术专业不限考生语种",
+            answer,
+        )
+        self.assertNotIn("土木工程", answer)
+        self.assertNotIn("英语专业只招收英语考生", answer)
+
     async def test_school_wide_answer_completes_missing_numbered_rules(
         self,
     ):

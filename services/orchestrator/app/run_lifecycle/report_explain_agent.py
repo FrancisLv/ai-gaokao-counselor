@@ -306,6 +306,10 @@ _POLICY_EXCEPTION_STATEMENT_PATTERN = re.compile(
     r"除(?P<exceptions>[^。\n]+?)外，"
     r"其余(?P<remainder>专业均不接收[^。\n]+)[。]?"
 )
+_POLICY_GENERAL_LANGUAGE_RULE_PATTERN = re.compile(
+    r"英语专业只(?:招收|招)英语考生[，,]?\s*"
+    r"(?:其它|其他)专业不限考生语种"
+)
 _POLICY_BLOCK_SENTENCE_SPLIT_PATTERN = re.compile(
     r"(?<=[。！？])\s*|\n+"
 )
@@ -8362,7 +8366,10 @@ def _deduplicate_policy_model_blocks(
             for fact_id in earlier_fact_ids
             if fact_id.startswith("policy.evidence.")
         }
-        if not policy_fact_ids or not earlier_text:
+        if not earlier_text or (
+            earlier_fact_ids
+            and not policy_fact_ids
+        ):
             index += 1
             continue
 
@@ -8377,7 +8384,10 @@ def _deduplicate_policy_model_blocks(
             )
             if (
                 later.get("kind") != "FACT"
-                or not shared_fact_ids
+                or (
+                    earlier_fact_ids
+                    and not shared_fact_ids
+                )
             ):
                 later_index += 1
                 continue
@@ -8439,9 +8449,97 @@ def _deduplicate_policy_model_blocks(
                 )))
                 deduplicated.pop(later_index)
                 continue
+
+            later_sentences = [
+                sentence.strip()
+                for sentence in (
+                    _POLICY_BLOCK_SENTENCE_SPLIT_PATTERN.split(
+                        later_text
+                    )
+                )
+                if sentence.strip()
+            ]
+            later_kept = [
+                sentence
+                for sentence in later_sentences
+                if not any(
+                    _policy_sentence_covered_by_text(
+                        sentence,
+                        str(
+                            previous.get("text") or ""
+                        ),
+                    )
+                    for previous in deduplicated[:later_index]
+                )
+            ]
+            if later_kept and len(later_kept) < len(
+                later_sentences
+            ):
+                later["text"] = "\n".join(later_kept)
+            elif not later_kept:
+                deduplicated.pop(later_index)
+                continue
             later_index += 1
         index += 1
     return deduplicated
+
+
+def _policy_sentence_covered_by_text(
+    sentence: str,
+    container: str,
+) -> bool:
+    sentence_text = _normalized_policy_model_text(
+        sentence
+    ).replace("的", "")
+    container_text = _normalized_policy_model_text(
+        container
+    ).replace("的", "")
+    if len(sentence_text) < 8 or not container_text:
+        return False
+    if sentence_text in container_text:
+        return True
+    sentence_bigrams = {
+        sentence_text[index:index + 2]
+        for index in range(len(sentence_text) - 1)
+    }
+    container_bigrams = {
+        container_text[index:index + 2]
+        for index in range(len(container_text) - 1)
+    }
+    if not sentence_bigrams:
+        return False
+    return (
+        len(sentence_bigrams & container_bigrams)
+        / len(sentence_bigrams)
+        >= 0.9
+    )
+
+
+def _order_policy_identity_blocks(
+    blocks: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    copied = [dict(block) for block in blocks]
+    if any(
+        block.get("kind") != "FACT"
+        for block in copied
+    ):
+        return copied
+    identity_blocks = [
+        block
+        for block in copied
+        if "candidate.policy.identity"
+        in _string_tuple(block.get("fact_refs"))
+    ]
+    if not identity_blocks:
+        return copied
+    return [
+        *identity_blocks,
+        *[
+            block
+            for block in copied
+            if block not in identity_blocks
+        ],
+    ]
 
 
 def _render_model_answer(
@@ -8682,12 +8780,24 @@ def _render_model_answer(
                 "evidence_ids": evidence_ids,
             }
         )
+    if require_policy_evidence:
+        corpus_units = tuple(
+            str(block.get("text") or "")
+            for block in blocks
+        )
+        for block in blocks:
+            block["text"] = _focus_policy_named_major_answer(
+                str(block.get("text") or ""),
+                question_text=question_text,
+                corpus_units=corpus_units,
+            )
     if not has_summary and not (
         allow_fact_only_policy_answer and bool(blocks)
     ):
         raise ReportExplainRejected("MODEL_SUMMARY_REQUIRED")
     if require_policy_evidence and tier_skeleton is None:
         blocks = _deduplicate_policy_model_blocks(blocks)
+        blocks = _order_policy_identity_blocks(blocks)
     if required_policy_fact_ids:
         rendered_policy_fact_ids = {
             str(fact_id)
@@ -10105,6 +10215,54 @@ def _clarify_policy_exception_answer(
         replace,
         text,
     )
+
+
+def _focus_policy_named_major_answer(
+    text: str,
+    *,
+    question_text: str,
+    corpus_units: Sequence[str] = (),
+) -> str:
+    major_names = _policy_named_query_majors(
+        question_text,
+        corpus_units=(corpus_units or (text,)),
+    )
+    if len(major_names) != 1:
+        return text
+    major_name = major_names[0]
+    requested_groups = policy_constraint_groups(
+        question_text
+    )
+    if not requested_groups:
+        return text
+
+    changed = False
+    parts: list[str] = []
+    for match in _POLICY_SENTENCE_PATTERN.finditer(text):
+        sentence = match.group(0)
+        focused = _policy_focus_named_major_excerpt(
+            sentence,
+            major_name=major_name,
+        )
+        if focused != sentence and major_name in sentence:
+            sentence = focused
+            changed = True
+        if (
+            "language" in requested_groups
+            and major_name != "英语"
+            and _POLICY_GENERAL_LANGUAGE_RULE_PATTERN.search(
+                sentence
+            )
+        ):
+            sentence = (
+                _POLICY_GENERAL_LANGUAGE_RULE_PATTERN.sub(
+                    f"{major_name}专业不限考生语种",
+                    sentence,
+                )
+            )
+            changed = True
+        parts.append(sentence)
+    return "".join(parts) if changed else text
 
 
 def _normalized_policy_model_text(text: str) -> str:
