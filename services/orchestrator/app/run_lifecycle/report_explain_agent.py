@@ -248,6 +248,7 @@ _POLICY_GENERIC_MAJOR_PREFIXES = (
     "专业",
     "组内",
     "同一",
+    "部分",
     "具体",
     "目标",
     "上述",
@@ -263,12 +264,16 @@ _POLICY_GENERIC_MAJOR_PREFIXES = (
 )
 _POLICY_NAMED_MAJOR_LEADING_PARTICLES = (
     "除了",
+    "并对",
+    "并且",
     "包括",
     "包含",
     "对于",
     "关于",
     "以及",
     "或者",
+    "且",
+    "并",
     "除",
     "和",
     "及",
@@ -323,6 +328,7 @@ _POLICY_MODEL_FACT_LEAD_IN_PATTERN = re.compile(
     r"^\s*(?:"
     r"(?:根据|依据|来源|摘自|如|其中)"
     r"(?:同一章程|同一来源|本章程|招生章程)?|"
+    r"同一政策依据显示|同一政策依据|"
     r"同一来源还说明|同一章程还规定|"
     r"同一来源规定|同一章程规定|此外|同时"
     r")\s*[：，,、；;\s]*"
@@ -8004,7 +8010,10 @@ def _bind_policy_model_fact_blocks(
             assigned.add(fact_id)
             continue
         if fact_id in assigned:
-            changed = True
+            # 同一事实可以支撑多个不同的聚焦要求（例如色觉与语种）。
+            # 仅按完整文本去重，不能因为事实已被前一块引用就把后续
+            # 独立内容静默删除；是否允许保留仍由后续声明门禁裁决。
+            blocks.append(block)
             continue
         assigned.add(fact_id)
         blocks.append(

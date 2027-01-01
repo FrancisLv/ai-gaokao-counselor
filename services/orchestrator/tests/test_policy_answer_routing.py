@@ -535,6 +535,109 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
         self.assertNotIn("听力受限", text)
         self.assertNotIn("口吃", text)
 
+    def test_generic_partial_major_summary_is_not_scope_expansion(
+        self,
+    ):
+        fact = ReportOverviewFact(
+            fact_id="policy.evidence.bju.source",
+            text=(
+                "北京工业大学录取的体检标准执行国家相关"
+                "体检工作指导意见。"
+                "根据专业（类）特点，计算机科学与技术、"
+                "信息安全等专业色盲考生限报；建筑学、"
+                "城乡规划等专业色盲、色弱考生限报。"
+            ),
+        )
+        bundle = ReportFactBundle(
+            facts=(fact,),
+            citations=(),
+            forbidden_names=(),
+        )
+        draft = ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                ReportAnswerBlockDraft(
+                    kind="SUMMARY",
+                    text=(
+                        "北京工业大学录取体检标准执行国家相关"
+                        "体检工作指导意见，并对部分专业（类）"
+                        "设色盲、色弱限报要求。"
+                    ),
+                ),
+                ReportAnswerBlockDraft(
+                    kind="FACT",
+                    text=fact.text,
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+        )
+
+        result = _render_model_answer(
+            draft=draft,
+            fact_bundle=bundle,
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            require_policy_evidence=True,
+            allow_fact_only_policy_answer=True,
+            remove_classification_labels=True,
+        )
+
+        self.assertEqual(result["status"], "ANSWERED")
+        self.assertIn("部分专业", result["answer"])
+        self.assertIn("体检标准", result["answer"])
+
+    def test_second_focused_claim_from_same_fact_is_kept(self):
+        fact = ReportOverviewFact(
+            fact_id="policy.evidence.bju.source",
+            text=(
+                "根据专业（类）特点，计算机科学与技术等专业"
+                "色盲考生限报。英语专业只招收英语考生，"
+                "其它专业不限考生语种，入学后公共外语只"
+                "开设英语。"
+            ),
+        )
+        bundle = ReportFactBundle(
+            facts=(fact,),
+            citations=(),
+            forbidden_names=(),
+        )
+        draft = ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                ReportAnswerBlockDraft(
+                    kind="FACT",
+                    text=(
+                        f"根据 [[fact:{fact.fact_id}]]，"
+                        "计算机科学与技术专业色盲考生限报。"
+                    ),
+                ),
+                ReportAnswerBlockDraft(
+                    kind="FACT",
+                    text=(
+                        "同一政策依据显示，英语专业只招收"
+                        "英语考生，其它专业不限考生语种，"
+                        "入学后公共外语只开设英语。"
+                    ),
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+        )
+
+        result = _render_model_answer(
+            draft=draft,
+            fact_bundle=bundle,
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            require_policy_evidence=True,
+            allow_fact_only_policy_answer=True,
+            remove_classification_labels=True,
+        )
+
+        self.assertIn("计算机科学与技术", result["answer"])
+        self.assertIn("不限考生语种", result["answer"])
+
     def test_policy_render_removes_internal_labels_and_ellipsis(
         self,
     ):
