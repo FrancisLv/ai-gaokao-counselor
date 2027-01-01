@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import os
 from typing import TypedDict
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from langgraph.graph import END, StateGraph
@@ -854,11 +856,15 @@ class AgentCheckpointTests(RunLifecyclePostgresTest):
                 lease_epoch=0,
             )
         )
-        lifecycle_c = RunLifecycle(
-            self.dsn,
-            worker_owner="worker-c",
-            lease_duration=timedelta(seconds=30),
-        )
+        with patch.dict(
+            os.environ,
+            {"ORCHESTRATOR_MAX_ACTIVE_RUNS": "2"},
+        ):
+            lifecycle_c = RunLifecycle(
+                self.dsn,
+                worker_owner="worker-c",
+                lease_duration=timedelta(seconds=30),
+            )
         self.addAsyncCleanup(lifecycle_c.close)
         conn = await lifecycle_c._connect(autocommit=True)
         try:

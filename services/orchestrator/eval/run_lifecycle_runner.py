@@ -283,7 +283,7 @@ def build_case_outcome(
         result_kind=result_kind,
         result_version=result_version,
         run_id=str(view.run_id),
-        provider_cost_micro_usd=provider_cost,
+        provider_cost_micro_cny=provider_cost,
         report_text=report_text,
         candidate_keys=candidate_keys,
         claims=claims,

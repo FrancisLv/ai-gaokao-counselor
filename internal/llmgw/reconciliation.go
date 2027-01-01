@@ -48,7 +48,7 @@ type ReconciliationResult struct {
 	BudgetStatus  string
 	InputTokens   int64
 	OutputTokens  int64
-	CostMicroUSD  int64
+	CostMicroCNY  int64
 }
 
 type Reconciler struct {
@@ -147,7 +147,7 @@ func (r *Reconciler) Reconcile(
 		outcome       string
 		inputTokens   *int64
 		outputTokens  *int64
-		costMicroUSD  *int64
+		costMicroCNY  *int64
 		attemptState  string
 		logicalState  string
 		budgetState   string
@@ -188,7 +188,7 @@ func (r *Reconciler) Reconcile(
 		}
 		inputTokens = &request.InputTokens
 		outputTokens = &request.OutputTokens
-		costMicroUSD = &actualCost
+		costMicroCNY = &actualCost
 		attemptError = nil
 		if actualCost > row.logicalReservedCost || actualTokens > row.logicalReservedTok {
 			outcome = string(ReconciliationCharged) + "_OVERRUN"
@@ -219,9 +219,9 @@ func (r *Reconciler) Reconcile(
 			ctx,
 			llmgwdb.ReleaseBudgetForReconciliationParams{
 				ProviderTokensReserved: row.logicalReservedTok,
-				CostReservedMicroUsd:   row.logicalReservedCost,
+				CostReservedMicroCny:   row.logicalReservedCost,
 				ProviderTokensSettled:  valueOrZero(inputTokens) + valueOrZero(outputTokens),
-				CostSettledMicroUsd:    valueOrZero(costMicroUSD),
+				CostSettledMicroCny:    valueOrZero(costMicroCNY),
 				UpdatedAt:              databaseTimestamp(reconciledAt),
 				Column6:                databaseUUID(row.budgetScopeID),
 			},
@@ -241,7 +241,7 @@ func (r *Reconciler) Reconcile(
 			tx,
 			row.logicalCallPK,
 			row.logicalReservedCost,
-			valueOrZero(costMicroUSD),
+			valueOrZero(costMicroCNY),
 			reconciledAt,
 		); err != nil {
 			return ReconciliationResult{}, err
@@ -281,7 +281,7 @@ func (r *Reconciler) Reconcile(
 			Status:       attemptState,
 			InputTokens:  nullableInt8(inputTokens),
 			OutputTokens: nullableInt8(outputTokens),
-			CostMicroUsd: nullableInt8(costMicroUSD),
+			CostMicroCny: nullableInt8(costMicroCNY),
 			ErrorCode:    databaseText(valueOrEmpty(attemptError)),
 			Column6:      databaseUUID(request.AttemptID),
 		},
@@ -304,7 +304,7 @@ func (r *Reconciler) Reconcile(
 			Status:             logicalState,
 			ActualInputTokens:  nullableInt8(inputTokens),
 			ActualOutputTokens: nullableInt8(outputTokens),
-			ActualCostMicroUsd: nullableInt8(costMicroUSD),
+			ActualCostMicroCny: nullableInt8(costMicroCNY),
 			ErrorReason:        databaseText(logicalError),
 			CompletedAt:        nullableTimestamp(completedAt),
 			UpdatedAt:          databaseTimestamp(reconciledAt),
@@ -333,10 +333,10 @@ func (r *Reconciler) Reconcile(
 			PreviousAttemptStatus:        row.attemptStatus,
 			Column6:                      nullableText(row.attemptErrorCode),
 			PreviousReservedTokens:       row.attemptReservedTok,
-			PreviousReservedCostMicroUsd: row.attemptReservedCost,
+			PreviousReservedCostMicroCny: row.attemptReservedCost,
 			InputTokens:                  nullableInt8(inputTokens),
 			OutputTokens:                 nullableInt8(outputTokens),
-			CostMicroUsd:                 nullableInt8(costMicroUSD),
+			CostMicroCny:                 nullableInt8(costMicroCNY),
 			EvidenceRef:                  strings.TrimSpace(request.EvidenceRef),
 			ReconciledAt:                 databaseTimestamp(reconciledAt),
 		},
@@ -356,7 +356,7 @@ func (r *Reconciler) Reconcile(
 		BudgetStatus:  budgetState,
 		InputTokens:   valueOrZero(inputTokens),
 		OutputTokens:  valueOrZero(outputTokens),
-		CostMicroUSD:  valueOrZero(costMicroUSD),
+		CostMicroCNY:  valueOrZero(costMicroCNY),
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return ReconciliationResult{}, newStableError(
@@ -364,13 +364,13 @@ func (r *Reconciler) Reconcile(
 		)
 	}
 	if r.metrics != nil {
-		if result.CostMicroUSD > 0 {
+		if result.CostMicroCNY > 0 {
 			r.metrics.LLMProviderCost(
 				ctx,
 				row.logicalRole,
 				row.modelID,
 				row.provider,
-				result.CostMicroUSD,
+				result.CostMicroCNY,
 			)
 		}
 		r.metrics.LLMProviderTokenUsage(
@@ -487,7 +487,7 @@ func loadExistingReconciliation(
 
 	inputTokens := int8Pointer(result.InputTokens)
 	outputTokens := int8Pointer(result.OutputTokens)
-	costMicroUSD := int8Pointer(result.CostMicroUsd)
+	costMicroCNY := int8Pointer(result.CostMicroCny)
 	matches := result.EvidenceRef == strings.TrimSpace(request.EvidenceRef)
 	switch request.Outcome {
 	case ReconciliationCharged:
@@ -498,7 +498,7 @@ func loadExistingReconciliation(
 	case ReconciliationNoCharge:
 		matches = matches &&
 			result.Outcome == "NO_CHARGE" &&
-			inputTokens == nil && outputTokens == nil && costMicroUSD == nil
+			inputTokens == nil && outputTokens == nil && costMicroCNY == nil
 	}
 	if !matches {
 		return ReconciliationResult{}, false, newStableError(
@@ -516,7 +516,7 @@ func loadExistingReconciliation(
 		BudgetStatus:  row.budgetStatus,
 		InputTokens:   valueOrZero(inputTokens),
 		OutputTokens:  valueOrZero(outputTokens),
-		CostMicroUSD:  valueOrZero(costMicroUSD),
+		CostMicroCNY:  valueOrZero(costMicroCNY),
 	}, true, nil
 }
 

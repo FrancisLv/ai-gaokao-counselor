@@ -150,7 +150,7 @@ func (s *Service) reserveCall(
 	}
 	affected, err := queries.ReserveBudget(ctx, llmgwdb.ReserveBudgetParams{
 		ProviderTokensReserved: reservedTokens,
-		CostReservedMicroUsd:   reservedCost,
+		CostReservedMicroCny:   reservedCost,
 		Column3:                databaseUUID(budgetScopeID),
 	})
 	if err != nil {
@@ -196,7 +196,7 @@ func (s *Service) reserveCall(
 		DataClassification:     req.DataClassification,
 		ReservedInputTokens:    inputBound,
 		ReservedOutputTokens:   outputBound,
-		ReservedCostMicroUsd:   reservedCost,
+		ReservedCostMicroCny:   reservedCost,
 		ReservedProviderTokens: databaseInt8(reservedTokens),
 		PromptTemplateKey:      databaseText(prompt.key),
 		PromptTemplateVersion:  databaseText(prompt.version),
@@ -228,7 +228,7 @@ func (s *Service) reserveCall(
 		ModelID:              prepared.selected.modelID,
 		Provider:             prepared.selected.provider,
 		ReservedTokens:       attemptTokens,
-		ReservedCostMicroUsd: firstAttemptCost,
+		ReservedCostMicroCny: firstAttemptCost,
 		StartedAt:            databaseTimestamp(prepared.attemptStartedAt),
 	}); err != nil {
 		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "创建供应商 attempt 失败")
@@ -265,7 +265,7 @@ func (s *Service) startAttempt(
 		ModelID:              model.modelID,
 		Provider:             model.provider,
 		ReservedTokens:       attemptTokens,
-		ReservedCostMicroUsd: attemptCost,
+		ReservedCostMicroCny: attemptCost,
 		StartedAt:            databaseTimestamp(startedAt),
 	}); err != nil {
 		return newStableError(codes.Internal, 500, "INTERNAL", "创建供应商 attempt 失败")

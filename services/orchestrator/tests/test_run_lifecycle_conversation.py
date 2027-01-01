@@ -987,7 +987,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 run_id=submission.run_id,
             )
             self.assertIsNotNone(view.report_explanation)
-            self.assertTrue(view.report_explanation.degraded)
+            self.assertTrue(
+                view.report_explanation.degraded,
+                view.report_explanation,
+            )
             self.assertEqual(
                 view.report_explanation.degradation_reason,
                 expected_reason,
@@ -1384,7 +1387,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="forced-policy-question",
         )
         await lifecycle.run_due_work_once()
@@ -1788,13 +1794,6 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                                 "[[fact:candidate.1001.03.probability]]。"
                             ),
                         ),
-                        ReportAnswerBlockDraft(
-                            kind="REASON",
-                            text=(
-                                "章程相关要求："
-                                "[[fact:policy.evidence.evidence-mixed-148.source]]"
-                            ),
-                        ),
                     ),
                     limitations=(),
                     suggested_followups=(),
@@ -1859,9 +1858,246 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         kinds = {block.kind for block in explanation.blocks}
         self.assertIn("REPORT_EXPLANATION", kinds)
         self.assertIn("POLICY_EXPLANATION", kinds)
+        policy_blocks = [
+            block
+            for block in explanation.blocks
+            if block.kind == "POLICY_EXPLANATION"
+        ]
+        self.assertEqual(len(policy_blocks), 1)
+        self.assertEqual(
+            policy_blocks[0].answer_mode,
+            "DETERMINISTIC",
+        )
+        self.assertFalse(explanation.degraded)
         self.assertIn("策略分档：冲", explanation.answer)
         self.assertIn("色盲考生不得录取到计算机科学与技术专业", explanation.answer)
         self.assertEqual(len(retriever.queries), 1)
+        self.assertEqual(len(model.answer_requests), 1)
+        self.assertNotIn(
+            "policy.evidence.",
+            model.answer_requests[0].facts_json,
+        )
+
+    async def test_mixed_complex_policy_block_uses_llm_assisted_mode(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+
+        release_id = await self.seed_release()
+        retriever = ScriptedPolicyRetriever(
+            result=PolicyRetrievalResult(
+                status="FOUND",
+                release_id=release_id,
+                evidence=(
+                    policy_evidence(
+                        evidence_id="evidence-mixed-complex",
+                        release_id=release_id,
+                        excerpt="该专业组不设专业级差。",
+                    ),
+                ),
+                diagnostics=PolicyRetrievalDiagnostics(),
+            )
+        )
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "[[fact:candidate.1001.03.identity]]属于"
+                                "[[fact:candidate.1001.03.tier]]。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="REASON",
+                            text=(
+                                "政策说明："
+                                "[[fact:policy.evidence."
+                                "evidence-mixed-complex.source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="mixed-complex-worker",
+            report_explanation_model=model,
+            policy_retriever=retriever,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-mixed-complex",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-mixed-complex",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-mixed-complex",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
+            idempotency_key="mixed-complex",
+        )
+        await lifecycle.run_due_work_once()
+        view = await lifecycle.GetRun(
+            principal_id="principal-mixed-complex",
+            run_id=submission.run_id,
+        )
+        explanation = view.report_explanation
+
+        self.assertIsNotNone(explanation)
+        self.assertFalse(explanation.degraded)
+        policy_block = next(
+            block
+            for block in explanation.blocks
+            if block.kind == "POLICY_EXPLANATION"
+        )
+        self.assertEqual(
+            policy_block.answer_mode,
+            "LLM_ASSISTED",
+        )
+        self.assertIn(
+            "policy.evidence.",
+            model.answer_requests[0].facts_json,
+        )
+
+    async def test_mixed_policy_model_failure_records_fallback_mode(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+
+        release_id = await self.seed_release()
+        retriever = ScriptedPolicyRetriever(
+            result=PolicyRetrievalResult(
+                status="FOUND",
+                release_id=release_id,
+                evidence=(
+                    policy_evidence(
+                        evidence_id="evidence-mixed-fallback",
+                        release_id=release_id,
+                        excerpt="色盲考生不得录取到计算机科学与技术专业。",
+                    ),
+                ),
+                diagnostics=PolicyRetrievalDiagnostics(),
+            )
+        )
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportExplainUnavailable(
+                    "MODEL_CALLS_DISABLED"
+                ),
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="mixed-policy-fallback-worker",
+            report_explanation_model=model,
+            policy_retriever=retriever,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-mixed-policy-fallback",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-mixed-policy-fallback",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-mixed-policy-fallback",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
+            idempotency_key="mixed-policy-fallback",
+        )
+        await lifecycle.run_due_work_once()
+        view = await lifecycle.GetRun(
+            principal_id="principal-mixed-policy-fallback",
+            run_id=submission.run_id,
+        )
+        explanation = view.report_explanation
+
+        self.assertIsNotNone(explanation)
+        self.assertTrue(explanation.degraded)
+        self.assertEqual(
+            explanation.degradation_reason,
+            "MODEL_CALLS_DISABLED",
+        )
+        policy_block = next(
+            block
+            for block in explanation.blocks
+            if block.kind == "POLICY_EXPLANATION"
+        )
+        self.assertEqual(
+            policy_block.answer_mode,
+            "DETERMINISTIC_FALLBACK",
+        )
+        self.assertIn(
+            "色盲考生不得录取到计算机科学与技术专业",
+            explanation.answer,
+        )
 
     async def test_mixed_policy_no_evidence_still_returns_report_block(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
@@ -1919,6 +2155,15 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertIn("POLICY_EXPLANATION", kinds)
         self.assertIn("策略分档：冲", explanation.answer)
         self.assertIn("不能据此认为没有限制", explanation.answer)
+        policy_block = next(
+            block
+            for block in explanation.blocks
+            if block.kind == "POLICY_EXPLANATION"
+        )
+        self.assertEqual(
+            policy_block.answer_mode,
+            "DETERMINISTIC",
+        )
         self.assertEqual(len(retriever.queries), 1)
 
     async def test_ambiguous_candidate_mixed_uses_interrupt_then_resumes(self):
@@ -2264,9 +2509,8 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                         ReportAnswerBlockDraft(
                             kind="SUMMARY",
                             text=(
-                                "[[fact:candidate.1001.03.identity]]的"
-                                "章程要求：[[fact:policy.evidence."
-                                "evidence-duplicate-policy.source]]"
+                                "[[fact:candidate.1001.03.identity]]属于"
+                                "[[fact:candidate.1001.03.tier]]。"
                             ),
                         ),
                     ),
@@ -2321,6 +2565,15 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertIn(
             "色盲考生不得录取到计算机科学与技术专业",
             explanation.answer,
+        )
+        policy_block = next(
+            block
+            for block in explanation.blocks
+            if block.kind == "POLICY_EXPLANATION"
+        )
+        self.assertEqual(
+            policy_block.answer_mode,
+            "DETERMINISTIC",
         )
 
     async def test_policy_model_failure_returns_deterministic_clause_excerpt(
@@ -2424,10 +2677,22 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             "evidence-deterministic-excerpt",
             explanation.answer,
         )
-        self.assertEqual(len(explanation.citations), 1)
-        self.assertEqual(
-            explanation.citations[0].evidence_id,
+        self.assertEqual(len(explanation.citations), 2)
+        self.assertIn(
             "evidence-deterministic-excerpt",
+            {
+                citation.evidence_id
+                for citation in explanation.citations
+            },
+        )
+        policy_block = next(
+            block
+            for block in explanation.blocks
+            if block.kind == "POLICY_EXPLANATION"
+        )
+        self.assertEqual(
+            policy_block.answer_mode,
+            "DETERMINISTIC",
         )
 
     async def test_policy_retrieval_survives_planner_unavailable(
@@ -2584,7 +2849,16 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             explanation.answer,
         )
         self.assertIn("中南大学2025年招生章程", explanation.answer)
-        self.assertEqual(len(explanation.citations), 1)
+        self.assertEqual(len(explanation.citations), 2)
+        policy_block = next(
+            block
+            for block in explanation.blocks
+            if block.kind == "POLICY_EXPLANATION"
+        )
+        self.assertEqual(
+            policy_block.answer_mode,
+            "DETERMINISTIC",
+        )
 
     async def test_policy_answer_cannot_reclassify_advisory_as_hard_requirement(
         self,
@@ -2672,7 +2946,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="policy-classification-question",
         )
         await lifecycle.run_due_work_once()
@@ -2689,7 +2966,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             explanation.degradation_reason,
             "MODEL_OUTPUT_POLICY_CLASSIFICATION",
         )
-        self.assertIn("资格风险提醒", explanation.answer)
+        self.assertNotIn("资格风险提醒", explanation.answer)
         self.assertIn("建议慎重填报", explanation.answer)
         self.assertNotIn("属于硬性资格要求", explanation.answer)
 
@@ -2778,7 +3055,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile,
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="policy-hard-supported-question",
         )
         await lifecycle.run_due_work_once()
@@ -2881,7 +3161,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile,
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="policy-no-restriction-question",
         )
         await lifecycle.run_due_work_once()
@@ -2985,7 +3268,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="policy-injection-only-question",
         )
         await lifecycle.run_due_work_once()
@@ -3094,7 +3380,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="policy-scope-expansion-question",
         )
         await lifecycle.run_due_work_once()
@@ -3199,7 +3488,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="policy-cross-school-question",
         )
         await lifecycle.run_due_work_once()
@@ -3306,7 +3598,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="policy-personal-boundary-question",
         )
         await lifecycle.run_due_work_once()
@@ -3417,7 +3712,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时有哪些资格限制？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释有哪些资格限制？"
+            ),
             idempotency_key="policy-formal-eligibility-question",
         )
         await lifecycle.run_due_work_once()
@@ -3960,7 +4258,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时调剂规则是什么？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释调剂规则是什么？"
+            ),
             idempotency_key="policy-historical-question",
         )
         await lifecycle.run_due_work_once()
@@ -4250,7 +4551,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
             profile=self.profile(),
             parent_result_version=parent_result_version,
-            message_text="为什么中南大学03专业组属于冲档，同时调剂规则是什么？",
+            message_text=(
+                "为什么中南大学03专业组属于冲档，"
+                "同时请解释调剂规则是什么？"
+            ),
             idempotency_key="policy-injection-question",
         )
         await lifecycle.run_due_work_once()
@@ -4332,7 +4636,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                     suggested_followups=(),
                 ),
                 "POLICY_ANSWER_STATUS_INVALID",
-                False,
+                True,
             ),
         )
         for index, (
@@ -4382,7 +4686,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 session_id=parent.session_id,
                 profile=self.profile(),
                 parent_result_version=parent_result_version,
-                message_text="为什么中南大学03专业组属于冲档，同时调剂规则是什么？",
+                message_text=(
+                    "为什么中南大学03专业组属于冲档，"
+                    "同时请解释调剂规则是什么？"
+                ),
                 idempotency_key=f"policy-citation-{case_name}",
             )
             await lifecycle.run_due_work_once()
@@ -4410,10 +4717,13 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 ),
                 case_name,
             )
-            self.assertEqual(len(explanation.citations), 1, case_name)
-            self.assertEqual(
-                explanation.citations[0].evidence_id,
+            cited_evidence = {
+                citation.evidence_id
+                for citation in explanation.citations
+            }
+            self.assertIn(
                 "evidence-cited-policy",
+                cited_evidence,
                 case_name,
             )
             self.assertIn(
@@ -5946,7 +6256,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         )
         cases = (
             (
-                "MODEL_OUTPUT_CONTAINS_DIGITS",
+                "",
                 "该专业组录取概率为 34%。",
             ),
             (
@@ -6012,17 +6322,31 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 run_id=submission.run_id,
             )
             self.assertIsNotNone(view.report_explanation)
-            self.assertTrue(view.report_explanation.degraded)
-            self.assertEqual(
-                view.report_explanation.degradation_reason,
-                expected_reason,
-            )
+            if expected_reason:
+                self.assertTrue(
+                    view.report_explanation.degraded,
+                    view.report_explanation,
+                )
+                self.assertEqual(
+                    view.report_explanation.degradation_reason,
+                    expected_reason,
+                )
+            else:
+                self.assertFalse(
+                    view.report_explanation.degraded,
+                    view.report_explanation,
+                )
+                self.assertEqual(
+                    view.report_explanation.degradation_reason,
+                    "",
+                )
+                self.assertIn(
+                    "34%",
+                    view.report_explanation.answer,
+                )
             self.assertEqual(
                 len(model.answer_requests),
-                2
-                if expected_reason
-                == "MODEL_OUTPUT_CONTAINS_DIGITS"
-                else 1,
+                1,
             )
 
     async def test_explain_agent_returns_valid_clarification_without_tool(self):
@@ -6535,7 +6859,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 ),
             ),
             (
-                "MODEL_OUTPUT_CONTAINS_DIGITS",
+                "",
                 legal_plans,
                 (
                     ReportAnswerDraft(
@@ -6623,11 +6947,22 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 run_id=submission.run_id,
             )
             self.assertIsNotNone(view.report_explanation)
-            self.assertTrue(view.report_explanation.degraded)
-            self.assertEqual(
-                view.report_explanation.degradation_reason,
-                expected_reason,
-            )
+            if expected_reason:
+                self.assertTrue(view.report_explanation.degraded)
+                self.assertEqual(
+                    view.report_explanation.degradation_reason,
+                    expected_reason,
+                )
+            else:
+                self.assertFalse(view.report_explanation.degraded)
+                self.assertEqual(
+                    view.report_explanation.degradation_reason,
+                    "",
+                )
+                self.assertIn(
+                    "1 个院校专业组",
+                    view.report_explanation.answer,
+                )
 
     async def test_explain_agent_rejects_sql_and_mutation_claims(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand

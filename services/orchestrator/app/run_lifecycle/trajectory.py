@@ -397,7 +397,7 @@ def _normalized_usage(usage: Mapping[str, Any] | None) -> dict[str, int]:
         "input_tokens",
         "output_tokens",
         "tokens",
-        "provider_cost_micro_usd",
+        "provider_cost_micro_cny",
         "queue_ms",
         "active_execution_ms",
         "latency_ms",

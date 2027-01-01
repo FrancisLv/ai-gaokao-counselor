@@ -44,9 +44,9 @@ const maxProviderAttempts int32 = 2
 type Option func(*Service)
 
 type BudgetPolicy struct {
-	GlobalDailyLimitMicroUSD   int64
+	GlobalDailyLimitMicroCNY   int64
 	BillingTimezone            string
-	DefaultFreeAccountMicroUSD int64
+	DefaultFreeAccountMicroCNY int64
 	UnlimitedLocal             bool
 }
 
@@ -135,7 +135,7 @@ func NewService(pool *pgxpool.Pool, provider Provider, opts ...Option) *Service 
 		newID:    uuid.NewString,
 		budget: BudgetPolicy{
 			BillingTimezone:            "Asia/Shanghai",
-			DefaultFreeAccountMicroUSD: 300000,
+			DefaultFreeAccountMicroCNY: 3_000_000,
 			UnlimitedLocal:             true,
 		},
 		retryBaseDelay:   100 * time.Millisecond,

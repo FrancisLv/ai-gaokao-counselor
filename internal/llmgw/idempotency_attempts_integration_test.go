@@ -68,7 +68,7 @@ func TestRetryablePrimaryFailureFallsBackAndReplaysBothAttempts(t *testing.T) {
 	}
 	if first.GetUsage().GetInputTokens() != 10 ||
 		first.GetUsage().GetOutputTokens() != 5 ||
-		first.GetCostDetail().GetActualMicroUsd() != 40 {
+		first.GetCostDetail().GetActualMicroCny() != 40 {
 		t.Fatalf("最终 usage/cost = %+v", first.GetCostDetail())
 	}
 	if len(first.GetAttempts()) != 2 {
@@ -81,14 +81,14 @@ func TestRetryablePrimaryFailureFallsBackAndReplaysBothAttempts(t *testing.T) {
 		primary.GetStatus() != "FAILED_NO_CHARGE" ||
 		primary.GetErrorCode() != llmgw.ReasonProviderRateLimited ||
 		primary.GetProviderRequestId() != "provider-rate-limited" ||
-		primary.GetCostMicroUsd() != 0 {
+		primary.GetCostMicroCny() != 0 {
 		t.Fatalf("主模型 attempt = %+v", primary)
 	}
 	if fallback.GetAttemptId() == "" ||
 		fallback.GetModelId() != fixture.fallback ||
 		fallback.GetStatus() != "SUCCEEDED" ||
 		fallback.GetProviderRequestId() != "provider-fallback" ||
-		fallback.GetCostMicroUsd() != 40 {
+		fallback.GetCostMicroCny() != 40 {
 		t.Fatalf("备用模型 attempt = %+v", fallback)
 	}
 	calls := provider.callsSnapshot()
@@ -113,7 +113,7 @@ func TestRetryablePrimaryFailureFallsBackAndReplaysBothAttempts(t *testing.T) {
 		replayed.GetAttempts()[0].GetAttemptId() != primary.GetAttemptId() ||
 		replayed.GetAttempts()[1].GetAttemptId() != fallback.GetAttemptId() ||
 		replayed.GetModel() != fixture.fallback ||
-		replayed.GetCostDetail().GetActualMicroUsd() != 40 {
+		replayed.GetCostDetail().GetActualMicroCny() != 40 {
 		t.Fatalf("重放账本身份 = %+v", replayed)
 	}
 
@@ -127,7 +127,7 @@ func TestRetryablePrimaryFailureFallsBackAndReplaysBothAttempts(t *testing.T) {
 	rows, err := fixture.pool.Query(context.Background(), `
 		SELECT attempt_no, attempt_id::text, model_id, status,
 		       provider_request_id, input_tokens, output_tokens,
-		       cost_micro_usd, error_code,
+		       cost_micro_cny, error_code,
 		       started_at IS NOT NULL, finished_at IS NOT NULL
 		FROM llm_provider_attempt
 		WHERE logical_call_pk = (
@@ -249,7 +249,7 @@ func TestNonRetryableProviderFailuresDoNotUseFallback(t *testing.T) {
 				       attempt.status,
 				       attempt.error_code,
 				       call.status,
-				       budget.cost_reserved_micro_usd,
+				       budget.cost_reserved_micro_cny,
 				       budget.provider_tokens_reserved
 				FROM llm_logical_call call
 				JOIN llm_budget_scope budget
@@ -387,7 +387,7 @@ func TestRetryableFailuresStopAtTwoAttemptsAndReleaseReservation(t *testing.T) {
 		SELECT count(*),
 		       count(*) FILTER (WHERE attempt.status = 'FAILED_NO_CHARGE'),
 		       min(call.status),
-		       min(budget.cost_reserved_micro_usd),
+		       min(budget.cost_reserved_micro_cny),
 		       min(budget.provider_tokens_reserved)
 		FROM llm_logical_call call
 		JOIN llm_budget_scope budget
@@ -491,7 +491,7 @@ func TestConcurrentSameLogicalCallUsesPostgresArbitration(t *testing.T) {
 	if err := fixture.pool.QueryRow(context.Background(), `
 		SELECT count(DISTINCT call.logical_call_pk),
 		       count(attempt.attempt_id),
-		       min(budget.cost_settled_micro_usd)
+		       min(budget.cost_settled_micro_cny)
 		FROM llm_logical_call call
 		JOIN llm_budget_scope budget
 		  ON budget.budget_scope_id = call.budget_scope_id

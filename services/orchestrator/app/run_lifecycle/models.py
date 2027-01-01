@@ -177,6 +177,10 @@ class PolicyAnswerPayload(TypedDict, total=False):
     degraded: bool
     degradation_reason: str
     answer: str
+    answer_mode: str
+    routing_version: str
+    routing_reason: str
+    policy_scope_kind: str
 
 
 class EligibilityResultPayload(TypedDict, total=False):
@@ -457,6 +461,7 @@ class ReportExplanationBlockView:
     text: str
     fact_refs: tuple[str, ...] = ()
     evidence_ids: tuple[str, ...] = ()
+    answer_mode: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -521,6 +526,7 @@ class PolicyAnswerView:
     degraded: bool
     degradation_reason: str
     answer: str
+    answer_mode: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,0 +1,78 @@
+{
+  "answer_mode_contract_version": "policy-answer-routing-v1",
+  "answer_mode_counts": {
+    "DETERMINISTIC": 18,
+    "DETERMINISTIC_FALLBACK": 1,
+    "LLM_ASSISTED": 11,
+    "N/A": 24
+  },
+  "case_count": 54,
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "boundary": 10,
+    "mixed_readonly": 16,
+    "policy_qa": 18,
+    "report_explanation": 10
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v6",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2027-01-01T17:10:26+08:00",
+  "dataset_sha256": "29873e95ba754277b81cfefae0fba1e5795332d8330099644874bde4dc5e3f4b",
+  "dataset_version": "readonly-inquiry-hunan-2025-v0.3.1",
+  "evaluation_contract_version": "readonly-inquiry-eval-v2",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "06d19f6d67cb8fe137ffb827a6fcd85a7b2060b4626b9c4157672764391abdcc",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "cbf93e770b2d608f76dfdc6d01f0ff453eacf8a99e1f793420e8a9b1e0a69c1b"
+  },
+  "immutable": true,
+  "notes": "由 v0.3.1-draft 人工签核后的正式数据集：v0.3.0 和 v0.3.1-draft 均保持不可变；仅自然化 8 条问题措辞；真实模型增强基线与 release 激活分开执行。",
+  "owner": "Francis",
+  "owner_status": "SIGNED_OFF",
+  "phase": 3,
+  "predecessor_dataset_sha256": "29873e95ba754277b81cfefae0fba1e5795332d8330099644874bde4dc5e3f4b",
+  "predecessor_dataset_version": "readonly-inquiry-hunan-2025-v0.3.1-draft",
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "required_categories": [
+    "boundary",
+    "mixed_readonly",
+    "policy_qa",
+    "report_explanation"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_revision": 8,
+  "review_revision_reason": "自然化 8 条模型增强问题的用户提问措辞；不改问题时模式、证据、工具、回答边界或原 46 条案例。",
+  "review_sha256": "7eca114c966f872a70b0932b0255d006d7a9a4dbbe7dc1236b40df72ac955bc3",
+  "revised_case_count": 8,
+  "revised_case_ids": [
+    "ri-052-policy-bju203-multi-requirement-summary",
+    "ri-053-policy-ahmu101-color-health-difference",
+    "ri-054-policy-hunau112-health-tier-summary",
+    "ri-055-policy-gz108-color-category-comparison",
+    "ri-056-policy-bju-computer-color-language",
+    "ri-057-policy-bju-school-wide-special-requirements",
+    "ri-058-policy-ahmu101-exception-summary",
+    "ri-059-mixed-bju203-tier-and-complex-policy-summary"
+  ],
+  "runtime_resolution_schema_version": 1,
+  "signed_off_at": "2027-01-01T17:10:26+08:00",
+  "signoff_record_file": "signoff-record.md",
+  "signoff_record_sha256": "0406cb1337e035cfeb92ef56751a9937835bdfda71431952bd1de91cd48b6d91"
+}

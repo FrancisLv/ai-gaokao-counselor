@@ -14,7 +14,7 @@ import (
 const finishRetryableAttempt = `-- name: FinishRetryableAttempt :execrows
 UPDATE llm_provider_attempt
 SET status = 'FAILED_NO_CHARGE',
-    cost_micro_usd = 0,
+    cost_micro_cny = 0,
     provider_request_id = NULLIF($1, ''),
     error_code = $2,
     finished_at = $3
@@ -90,7 +90,7 @@ INSERT INTO llm_provider_attempt (
     provider,
     status,
     reserved_tokens,
-    reserved_cost_micro_usd,
+    reserved_cost_micro_cny,
     started_at
 )
 VALUES (
@@ -115,7 +115,7 @@ type InsertAttemptParams struct {
 	ModelID              string
 	Provider             string
 	ReservedTokens       int64
-	ReservedCostMicroUsd int64
+	ReservedCostMicroCny int64
 	StartedAt            pgtype.Timestamptz
 }
 
@@ -128,7 +128,7 @@ func (q *Queries) InsertAttempt(ctx context.Context, arg InsertAttemptParams) er
 		arg.ModelID,
 		arg.Provider,
 		arg.ReservedTokens,
-		arg.ReservedCostMicroUsd,
+		arg.ReservedCostMicroCny,
 		arg.StartedAt,
 	)
 	return err
@@ -161,7 +161,7 @@ INSERT INTO llm_provider_attempt (
     provider,
     status,
     reserved_tokens,
-    reserved_cost_micro_usd,
+    reserved_cost_micro_cny,
     started_at
 )
 VALUES (
@@ -185,7 +185,7 @@ type InsertFirstAttemptParams struct {
 	ModelID              string
 	Provider             string
 	ReservedTokens       int64
-	ReservedCostMicroUsd int64
+	ReservedCostMicroCny int64
 	StartedAt            pgtype.Timestamptz
 }
 
@@ -197,7 +197,7 @@ func (q *Queries) InsertFirstAttempt(ctx context.Context, arg InsertFirstAttempt
 		arg.ModelID,
 		arg.Provider,
 		arg.ReservedTokens,
-		arg.ReservedCostMicroUsd,
+		arg.ReservedCostMicroCny,
 		arg.StartedAt,
 	)
 	return err
@@ -222,7 +222,7 @@ INSERT INTO llm_logical_call (
     data_classification,
     reserved_input_tokens,
     reserved_output_tokens,
-    reserved_cost_micro_usd,
+    reserved_cost_micro_cny,
     reserved_provider_tokens,
     prompt_template_key,
     prompt_template_version,
@@ -277,7 +277,7 @@ type InsertLogicalCallParams struct {
 	DataClassification     string
 	ReservedInputTokens    int64
 	ReservedOutputTokens   int64
-	ReservedCostMicroUsd   int64
+	ReservedCostMicroCny   int64
 	ReservedProviderTokens pgtype.Int8
 	PromptTemplateKey      pgtype.Text
 	PromptTemplateVersion  pgtype.Text
@@ -305,7 +305,7 @@ func (q *Queries) InsertLogicalCall(ctx context.Context, arg InsertLogicalCallPa
 		arg.DataClassification,
 		arg.ReservedInputTokens,
 		arg.ReservedOutputTokens,
-		arg.ReservedCostMicroUsd,
+		arg.ReservedCostMicroCny,
 		arg.ReservedProviderTokens,
 		arg.PromptTemplateKey,
 		arg.PromptTemplateVersion,
@@ -320,19 +320,19 @@ func (q *Queries) InsertLogicalCall(ctx context.Context, arg InsertLogicalCallPa
 const reserveBudget = `-- name: ReserveBudget :execrows
 UPDATE llm_budget_scope
 SET provider_tokens_reserved = provider_tokens_reserved + $1,
-    cost_reserved_micro_usd = cost_reserved_micro_usd + $2,
+    cost_reserved_micro_cny = cost_reserved_micro_cny + $2,
     updated_at = NOW()
 WHERE budget_scope_id = $3::uuid
 `
 
 type ReserveBudgetParams struct {
 	ProviderTokensReserved int64
-	CostReservedMicroUsd   int64
+	CostReservedMicroCny   int64
 	Column3                pgtype.UUID
 }
 
 func (q *Queries) ReserveBudget(ctx context.Context, arg ReserveBudgetParams) (int64, error) {
-	result, err := q.db.Exec(ctx, reserveBudget, arg.ProviderTokensReserved, arg.CostReservedMicroUsd, arg.Column3)
+	result, err := q.db.Exec(ctx, reserveBudget, arg.ProviderTokensReserved, arg.CostReservedMicroCny, arg.Column3)
 	if err != nil {
 		return 0, err
 	}

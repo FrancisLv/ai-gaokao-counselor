@@ -507,7 +507,11 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
             pb.GetRunRequest(run_id=str(submitted.run_id)),
             metadata=(("x-principal-id", "principal-report-basis"),),
         )
-        rpc_candidate = reply.formal_result.report.sections[1]
+        rpc_candidate = next(
+            section
+            for section in reply.formal_result.report.sections
+            if section.section_key == "candidate:1001|（203）"
+        )
         self.assertEqual(
             rpc_candidate.section_key,
             "candidate:1001|（203）",
@@ -623,10 +627,10 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         )
         self.assertLessEqual(len(explanation.answer), 250)
         self.assertLessEqual(len(explanation.blocks), 4)
-        self.assertEqual(len(model.answer_requests), 1)
+        self.assertEqual(len(model.answer_requests), 2)
         self.assertEqual(
             model.answer_requests[0].report_explain_contract_version,
-            "report-explain-v2",
+            "report-explain-v3",
         )
 
     async def test_old_report_keeps_original_tier_and_reports_missing_basis(
@@ -782,7 +786,11 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertNotIn("学校综合实力强", explanation.answer)
         self.assertNotIn("分档规则：", explanation.answer)
         self.assertIn("80%保档门槛", explanation.answer)
-        self.assertIn("未达到保档最低2年要求", explanation.answer)
+        self.assertIn(
+            "系统要求至少有2年有效历史相互参考",
+            explanation.answer,
+        )
+        self.assertIn("目前不满足该条件", explanation.answer)
         self.assertIn("历史估计概率99%", explanation.answer)
 
     async def test_tier_explanation_uses_skeleton_when_model_rewrite_fails(
@@ -804,10 +812,17 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         explanation = view.report_explanation
         self.assertIsNotNone(explanation)
         self.assertEqual(explanation.status, "ANSWERED")
-        self.assertFalse(explanation.degraded)
-        self.assertEqual(explanation.degradation_reason, "")
+        self.assertTrue(explanation.degraded)
+        self.assertEqual(
+            explanation.degradation_reason,
+            "MODEL_BUDGET_EXHAUSTED",
+        )
         self.assertIn("80%保档门槛", explanation.answer)
-        self.assertIn("未达到保档最低2年要求", explanation.answer)
+        self.assertIn(
+            "系统要求至少有2年有效历史相互参考",
+            explanation.answer,
+        )
+        self.assertIn("目前不满足该条件", explanation.answer)
         self.assertIn("历史估计概率99%", explanation.answer)
         self.assertIn("不保证录取", explanation.answer)
         self.assertNotIn("本次回答使用安全降级内容", explanation.answer)

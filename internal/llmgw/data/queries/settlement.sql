@@ -7,9 +7,9 @@ FOR UPDATE;
 -- name: SettleBudget :execrows
 UPDATE llm_budget_scope
 SET provider_tokens_reserved = provider_tokens_reserved - $1,
-    cost_reserved_micro_usd = cost_reserved_micro_usd - $2,
+    cost_reserved_micro_cny = cost_reserved_micro_cny - $2,
     provider_tokens_settled = provider_tokens_settled + $3,
-    cost_settled_micro_usd = cost_settled_micro_usd + $4,
+    cost_settled_micro_cny = cost_settled_micro_cny + $4,
     updated_at = $5
 WHERE budget_scope_id = (
     SELECT budget_scope_id
@@ -17,14 +17,14 @@ WHERE budget_scope_id = (
     WHERE logical_call_pk = $6::uuid
 )
   AND provider_tokens_reserved >= $1
-  AND cost_reserved_micro_usd >= $2;
+  AND cost_reserved_micro_cny >= $2;
 
 -- name: MarkAttemptSucceeded :execrows
 UPDATE llm_provider_attempt
 SET status = 'SUCCEEDED',
     input_tokens = $1,
     output_tokens = $2,
-    cost_micro_usd = $3,
+    cost_micro_cny = $3,
     provider_request_id = NULLIF($4, ''),
     error_code = NULL,
     finished_at = $5
@@ -36,7 +36,7 @@ UPDATE llm_provider_attempt
 SET status = 'SUCCEEDED',
     input_tokens = $1,
     output_tokens = $2,
-    cost_micro_usd = $3,
+    cost_micro_cny = $3,
     provider_request_id = NULLIF($4, ''),
     error_code = $5,
     error_detail = $6,
@@ -49,7 +49,7 @@ UPDATE llm_logical_call
 SET status = 'SUCCEEDED',
     actual_input_tokens = $1,
     actual_output_tokens = $2,
-    actual_cost_micro_usd = $3,
+    actual_cost_micro_cny = $3,
     response_payload = $4,
     completed_at = $5,
     updated_at = $5
@@ -61,7 +61,7 @@ UPDATE llm_logical_call
 SET status = 'FAILED',
     actual_input_tokens = $1,
     actual_output_tokens = $2,
-    actual_cost_micro_usd = $3,
+    actual_cost_micro_cny = $3,
     response_payload = NULL,
     error_reason = $4,
     completed_at = $5,
@@ -72,7 +72,7 @@ WHERE logical_call_pk = $6::uuid
 -- name: ReleaseBudgetReservation :execrows
 UPDATE llm_budget_scope
 SET provider_tokens_reserved = provider_tokens_reserved - $1,
-    cost_reserved_micro_usd = cost_reserved_micro_usd - $2,
+    cost_reserved_micro_cny = cost_reserved_micro_cny - $2,
     updated_at = $3
 WHERE budget_scope_id = (
     SELECT budget_scope_id
@@ -80,12 +80,12 @@ WHERE budget_scope_id = (
     WHERE logical_call_pk = $4::uuid
 )
   AND provider_tokens_reserved >= $1
-  AND cost_reserved_micro_usd >= $2;
+  AND cost_reserved_micro_cny >= $2;
 
 -- name: MarkAttemptNoCharge :execrows
 UPDATE llm_provider_attempt
 SET status = 'FAILED_NO_CHARGE',
-    cost_micro_usd = 0,
+    cost_micro_cny = 0,
     provider_request_id = NULLIF($1, ''),
     error_code = $2,
     finished_at = $3
@@ -127,7 +127,7 @@ UPDATE llm_provider_attempt
 SET status = 'PENDING_RECONCILIATION',
     input_tokens = $1,
     output_tokens = $2,
-    cost_micro_usd = $3,
+    cost_micro_cny = $3,
     provider_request_id = NULLIF($4, ''),
     error_code = $5,
     finished_at = $6
@@ -139,7 +139,7 @@ UPDATE llm_logical_call
 SET status = 'BUDGET_OVERRUN',
     actual_input_tokens = $1,
     actual_output_tokens = $2,
-    actual_cost_micro_usd = $3,
+    actual_cost_micro_cny = $3,
     response_payload = NULL,
     error_reason = $4,
     updated_at = $5

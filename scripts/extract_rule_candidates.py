@@ -261,7 +261,7 @@ def create_batch(
         conn.execute(
             """
             INSERT INTO llm_budget_scope (
-                principal_id, session_id, token_limit, cost_limit_micro_usd
+                principal_id, session_id, token_limit, cost_limit_micro_cny
             ) VALUES (%s, %s, 5000000, 50000000)
             """,
             (PRINCIPAL, session_id),

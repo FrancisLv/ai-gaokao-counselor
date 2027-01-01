@@ -298,9 +298,9 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 
 [profile-intake-hunan-2025-v0.1.0](../../data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json) 含 20 个场景、26 个业务轮次及逐轮业务预期，Francis 已于 2026-12-06 签字。字段断言采用 `CONTAINS`，并固定 30 次 provider attempt／10 元人民币上限；`NOT_RUN` 的费用／延迟／错误数保留 null。签字只确认业务预期，不代表真实模型质量已经通过。
 
-授权后的每次评测另存记录：绑定 dataset hash、release、Prompt/Schema、模型及 logical call IDs；对比字段错误、澄清轮数、明确确认后的完成率，记录 fallback、provider attempts、账本 `USD_MICRO` 成本与延迟。超时未知费用保留未知，不能填 0；替身结果与真实结果分开。截至 2026-12-06 已产生真实运行证据，但因最终版本尚未全量复跑，仍不能形成可签字的质量基线。
+授权后的每次评测另存记录：绑定 dataset hash、release、Prompt/Schema、模型及 logical call IDs；对比字段错误、澄清轮数、明确确认后的完成率，记录 fallback、provider attempts、账本 `CNY_MICRO` 成本与延迟。超时未知费用保留未知，不能填 0；替身结果与真实结果分开。截至 2026-12-06 已产生真实运行证据，但因最终版本尚未全量复跑，仍不能形成可签字的质量基线。
 
-2026-12-06 两次授权的真实 DeepSeek 验收累计使用 50 次 provider attempt、128,844 `USD_MICRO`（约 0.99 元），未知费用为 0。第一次 30 次授权完成首轮全量与失败定位；第二次将累计 attempt 上限提高至 100 后，最终 v4 Prompt/Schema 在同一隔离 release 上完成 20/20 全量通过。该结论只覆盖自然语言画像采集与确认，不代表完整资格报告、真实招生材料或公网发布验收。
+2026-12-06 两次授权的真实 DeepSeek 验收（当时账本口径）累计使用 50 次 provider attempt、128,844 `USD_MICRO`（约 0.99 元），未知费用为 0；该历史数字保持原样。第一次 30 次授权完成首轮全量与失败定位；第二次将累计 attempt 上限提高至 100 后，最终 v4 Prompt/Schema 在同一隔离 release 上完成 20/20 全量通过。该结论只覆盖自然语言画像采集与确认，不代表完整资格报告、真实招生材料或公网发布验收。
 
 ## 11. 历史 release 与展示契约
 

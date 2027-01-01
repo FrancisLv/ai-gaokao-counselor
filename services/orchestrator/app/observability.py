@@ -558,6 +558,38 @@ def emit_agent_tool_span(
     )
 
 
+def emit_policy_answer_span(
+    *,
+    start_time_ns: int,
+    attributes: Mapping[str, Any],
+) -> None:
+    """发出无身份、无正文的政策回答模式 Span。"""
+    safe_codes = {
+        "routing_version": "policy-answer-routing-v1",
+        "answer_mode": "UNKNOWN",
+        "policy_scope_kind": "UNKNOWN",
+        "reason_code": "UNKNOWN",
+    }
+    for key in tuple(safe_codes):
+        raw = str(attributes.get(key) or "").strip()
+        if (
+            1 <= len(raw) <= 64
+            and raw.isascii()
+            and all(
+                character.isalnum()
+                or character in {"_", "-", "."}
+                for character in raw
+            )
+        ):
+            safe_codes[key] = raw
+    emit_span(
+        "policy.answer",
+        safe_codes,
+        start_time_ns=start_time_ns,
+        status="SUCCEEDED",
+    )
+
+
 def mark_current_run_attempt_error(reason: str) -> None:
     current = _CURRENT_RUN_ATTEMPT.get()
     if current is None:

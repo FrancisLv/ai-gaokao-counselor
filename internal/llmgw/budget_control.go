@@ -32,7 +32,7 @@ func (s *Service) ListPrincipalBudgetGrants(
 	}
 	limit := normalizedAuditLimit(req.GetLimit())
 	rows, err := s.pool.Query(ctx, `
-		SELECT grant_id::text, principal_id, amount_micro_usd, source,
+		SELECT grant_id::text, principal_id, amount_micro_cny, source,
 		       idempotency_key, expires_at, actor_employee_id::text,
 		       reason, created_at
 		FROM llm_principal_budget_grant
@@ -73,7 +73,7 @@ func (s *Service) ListPrincipalBudgetGrants(
 		record := &llmgwv1.PrincipalBudgetGrantRecord{
 			GrantId:        grantID,
 			PrincipalId:    principalID,
-			AmountMicroUsd: amount,
+			AmountMicroCny: amount,
 			Source:         source,
 			IdempotencyKey: idempotencyKey,
 			CreatedAt:      timestamppb.New(createdAt),
@@ -105,7 +105,7 @@ func (s *Service) UpdatePlatformBudgetLimit(
 	reason := strings.TrimSpace(req.GetReason())
 	idempotencyKey := strings.TrimSpace(req.GetIdempotencyKey())
 	if actor == "" || reason == "" || idempotencyKey == "" ||
-		req.GetLimitMicroUsd() <= 0 {
+		req.GetLimitMicroCny() <= 0 {
 		return nil, invalidBudgetRequest("全站预算上限参数不完整")
 	}
 	if _, err := uuid.Parse(actor); err != nil {
@@ -141,7 +141,7 @@ func (s *Service) UpdatePlatformBudgetLimit(
 		existingReason   string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT previous_limit_micro_usd, new_limit_micro_usd,
+		SELECT previous_limit_micro_cny, new_limit_micro_cny,
 		       actor_employee_id::text, reason
 		FROM llm_platform_budget_limit_audit
 		WHERE idempotency_key = $1
@@ -158,7 +158,7 @@ func (s *Service) UpdatePlatformBudgetLimit(
 		)
 	}
 	if replayed {
-		if existingNew != req.GetLimitMicroUsd() ||
+		if existingNew != req.GetLimitMicroCny() ||
 			existingActor != actor ||
 			existingReason != reason {
 			return nil, newStableError(
@@ -167,10 +167,10 @@ func (s *Service) UpdatePlatformBudgetLimit(
 			)
 		}
 	} else {
-		previousLimit := s.budget.GlobalDailyLimitMicroUSD
+		previousLimit := s.budget.GlobalDailyLimitMicroCNY
 		var storedLimit int64
 		err := tx.QueryRow(ctx, `
-			SELECT limit_micro_usd
+			SELECT limit_micro_cny
 			FROM llm_platform_budget_setting
 			WHERE setting_id = 1
 		`).Scan(&storedLimit)
@@ -184,15 +184,15 @@ func (s *Service) UpdatePlatformBudgetLimit(
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO llm_platform_budget_setting (
-				setting_id, limit_micro_usd,
+				setting_id, limit_micro_cny,
 				updated_by_employee_id, update_reason, updated_at
 			) VALUES (1, $1, $2::uuid, $3, $4)
 			ON CONFLICT (setting_id) DO UPDATE
-			SET limit_micro_usd = EXCLUDED.limit_micro_usd,
+			SET limit_micro_cny = EXCLUDED.limit_micro_cny,
 			    updated_by_employee_id = EXCLUDED.updated_by_employee_id,
 			    update_reason = EXCLUDED.update_reason,
 			    updated_at = EXCLUDED.updated_at
-		`, req.GetLimitMicroUsd(), actor, reason, s.now()); err != nil {
+		`, req.GetLimitMicroCny(), actor, reason, s.now()); err != nil {
 			return nil, newStableError(
 				codes.Internal, 500, "INTERNAL", "保存全站预算上限失败",
 			)
@@ -201,10 +201,10 @@ func (s *Service) UpdatePlatformBudgetLimit(
 		start, _ := platformBudgetPeriod(now, s.budgetLocation())
 		if _, err := tx.Exec(ctx, `
 			UPDATE llm_platform_budget_period
-			SET limit_micro_usd = $2,
+			SET limit_micro_cny = $2,
 			    updated_at = $3
 			WHERE period_start = $1
-		`, start, req.GetLimitMicroUsd(), now); err != nil {
+		`, start, req.GetLimitMicroCny(), now); err != nil {
 			return nil, newStableError(
 				codes.Internal, 500, "INTERNAL", "更新当前全站预算周期失败",
 			)
@@ -212,11 +212,11 @@ func (s *Service) UpdatePlatformBudgetLimit(
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO llm_platform_budget_limit_audit (
 				idempotency_key, period_start,
-				previous_limit_micro_usd, new_limit_micro_usd,
+				previous_limit_micro_cny, new_limit_micro_cny,
 				actor_employee_id, reason, created_at
 			) VALUES ($1, $2, $3, $4, $5::uuid, $6, $7)
 		`, idempotencyKey, start, previousLimit,
-			req.GetLimitMicroUsd(), actor, reason, now); err != nil {
+			req.GetLimitMicroCny(), actor, reason, now); err != nil {
 			return nil, newStableError(
 				codes.Internal, 500, "INTERNAL", "写入全站预算上限审计失败",
 			)
@@ -247,7 +247,7 @@ func (s *Service) ListPlatformBudgetLimitAudits(
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT audit_id::text, idempotency_key, period_start,
-		       previous_limit_micro_usd, new_limit_micro_usd,
+		       previous_limit_micro_cny, new_limit_micro_cny,
 		       actor_employee_id::text, reason, created_at
 		FROM llm_platform_budget_limit_audit
 		ORDER BY created_at DESC, audit_id DESC
@@ -284,8 +284,8 @@ func (s *Service) ListPlatformBudgetLimitAudits(
 			AuditId:               auditID,
 			IdempotencyKey:        idempotencyKey,
 			PeriodStart:           timestamppb.New(periodStart),
-			PreviousLimitMicroUsd: previousLimit,
-			NewLimitMicroUsd:      newLimit,
+			PreviousLimitMicroCny: previousLimit,
+			NewLimitMicroCny:      newLimit,
 			ActorEmployeeId:       actorID,
 			Reason:                reason,
 			CreatedAt:             timestamppb.New(createdAt),

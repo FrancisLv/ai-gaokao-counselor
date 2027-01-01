@@ -206,7 +206,7 @@ func TestRuntimeMetricsUseContractNamesAndBoundedLabels(
 		MetricAgentRecoverySeriesStart,
 		MetricAgentDegraded,
 		MetricLLMProviderAttempts,
-		MetricLLMProviderCostMicroUSD,
+		MetricLLMProviderCostMicroCNY,
 		MetricLLMProviderTokens,
 		MetricLLMBudgetRejections,
 		MetricLLMBudgetRejectionsSeriesStart,

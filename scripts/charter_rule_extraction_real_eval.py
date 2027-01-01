@@ -69,7 +69,6 @@ DEFAULT_PRIMARY_MODEL = "deepseek-flash"
 DEFAULT_PREFILTER_MODEL = "deepseek-flash"
 DEFAULT_PROVIDER_ATTEMPT_LIMIT = 100
 DEFAULT_COST_LIMIT_CNY = 10.0
-DEFAULT_CNY_PER_USD = 7.7
 DEFAULT_TOKEN_LIMIT = 5_000_000
 # extract_source_units/prefilter_source_units send this principal in
 # x-principal-id; the isolated evaluation run must use the same identity.
@@ -155,7 +154,6 @@ _DATASET_GROUPING_CONTRACTS = (
 class RealEvalLimits:
     provider_attempt_limit: int = DEFAULT_PROVIDER_ATTEMPT_LIMIT
     cost_limit_cny: float = DEFAULT_COST_LIMIT_CNY
-    cny_per_usd: float = DEFAULT_CNY_PER_USD
     token_limit: int = DEFAULT_TOKEN_LIMIT
 
     def validate(self) -> None:
@@ -170,24 +168,15 @@ class RealEvalLimits:
             raise ValueError(
                 "CHARTER_RULE_EVAL_REAL_COST_LIMIT_INVALID"
             )
-        if (
-            not math.isfinite(self.cny_per_usd)
-            or self.cny_per_usd <= 0
-        ):
-            raise ValueError(
-                "CHARTER_RULE_EVAL_REAL_EXCHANGE_RATE_INVALID"
-            )
         if self.token_limit <= 0:
             raise ValueError(
                 "CHARTER_RULE_EVAL_REAL_TOKEN_LIMIT_INVALID"
             )
 
     @property
-    def cost_limit_micro_usd(self) -> int:
+    def cost_limit_micro_cny(self) -> int:
         self.validate()
-        return int(
-            self.cost_limit_cny / self.cny_per_usd * 1_000_000
-        )
+        return int(self.cost_limit_cny * 1_000_000)
 
 
 class EvaluationBudgetExceeded(BaseException):
@@ -219,7 +208,7 @@ class RealEvaluationBudgetStop(Exception):
 def evaluate_budget_guard(
     *,
     provider_attempts: int,
-    cost_micro_usd: int,
+    cost_micro_cny: int,
     unknown_cost_count: int,
     max_attempts_per_call: int,
     limits: RealEvalLimits,
@@ -228,7 +217,7 @@ def evaluate_budget_guard(
     stop_reason = ""
     if unknown_cost_count > 0:
         stop_reason = "PARTIAL_UNKNOWN_COST"
-    elif cost_micro_usd >= limits.cost_limit_micro_usd:
+    elif cost_micro_cny >= limits.cost_limit_micro_cny:
         stop_reason = "COST_LIMIT"
     elif (
         provider_attempts + max(1, max_attempts_per_call)
@@ -239,7 +228,7 @@ def evaluate_budget_guard(
         "allowed": not stop_reason,
         "stop_reason": stop_reason,
         "provider_attempts": provider_attempts,
-        "cost_micro_usd": cost_micro_usd,
+        "cost_micro_cny": cost_micro_cny,
         "unknown_cost_count": unknown_cost_count,
     }
 
@@ -791,14 +780,14 @@ class RealEvaluationRuntime:
                 """
                 INSERT INTO llm_budget_scope (
                     principal_id, session_id, token_limit,
-                    cost_limit_micro_usd
+                    cost_limit_micro_cny
                 ) VALUES (%s, %s, %s, %s)
                 """,
                 (
                     REAL_EVAL_PRINCIPAL_ID,
                     self.session_id,
                     self.limits.token_limit,
-                    self.limits.cost_limit_micro_usd,
+                    self.limits.cost_limit_micro_cny,
                 ),
             )
             conn.commit()
@@ -842,10 +831,10 @@ class RealEvaluationRuntime:
                 SELECT
                     COALESCE(SUM(
                         COALESCE(
-                            actual_cost_micro_usd,
-                            reserved_cost_micro_usd
+                            actual_cost_micro_cny,
+                            reserved_cost_micro_cny
                         )
-                    ), 0) AS cost_micro_usd,
+                    ), 0) AS cost_micro_cny,
                     COUNT(*) FILTER (
                         WHERE status = 'PARTIAL_UNKNOWN'
                     ) AS unknown_cost_count,
@@ -880,8 +869,8 @@ class RealEvaluationRuntime:
             "provider_attempts": int(
                 attempts["provider_attempts"] if attempts else 0
             ),
-            "cost_micro_usd": int(
-                cost["cost_micro_usd"] if cost else 0
+            "cost_micro_cny": int(
+                cost["cost_micro_cny"] if cost else 0
             ),
             "unknown_cost_count": int(
                 cost["unknown_cost_count"] if cost else 0
@@ -898,7 +887,7 @@ class RealEvaluationRuntime:
         state = self.budget_state()
         decision = evaluate_budget_guard(
             provider_attempts=state["provider_attempts"],
-            cost_micro_usd=state["cost_micro_usd"],
+            cost_micro_cny=state["cost_micro_cny"],
             unknown_cost_count=state["unknown_cost_count"],
             max_attempts_per_call=self._max_attempts_per_call(),
             limits=self.limits,
@@ -916,14 +905,8 @@ class RealEvaluationRuntime:
                 self.limits.provider_attempt_limit
             ),
             "cost_limit_cny": self.limits.cost_limit_cny,
-            "cny_per_usd": self.limits.cny_per_usd,
-            "cost_limit_micro_usd": self.limits.cost_limit_micro_usd,
-            "cost_cny_at_acceptance_rate": round(
-                state["cost_micro_usd"]
-                / 1_000_000
-                * self.limits.cny_per_usd,
-                4,
-            ),
+            "cost_limit_micro_cny": self.limits.cost_limit_micro_cny,
+            "cost_cny": round(state["cost_micro_cny"] / 1_000_000, 4),
             "token_limit": self.limits.token_limit,
         }
 
@@ -1049,8 +1032,8 @@ def run_real_evaluation(
             and bool(budget["observed_models"])
             and budget["provider_attempts"]
             <= limits.provider_attempt_limit
-            and budget["cost_micro_usd"]
-            <= limits.cost_limit_micro_usd
+            and budget["cost_micro_cny"]
+            <= limits.cost_limit_micro_cny
         )
         report.update(
             {

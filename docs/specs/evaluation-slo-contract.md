@@ -97,7 +97,7 @@ EndToEndCase
     excluded_candidate_keys
     required_claim_types
     forbidden_text_patterns
-    max_provider_cost_micro_usd
+    max_provider_cost_micro_cny
   tags
   criticality
 ```
@@ -289,7 +289,7 @@ P99 输入要求：
 | 主动执行硬超时 | 所有 run ≤ 600000ms |
 | P99 回归 | 相对基线不得增加超过 10% |
 | 单 session token | 所有用例 ≤ 50000 |
-| 单 session 成本 | 所有用例 ≤ 150000 USD_MICRO |
+| 单 session 成本 | 所有用例 ≤ 1,023,000 CNY_MICRO（旧 `$0.15` 按迁移口径换算） |
 | 预算违规次数 | 0 |
 | 首事件延迟 | 记录但作为 L2 体验指标，不作为安全门禁 |
 
@@ -403,7 +403,7 @@ EvalThresholds
   run_sample_count_min: 100
   run_active_execution_max_ms: 600000
   session_token_count_max: 50000
-  session_cost_micro_usd_max: 150000
+  session_cost_micro_cny_max: 1023000
   budget_violations_max: 0
 ```
 
@@ -428,6 +428,10 @@ CI 失败不能只输出“评测不通过”。
 
 统一采用以下指标名称：
 
+> 历史已签核数据集与基线中的 `max_provider_cost_micro_usd`、
+> `session_cost_micro_usd*` 不改写；读取端只在内存中换算为
+> `CNY_MICRO`，新产物统一使用 CNY 名称。
+
 - `retrieval_recall_at_5`
 - `retrieval_recall_at_20`
 - `retrieval_mrr`
@@ -441,7 +445,7 @@ CI 失败不能只输出“评测不通过”。
 - `run_active_execution_p50_ms`
 - `run_active_execution_p99_ms`
 - `run_first_event_p99_ms`
-- `session_cost_micro_usd`
+- `session_cost_micro_cny`
 - `session_token_count`
 - `budget_violation_count`
 

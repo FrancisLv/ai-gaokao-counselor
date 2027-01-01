@@ -163,9 +163,9 @@ def _snapshot(
             "prefilter_call_count": 1,
             "main_model_call_count": 1,
             "elapsed_seconds": 1.0,
-            "actual_cost_micro_usd": 100,
-            "estimated_no_prefilter_main_cost_micro_usd": 120,
-            "estimated_net_saving_micro_usd": 20,
+            "actual_cost_micro_cny": 100,
+            "estimated_no_prefilter_main_cost_micro_cny": 120,
+            "estimated_net_saving_micro_cny": 20,
             "cost_estimate_status": "AVAILABLE",
         },
     }

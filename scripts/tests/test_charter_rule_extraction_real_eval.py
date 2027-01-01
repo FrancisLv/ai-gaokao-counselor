@@ -668,34 +668,33 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
         limits = module.RealEvalLimits(
             provider_attempt_limit=100,
             cost_limit_cny=10.0,
-            cny_per_usd=7.7,
             token_limit=5_000_000,
         )
 
         allowed = module.evaluate_budget_guard(
             provider_attempts=98,
-            cost_micro_usd=0,
+            cost_micro_cny=0,
             unknown_cost_count=0,
             max_attempts_per_call=2,
             limits=limits,
         )
         attempt_stop = module.evaluate_budget_guard(
             provider_attempts=99,
-            cost_micro_usd=0,
+            cost_micro_cny=0,
             unknown_cost_count=0,
             max_attempts_per_call=2,
             limits=limits,
         )
         cost_stop = module.evaluate_budget_guard(
             provider_attempts=0,
-            cost_micro_usd=limits.cost_limit_micro_usd,
+            cost_micro_cny=limits.cost_limit_micro_cny,
             unknown_cost_count=0,
             max_attempts_per_call=2,
             limits=limits,
         )
         unknown_stop = module.evaluate_budget_guard(
             provider_attempts=0,
-            cost_micro_usd=0,
+            cost_micro_cny=0,
             unknown_cost_count=1,
             max_attempts_per_call=2,
             limits=limits,

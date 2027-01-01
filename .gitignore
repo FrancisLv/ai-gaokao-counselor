@@ -41,7 +41,28 @@ docs/charters/
 
 # --- 本地运行数据 ---
 /var/
-/data/eval/
+!/data/eval/
+/data/eval/*
+!/data/eval/readonly-inquiry-v020-deterministic-20270101/
+!/data/eval/readonly-inquiry-v020-deterministic-20270101/eval-run.json
+!/data/eval/readonly-inquiry-v030-contract-20270101/
+!/data/eval/readonly-inquiry-v030-contract-20270101/eval-run.json
+!/data/eval/readonly-inquiry-v031-contract-20270101/
+!/data/eval/readonly-inquiry-v031-contract-20270101/eval-run.json
+!/data/eval/readonly-inquiry-v032-contract-20270101/
+!/data/eval/readonly-inquiry-v032-contract-20270101/eval-run.json
+!/data/eval/readonly-inquiry-20270101-v031-real-r4/
+!/data/eval/readonly-inquiry-20270101-v031-real-r4/outcomes.jsonl
+!/data/eval/readonly-inquiry-20270101-v031-real-r4/eval-run.json
+!/data/eval/readonly-inquiry-20270101-v031-real-r4/real-model-review-zh.md
+!/data/eval/readonly-inquiry-20270101-v032-real-r1/
+!/data/eval/readonly-inquiry-20270101-v032-real-r1/outcomes.jsonl
+!/data/eval/readonly-inquiry-20270101-v032-real-r1/eval-run.json
+!/data/eval/readonly-inquiry-20270101-v032-real-r1/real-model-review-zh.md
+!/data/eval/readonly-inquiry-20270101-v032-real-r2/
+!/data/eval/readonly-inquiry-20270101-v032-real-r2/outcomes.jsonl
+!/data/eval/readonly-inquiry-20270101-v032-real-r2/eval-run.json
+!/data/eval/readonly-inquiry-20270101-v032-real-r2/real-model-review-zh.md
 
 # --- 数据（大文件不入库，仅保留 golden 集）---
 data/**/*.csv

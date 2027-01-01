@@ -24,6 +24,17 @@ from app.run_lifecycle.policy_scope import (
     POLICY_SCOPE_VALUES,
     resolve_policy_scope_decision,
 )
+from app.run_lifecycle.policy_answer_routing import (
+    POLICY_ANSWER_MODE_DETERMINISTIC,
+    POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK,
+    POLICY_ANSWER_MODE_LLM_ASSISTED,
+    POLICY_ANSWER_MODE_VALUES,
+    POLICY_ANSWER_ROUTING_VERSION,
+    PolicyAnswerModeDecision,
+    PolicyAnswerModeInput,
+    decide_policy_answer_mode,
+    policy_scope_target_is_complete,
+)
 from app.run_lifecycle.report_explain_agent import (
     POLICY_SEARCH_TOOL_NAME,
     CandidateResolution,
@@ -44,10 +55,12 @@ from app.run_lifecycle.report_explain_agent import (
     _POLICY_NO_EVIDENCE_SUMMARY,
     _POLICY_UNAVAILABLE_SUMMARY,
     _clean_major_group,
+    _deterministic_policy_fact_count,
     _deterministic_policy_answer_payload,
     _elapsed_ms,
     _policy_trace_status,
     _policy_cross_year_reuse_boundary_question,
+    _policy_model_fact_bundle,
     _policy_question_major_group,
     _render_model_answer,
     _trace_evidence_ids,
@@ -140,6 +153,51 @@ def _policy_answer_bundle_with_candidate_identity(
             facts=(identity_fact,),
             citations=(),
             forbidden_names=(),
+        )
+    )
+
+
+def _policy_answer_mode_decision(
+    *,
+    resolution: ReadonlyInquiryResolution,
+    policy_scope_kind: str,
+    query_text: str,
+    retrieval_status: str,
+    retrieval_degraded: bool,
+    bundle: ReportFactBundle,
+    deterministic_payload_available: bool,
+) -> PolicyAnswerModeDecision:
+    policy_fact_count = _deterministic_policy_fact_count(
+        bundle,
+        query_text=query_text,
+    )
+    target_scope_complete = policy_scope_target_is_complete(
+        policy_scope_kind=policy_scope_kind,
+        resolved_major_group=resolution.resolved_major_group,
+        deterministic_policy_scope=(
+            resolution.deterministic_policy_scope
+        ),
+    )
+    scope_complete = bool(
+        resolution.clarification is None
+        and resolution.resolved_school_id
+        and target_scope_complete
+    )
+    return decide_policy_answer_mode(
+        PolicyAnswerModeInput(
+            routing_decision_source=resolution.decision_source,
+            policy_scope_kind=policy_scope_kind,
+            policy_scope_decision_source=(
+                resolution.policy_scope_decision_source
+            ),
+            query_text=query_text,
+            retrieval_status=retrieval_status,
+            retrieval_degraded=retrieval_degraded,
+            scope_complete=scope_complete,
+            policy_fact_count=policy_fact_count,
+            deterministic_payload_available=(
+                deterministic_payload_available
+            ),
         )
     )
 
@@ -293,6 +351,9 @@ class PolicyAnswerAgent:
                     status=POLICY_ANSWER_STATUS_ANSWERED,
                     degraded=False,
                     degradation_reason="",
+                    answer_mode=POLICY_ANSWER_MODE_DETERMINISTIC,
+                    policy_scope_kind=policy_scope_kind,
+                    routing_reason="CROSS_YEAR_REUSE_BOUNDARY",
                     personal_eligibility_requested=(
                         resolution.personal_eligibility_requested
                     ),
@@ -313,6 +374,16 @@ class PolicyAnswerAgent:
                 failure_reason=outcome.failure_reason,
                 degraded_reason=outcome.degraded_reason,
                 limitation=outcome.limitation,
+                answer_mode=POLICY_ANSWER_MODE_DETERMINISTIC,
+                policy_scope_kind=policy_scope_kind,
+                routing_reason=(
+                    outcome.failure_reason
+                    or (
+                        "NO_POLICY_EVIDENCE"
+                        if outcome.status == "NO_EVIDENCE"
+                        else outcome.status
+                    )
+                ),
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
@@ -340,6 +411,66 @@ class PolicyAnswerAgent:
                 failure_reason="POLICY_EVIDENCE_REQUIRED",
                 degraded_reason=outcome.degraded_reason,
                 limitation=outcome.limitation,
+                answer_mode=POLICY_ANSWER_MODE_DETERMINISTIC,
+                policy_scope_kind=policy_scope_kind,
+                routing_reason="POLICY_EVIDENCE_REQUIRED",
+                personal_eligibility_requested=(
+                    resolution.personal_eligibility_requested
+                ),
+            )
+            payload = _apply_eligibility_action_target(
+                payload,
+                resolution,
+            )
+            return PolicyAnswerOutcome(
+                payload=payload,
+                tool_calls_used=1,
+                tool_trace=(trace,),
+            )
+
+        deterministic_candidate = _deterministic_policy_answer_payload(
+            result_version=result_version,
+            parent_result_version=_UNKNOWN_PARENT_VERSION,
+            fact_bundle=bundle,
+            resolution=candidate_resolution,
+            failure_reason="",
+            query_text=query_text,
+            extra_limitations=(
+                (outcome.limitation,)
+                if outcome.limitation
+                else ()
+            ),
+            degraded=False,
+            policy_scope_kind=policy_scope_kind,
+            remove_classification_labels=True,
+        )
+        mode_decision = _policy_answer_mode_decision(
+            resolution=resolution,
+            policy_scope_kind=policy_scope_kind,
+            query_text=query_text,
+            retrieval_status=outcome.status,
+            retrieval_degraded=bool(
+                outcome.degraded_reason or outcome.truncated
+            ),
+            bundle=bundle,
+            deterministic_payload_available=(
+                deterministic_candidate is not None
+            ),
+        )
+        if (
+            mode_decision.answer_mode
+            == POLICY_ANSWER_MODE_DETERMINISTIC
+        ):
+            payload = _policy_answer_from_rendered(
+                rendered=deterministic_candidate,
+                result_version=result_version,
+                run_id=run_id,
+                status=POLICY_ANSWER_STATUS_ANSWERED,
+                degraded=False,
+                degradation_reason="",
+                answer_mode=POLICY_ANSWER_MODE_DETERMINISTIC,
+                policy_scope_kind=policy_scope_kind,
+                routing_reason=mode_decision.reason_code,
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
@@ -355,6 +486,13 @@ class PolicyAnswerAgent:
             )
 
         failure_reason = ""
+        model_bundle = _policy_model_fact_bundle(
+            bundle,
+            query_text=query_text,
+            policy_scope_kind=policy_scope_kind,
+        )
+        if model_bundle is None:
+            model_bundle = bundle
         if self._model is None:
             failure_reason = "READONLY_MODEL_NOT_CONFIGURED"
         else:
@@ -368,7 +506,7 @@ class PolicyAnswerAgent:
                         release_id=release_id,
                         parent_result_version="",
                         question=query_text,
-                        facts_json=bundle.facts_json(),
+                        facts_json=model_bundle.facts_json(),
                         conversation_context_json=json.dumps(
                             dict(conversation_context or {}),
                             ensure_ascii=False,
@@ -379,22 +517,25 @@ class PolicyAnswerAgent:
                             report_explain_contract_version
                         ),
                     ),
-                    fact_bundle=bundle,
+                    fact_bundle=model_bundle,
                     prepare_draft=lambda draft: draft,
                     render_answer=lambda prepared: (
                         _render_model_answer(
                             draft=prepared,
-                            fact_bundle=bundle,
+                            fact_bundle=model_bundle,
                             result_version=result_version,
                             parent_result_version=(
                                 _UNKNOWN_PARENT_VERSION
                             ),
+                            question_text=query_text,
                             require_policy_evidence=True,
+                            allow_fact_only_policy_answer=True,
                             extra_limitations=(
                                 (outcome.limitation,)
                                 if outcome.limitation
                                 else ()
                             ),
+                            remove_classification_labels=True,
                         )
                     ),
                 )
@@ -438,6 +579,9 @@ class PolicyAnswerAgent:
                         status=POLICY_ANSWER_STATUS_PARTIAL,
                         degraded=True,
                         degradation_reason=outcome.degraded_reason,
+                        answer_mode=POLICY_ANSWER_MODE_LLM_ASSISTED,
+                        policy_scope_kind=policy_scope_kind,
+                        routing_reason=mode_decision.reason_code,
                         personal_eligibility_requested=(
                             resolution.personal_eligibility_requested
                         ),
@@ -450,6 +594,9 @@ class PolicyAnswerAgent:
                         status=POLICY_ANSWER_STATUS_ANSWERED,
                         degraded=False,
                         degradation_reason="",
+                        answer_mode=POLICY_ANSWER_MODE_LLM_ASSISTED,
+                        policy_scope_kind=policy_scope_kind,
+                        routing_reason=mode_decision.reason_code,
                         personal_eligibility_requested=(
                             resolution.personal_eligibility_requested
                         ),
@@ -473,22 +620,7 @@ class PolicyAnswerAgent:
                     or type(exc).__name__
                 )
 
-        deterministic = _deterministic_policy_answer_payload(
-            result_version=result_version,
-            parent_result_version=_UNKNOWN_PARENT_VERSION,
-            fact_bundle=bundle,
-            resolution=candidate_resolution,
-            failure_reason=failure_reason,
-            query_text=query_text,
-            extra_limitations=(
-                (outcome.limitation,)
-                if outcome.limitation
-                else ()
-            ),
-            degraded=bool(failure_reason or outcome.degraded_reason),
-            policy_scope_kind=policy_scope_kind,
-        )
-        if deterministic is None:
+        if deterministic_candidate is None:
             payload = _insufficient_policy_answer(
                 result_version=result_version,
                 run_id=run_id,
@@ -496,13 +628,22 @@ class PolicyAnswerAgent:
                 failure_reason=failure_reason,
                 degraded_reason=outcome.degraded_reason,
                 limitation=outcome.limitation,
+                answer_mode=(
+                    POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK
+                ),
+                policy_scope_kind=policy_scope_kind,
+                routing_reason=(
+                    failure_reason
+                    or outcome.degraded_reason
+                    or "POLICY_DETERMINISTIC_FALLBACK"
+                ),
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
             )
         else:
             payload = _policy_answer_from_rendered(
-                rendered=deterministic,
+                rendered=deterministic_candidate,
                 result_version=result_version,
                 run_id=run_id,
                 status=(
@@ -514,6 +655,15 @@ class PolicyAnswerAgent:
                 degradation_reason=(
                     outcome.degraded_reason
                     or failure_reason
+                    or "POLICY_DETERMINISTIC_FALLBACK"
+                ),
+                answer_mode=(
+                    POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK
+                ),
+                policy_scope_kind=policy_scope_kind,
+                routing_reason=(
+                    failure_reason
+                    or outcome.degraded_reason
                     or "POLICY_DETERMINISTIC_FALLBACK"
                 ),
                 personal_eligibility_requested=(
@@ -594,6 +744,9 @@ def _policy_answer_from_rendered(
     status: str,
     degraded: bool,
     degradation_reason: str,
+    answer_mode: str,
+    policy_scope_kind: str = "",
+    routing_reason: str = "",
     personal_eligibility_requested: bool = False,
 ) -> dict[str, Any]:
     blocks: list[dict[str, Any]] = []
@@ -652,6 +805,10 @@ def _policy_answer_from_rendered(
         ),
         "degraded": bool(degraded),
         "degradation_reason": degradation_reason if degraded else "",
+        "answer_mode": answer_mode,
+        "routing_version": POLICY_ANSWER_ROUTING_VERSION,
+        "routing_reason": routing_reason or answer_mode,
+        "policy_scope_kind": policy_scope_kind,
         "answer": answer,
     }
 
@@ -665,6 +822,9 @@ def _insufficient_policy_answer(
     degraded_reason: str,
     limitation: str,
     personal_eligibility_requested: bool,
+    answer_mode: str = POLICY_ANSWER_MODE_DETERMINISTIC,
+    policy_scope_kind: str = "",
+    routing_reason: str = "",
 ) -> dict[str, Any]:
     degraded = bool(failure_reason or degraded_reason) or status not in {
         "NO_EVIDENCE",
@@ -719,6 +879,10 @@ def _insufficient_policy_answer(
             or failure_reason
             or ("READONLY_POLICY_NO_EVIDENCE" if not degraded else "")
         ),
+        "answer_mode": answer_mode,
+        "routing_version": POLICY_ANSWER_ROUTING_VERSION,
+        "routing_reason": routing_reason or answer_mode,
+        "policy_scope_kind": policy_scope_kind,
         "answer": answer,
     }
 
@@ -796,6 +960,9 @@ def normalize_policy_answer_view(
     status = str(raw.get("status") or "").strip()
     degraded = bool(raw.get("degraded", False))
     degradation_reason = str(raw.get("degradation_reason") or "").strip()
+    answer_mode = str(raw.get("answer_mode") or "").strip().upper()
+    if answer_mode not in POLICY_ANSWER_MODE_VALUES:
+        answer_mode = ""
     if status not in POLICY_ANSWER_STATUSES:
         status = (
             POLICY_ANSWER_STATUS_ANSWERED
@@ -908,6 +1075,7 @@ def normalize_policy_answer_view(
         degraded=degraded,
         degradation_reason=degradation_reason,
         answer=answer,
+        answer_mode=answer_mode,
     )
 
 

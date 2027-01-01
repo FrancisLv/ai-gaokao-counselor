@@ -61,7 +61,8 @@ compile_reason = RULE_EXTRACT_SCHEMA_REJECTED
 
 ### 调用成本
 
-15 份汇总批次实际消耗约 42.95 万 provider tokens，按当前价格账本约 0.6277 USD。该数值只覆盖
+15 份汇总批次实际消耗约 42.95 万 provider tokens，按当时价格账本约 0.6277 USD（历史
+原始口径；当前新账本统一使用 `CNY_MICRO`）。该数值只覆盖
 这批 15 份文档，不包含前四次契约调试试运行。
 
 ## 聚合审核

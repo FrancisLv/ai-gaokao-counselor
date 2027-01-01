@@ -64,7 +64,7 @@ def load_report_explain_contract():
     return module
 
 
-PRICE_TABLE = "deepseek-2026-11-21-peak-v1"
+PRICE_TABLE = "deepseek-2027-01-01-cny-peak-v1"
 PRIMARY_MODEL = "deepseek-v4-pro"
 FALLBACK_MODEL = "deepseek-flash"
 RULE_EXTRACT_PRIMARY_MODEL = "deepseek-flash"
@@ -1695,7 +1695,7 @@ def main() -> None:
                 INSERT INTO llm_price_table (
                     price_table_version, currency_unit, effective_at,
                     exchange_rate_version
-                ) VALUES (%s, 'USD_MICRO', NOW(), 'deepseek-2026-11-21')
+                ) VALUES (%s, 'CNY_MICRO', NOW(), NULL)
                 """,
                 (PRICE_TABLE,),
             )
@@ -1704,13 +1704,13 @@ def main() -> None:
                     """
                     INSERT INTO llm_price_entry (
                         price_table_version, model_id,
-                        input_micro_usd_per_million_tokens,
-                        output_micro_usd_per_million_tokens
+                        input_micro_cny_per_million_tokens,
+                        output_micro_cny_per_million_tokens
                     ) VALUES (%s, %s, %s, %s)
                     """,
                     (
-                        (PRICE_TABLE, PRIMARY_MODEL, 1_320_000, 3_960_000),
-                        (PRICE_TABLE, FALLBACK_MODEL, 300_000, 1_200_000),
+                        (PRICE_TABLE, PRIMARY_MODEL, 9_000_000, 27_000_000),
+                        (PRICE_TABLE, FALLBACK_MODEL, 2_000_000, 8_000_000),
                     ),
                 )
             conn.execute(

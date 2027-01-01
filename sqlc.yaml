@@ -55,6 +55,10 @@ sql:
       - migrations/34_llm_data_classification.sql
       - migrations/35_llm_result_cache.sql
       - migrations/114_llm_transport_error_detail.sql
+      - migrations/162_runtime_resilience_budget.sql
+      - migrations/163_runtime_resilience_controls.sql
+      - migrations/164_runtime_budget_control_audits.sql
+      - migrations/165_llm_accounting_currency_cny.sql
     queries: internal/llmgw/data/queries
     gen:
       go:

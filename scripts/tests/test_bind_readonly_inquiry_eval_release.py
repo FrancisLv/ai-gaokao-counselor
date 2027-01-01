@@ -209,6 +209,12 @@ class ReadonlyInquiryReleaseBindingTests(unittest.TestCase):
             self.assertTrue(
                 (output / "signoff-record.md").is_file()
             )
+            self.assertIn(
+                "继承来源版本的 45 条问题",
+                (output / "signoff-record.md").read_text(
+                    encoding="utf-8"
+                ),
+            )
             fixture_cases = bound.policy_evidence["cases"]
             self.assertNotEqual(
                 fixture_cases[
@@ -263,6 +269,12 @@ class ReadonlyInquiryReleaseBindingTests(unittest.TestCase):
 
             self.assertEqual(summary["case_count"], 39)
             bound = load_readonly_inquiry_eval_dataset(output)
+            self.assertIn(
+                "继承来源版本的 39 条问题",
+                (output / "signoff-record.md").read_text(
+                    encoding="utf-8"
+                ),
+            )
             self.assertEqual(
                 bound.manifest["binding"][
                     "source_dataset_version"

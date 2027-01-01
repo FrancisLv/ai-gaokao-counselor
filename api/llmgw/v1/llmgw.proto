@@ -110,9 +110,9 @@ message Usage {
 }
 
 message Cost {
-  string currency_unit          = 1; // USD_MICRO
-  int64  reserved_micro_usd     = 2;
-  int64  actual_micro_usd       = 3;
+  string currency_unit          = 1; // CNY_MICRO
+  int64  reserved_micro_cny     = 2;
+  int64  actual_micro_cny       = 3;
   string settlement_status      = 4; // SETTLED / PENDING_RECONCILIATION
 }
 
@@ -123,7 +123,7 @@ message AttemptSummary {
   string status              = 4;
   int64  latency_ms          = 5;
   Usage  usage               = 6;
-  int64  cost_micro_usd      = 7;
+  int64  cost_micro_cny      = 7;
   string provider_request_id = 8;
   string error_code          = 9;
 }
@@ -180,7 +180,7 @@ message GetPrincipalBudgetRequest {
 
 message GrantPrincipalBudgetRequest {
   string principal_id = 1;
-  int64 amount_micro_usd = 2;
+  int64 amount_micro_cny = 2;
   string reason = 3;
   string idempotency_key = 4;
   string actor_employee_id = 5;
@@ -190,14 +190,14 @@ message GrantPrincipalBudgetRequest {
 message PrincipalBudgetReply {
   string principal_id = 1;
   string currency_unit = 2;
-  int64 eligible_granted_micro_usd = 3;
-  int64 reserved_micro_usd = 4;
-  int64 settled_micro_usd = 5;
-  int64 available_micro_usd = 6;
+  int64 eligible_granted_micro_cny = 3;
+  int64 reserved_micro_cny = 4;
+  int64 settled_micro_cny = 5;
+  int64 available_micro_cny = 6;
   string status = 7;
   string overrun_reason = 8;
   bool replayed = 9;
-  int64 pending_reconciliation_micro_usd = 10;
+  int64 pending_reconciliation_micro_cny = 10;
 }
 
 message ListPrincipalBudgetGrantsRequest {
@@ -208,7 +208,7 @@ message ListPrincipalBudgetGrantsRequest {
 message PrincipalBudgetGrantRecord {
   string grant_id = 1;
   string principal_id = 2;
-  int64 amount_micro_usd = 3;
+  int64 amount_micro_cny = 3;
   string source = 4;
   string idempotency_key = 5;
   google.protobuf.Timestamp expires_at = 6;
@@ -228,10 +228,10 @@ message PlatformBudgetReply {
   string timezone = 2;
   google.protobuf.Timestamp period_start = 3;
   google.protobuf.Timestamp period_end = 4;
-  int64 limit_micro_usd = 5;
-  int64 reserved_micro_usd = 6;
-  int64 settled_micro_usd = 7;
-  int64 remaining_micro_usd = 8;
+  int64 limit_micro_cny = 5;
+  int64 reserved_micro_cny = 6;
+  int64 settled_micro_cny = 7;
+  int64 remaining_micro_cny = 8;
   string status = 9;
   bool unlimited_local = 10;
   bool stop_new_model_calls = 11;
@@ -239,7 +239,7 @@ message PlatformBudgetReply {
 }
 
 message UpdatePlatformBudgetLimitRequest {
-  int64 limit_micro_usd = 1;
+  int64 limit_micro_cny = 1;
   string reason = 2;
   string actor_employee_id = 3;
   string idempotency_key = 4;
@@ -253,8 +253,8 @@ message PlatformBudgetLimitAuditRecord {
   string audit_id = 1;
   string idempotency_key = 2;
   google.protobuf.Timestamp period_start = 3;
-  int64 previous_limit_micro_usd = 4;
-  int64 new_limit_micro_usd = 5;
+  int64 previous_limit_micro_cny = 4;
+  int64 new_limit_micro_cny = 5;
   string actor_employee_id = 6;
   string reason = 7;
   google.protobuf.Timestamp created_at = 8;

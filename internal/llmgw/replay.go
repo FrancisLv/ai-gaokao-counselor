@@ -41,7 +41,7 @@ func (s *Service) resolveExistingCall(
 	schemaDigest := textPointer(row.ResponseSchemaSha256)
 	actualIn := int8Pointer(row.ActualInputTokens)
 	actualOut := int8Pointer(row.ActualOutputTokens)
-	actualCost := int8Pointer(row.ActualCostMicroUsd)
+	actualCost := int8Pointer(row.ActualCostMicroCny)
 	cacheKeyHash := textPointer(row.CacheKeyHash)
 	if row.RequestHash != requestHash {
 		return nil, nil, newStableError(codes.Aborted, 409, ReasonIdempotencyConflict, "logical_call_id 已绑定不同请求")
@@ -112,7 +112,7 @@ func (s *Service) resolveExistingCall(
 		},
 		selected:       modelPrice{modelID: row.ModelID},
 		reservedTokens: row.ReservedProviderTokens.Int64,
-		reservedCost:   row.ReservedCostMicroUsd,
+		reservedCost:   row.ReservedCostMicroCny,
 		cacheHit:       row.CacheHit,
 		cacheKeyHash:   valueOrEmpty(cacheKeyHash),
 	}
@@ -143,13 +143,13 @@ func (s *Service) replayResponse(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 ) (*llmgwv1.ChatResponse, error) {
 	attempts, err := s.loadAttemptSummaries(ctx, prepared.logicalCallPK)
 	if err != nil {
 		return nil, err
 	}
-	return buildResponse(prepared, result, actualCostMicroUSD, attempts), nil
+	return buildResponse(prepared, result, actualCostMicroCNY, attempts), nil
 }
 
 func (s *Service) loadAttemptSummaries(
@@ -182,8 +182,8 @@ func (s *Service) loadAttemptSummaries(
 				attempt.Usage.OutputTokens = *outputTokens
 			}
 		}
-		if row.CostMicroUsd.Valid {
-			attempt.CostMicroUsd = row.CostMicroUsd.Int64
+		if row.CostMicroCny.Valid {
+			attempt.CostMicroCny = row.CostMicroCny.Int64
 		}
 		if row.StartedAt.Valid && row.FinishedAt.Valid {
 			attempt.LatencyMs = row.FinishedAt.Time.Sub(row.StartedAt.Time).Milliseconds()
@@ -197,7 +197,7 @@ func (s *Service) insertProjection(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 ) {
 	_ = s.queries.InsertSuccessProjection(
 		ctx,
@@ -209,14 +209,14 @@ func (s *Service) insertProjection(
 			PromptHash:        databaseText(prepared.requestHash),
 			InTokens:          databaseInt4(int32(result.InputTokens)),
 			OutTokens:         databaseInt4(int32(result.OutputTokens)),
-			Cost:              databaseNumericMicroUSD(actualCostMicroUSD),
+			Cost:              databaseNumericMicroCNY(actualCostMicroCNY),
 			LatencyMs:         databaseInt4(int32(time.Since(prepared.startedAt).Milliseconds())),
 			LogicalCallID:     databaseText(prepared.logicalCallID),
 			Column11:          databaseUUID(prepared.ledgerEntryID),
 			Column12:          nullableText(prepared.attemptID),
 			RouteVersion:      databaseText(prepared.route.version),
 			PriceTableVersion: databaseText(prepared.route.priceVersion),
-			CostMicroUsd:      databaseInt8(actualCostMicroUSD),
+			CostMicroCny:      databaseInt8(actualCostMicroCNY),
 			SettlementStatus:  databaseText(settlementStatus(prepared)),
 			CacheHit:          prepared.cacheHit,
 			CacheKeyHash:      databaseText(prepared.cacheKeyHash),
@@ -228,7 +228,7 @@ func (s *Service) insertFailedProjection(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 	errorReason string,
 ) {
 	_ = s.queries.InsertFailedProjection(
@@ -241,7 +241,7 @@ func (s *Service) insertFailedProjection(
 			PromptHash:        databaseText(prepared.requestHash),
 			InTokens:          databaseInt4(int32(result.InputTokens)),
 			OutTokens:         databaseInt4(int32(result.OutputTokens)),
-			Cost:              databaseNumericMicroUSD(actualCostMicroUSD),
+			Cost:              databaseNumericMicroCNY(actualCostMicroCNY),
 			LatencyMs:         databaseInt4(int32(time.Since(prepared.startedAt).Milliseconds())),
 			ErrorMessage:      databaseText(errorReason),
 			LogicalCallID:     databaseText(prepared.logicalCallID),
@@ -249,7 +249,7 @@ func (s *Service) insertFailedProjection(
 			Column13:          databaseUUID(prepared.attemptID),
 			RouteVersion:      databaseText(prepared.route.version),
 			PriceTableVersion: databaseText(prepared.route.priceVersion),
-			CostMicroUsd:      databaseInt8(actualCostMicroUSD),
+			CostMicroCny:      databaseInt8(actualCostMicroCNY),
 		},
 	)
 }
@@ -257,7 +257,7 @@ func (s *Service) insertFailedProjection(
 func buildResponse(
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 	attempts []*llmgwv1.AttemptSummary,
 ) *llmgwv1.ChatResponse {
 	modelID := prepared.selected.modelID
@@ -276,15 +276,15 @@ func buildResponse(
 		Model:     modelID,
 		InTokens:  int32(result.InputTokens),
 		OutTokens: int32(result.OutputTokens),
-		Cost:      float64(actualCostMicroUSD) / 1_000_000,
+		Cost:      float64(actualCostMicroCNY) / 1_000_000,
 		Usage: &llmgwv1.Usage{
 			InputTokens:  result.InputTokens,
 			OutputTokens: result.OutputTokens,
 		},
 		CostDetail: &llmgwv1.Cost{
-			CurrencyUnit:     "USD_MICRO",
-			ReservedMicroUsd: reservedCostForResponse(prepared),
-			ActualMicroUsd:   actualCostMicroUSD,
+			CurrencyUnit:     "CNY_MICRO",
+			ReservedMicroCny: reservedCostForResponse(prepared),
+			ActualMicroCny:   actualCostMicroCNY,
 			SettlementStatus: settlementStatus(prepared),
 		},
 		Attempts:              attempts,

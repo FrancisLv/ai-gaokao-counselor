@@ -619,11 +619,11 @@ def load_batch_shadow_snapshot(
                               OR call.actual_output_tokens IS NULL
                        )::bigint AS missing_token_count,
                        COUNT(*) FILTER (
-                           WHERE call.actual_cost_micro_usd IS NULL
+                           WHERE call.actual_cost_micro_cny IS NULL
                        )::bigint AS missing_cost_count,
                        COALESCE(
-                           SUM(call.actual_cost_micro_usd), 0
-                       )::bigint AS actual_cost_micro_usd
+                           SUM(call.actual_cost_micro_cny), 0
+                       )::bigint AS actual_cost_micro_cny
                 FROM llm_logical_call call
                 JOIN run ON run.run_id = call.run_id
                 WHERE run.task_input->>'kind' = 'RULE_EXTRACT'
@@ -645,8 +645,8 @@ def load_batch_shadow_snapshot(
                        call.role,
                        call.model_id,
                        route.price_table_version,
-                       entry.input_micro_usd_per_million_tokens,
-                       entry.output_micro_usd_per_million_tokens
+                       entry.input_micro_cny_per_million_tokens,
+                       entry.output_micro_cny_per_million_tokens
                 FROM llm_logical_call call
                 JOIN llm_role_route route
                   ON route.release_id = call.release_id
@@ -834,7 +834,7 @@ def _database_snapshot(
     for row in call_rows:
         role = str(row.get("role") or "")
         count = int(row.get("call_count") or 0)
-        role_cost = int(row.get("actual_cost_micro_usd") or 0)
+        role_cost = int(row.get("actual_cost_micro_cny") or 0)
         release_id = str(
             row.get("config_release_id") or ""
         ).strip()
@@ -1029,11 +1029,11 @@ def _database_snapshot(
             "prefilter_call_count": prefilter_calls,
             "main_model_call_count": main_calls,
             "elapsed_seconds": elapsed_seconds,
-            "actual_cost_micro_usd": actual_cost,
-            "prefilter_actual_cost_micro_usd": (
+            "actual_cost_micro_cny": actual_cost,
+            "prefilter_actual_cost_micro_cny": (
                 prefilter_cost if billing_complete else None
             ),
-            "main_actual_cost_micro_usd": (
+            "main_actual_cost_micro_cny": (
                 main_cost if billing_complete else None
             ),
             "missing_cost_count": missing_cost,
@@ -1041,10 +1041,10 @@ def _database_snapshot(
             "cost_estimate_status": cost_estimate_status,
             "cost_estimate_unavailable_reason": cost_reason,
             "cost_estimate_method": COST_ESTIMATE_METHOD,
-            "estimated_no_prefilter_main_cost_micro_usd": (
+            "estimated_no_prefilter_main_cost_micro_cny": (
                 estimated_no_prefilter
             ),
-            "estimated_net_saving_micro_usd": estimated_net_saving,
+            "estimated_net_saving_micro_cny": estimated_net_saving,
         },
     }
 
@@ -2172,15 +2172,15 @@ def _report_metrics(
     main_calls = int(
         shadow_metrics.get("main_model_call_count") or 0
     )
-    actual_cost = shadow_metrics.get("actual_cost_micro_usd")
+    actual_cost = shadow_metrics.get("actual_cost_micro_cny")
     prefilter_actual_cost = shadow_metrics.get(
-        "prefilter_actual_cost_micro_usd"
+        "prefilter_actual_cost_micro_cny"
     )
     main_actual_cost = shadow_metrics.get(
-        "main_actual_cost_micro_usd"
+        "main_actual_cost_micro_cny"
     )
     estimated_no_prefilter = shadow_metrics.get(
-        "estimated_no_prefilter_main_cost_micro_usd"
+        "estimated_no_prefilter_main_cost_micro_cny"
     )
     estimated_saving = (
         int(estimated_no_prefilter) - int(actual_cost)
@@ -2245,28 +2245,28 @@ def _report_metrics(
             shadow_metrics.get("elapsed_seconds") or 0.0
         ),
         "size_fallback_count": len(set(fallback_context_ids)),
-        "baseline_actual_cost_micro_usd": baseline_metrics.get(
-            "actual_cost_micro_usd"
+        "baseline_actual_cost_micro_cny": baseline_metrics.get(
+            "actual_cost_micro_cny"
         ),
-        "baseline_prefilter_actual_cost_micro_usd": (
-            baseline_metrics.get("prefilter_actual_cost_micro_usd")
+        "baseline_prefilter_actual_cost_micro_cny": (
+            baseline_metrics.get("prefilter_actual_cost_micro_cny")
         ),
-        "baseline_main_actual_cost_micro_usd": (
-            baseline_metrics.get("main_actual_cost_micro_usd")
+        "baseline_main_actual_cost_micro_cny": (
+            baseline_metrics.get("main_actual_cost_micro_cny")
         ),
-        "shadow_prefilter_actual_cost_micro_usd": (
+        "shadow_prefilter_actual_cost_micro_cny": (
             prefilter_actual_cost
         ),
-        "shadow_main_actual_cost_micro_usd": main_actual_cost,
-        "shadow_actual_cost_micro_usd": actual_cost,
-        "actual_cost_micro_usd": actual_cost,
-        "estimated_cost_micro_usd": estimated_no_prefilter,
+        "shadow_main_actual_cost_micro_cny": main_actual_cost,
+        "shadow_actual_cost_micro_cny": actual_cost,
+        "actual_cost_micro_cny": actual_cost,
+        "estimated_cost_micro_cny": estimated_no_prefilter,
         "cost_estimate_status": cost_estimate_status,
         "cost_estimate_unavailable_reason": (
             cost_estimate_unavailable_reason
         ),
-        "estimated_no_prefilter_main_cost_micro_usd": (
+        "estimated_no_prefilter_main_cost_micro_cny": (
             estimated_no_prefilter
         ),
-        "estimated_net_saving_micro_usd": estimated_saving,
+        "estimated_net_saving_micro_cny": estimated_saving,
     }

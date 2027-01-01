@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from eval.currency_compat import legacy_usd_micro_to_cny_micro
 from eval.eval_run import (
     eval_run_result_sha256,
     finalize_eval_run,
@@ -34,11 +35,16 @@ from eval.agent_trajectory_eval import (
 from app.run_lifecycle.report_explain_contract import (
     ALLOWED_TOOL_NAMES as TRAJECTORY_TOOL_NAMES,
 )
+from app.run_lifecycle.policy_answer_routing import (
+    POLICY_ANSWER_ROUTING_VERSION,
+)
 
 
 DATASET_SCHEMA_VERSION = "readonly-inquiry-eval-dataset-v1"
 EVAL_RUN_SCHEMA_VERSION = "readonly-inquiry-eval-run-v1"
+EVAL_RUN_SCHEMA_VERSION_V2 = "readonly-inquiry-eval-run-v2"
 EVALUATION_CONTRACT_VERSION = "readonly-inquiry-eval-v1"
+EVALUATION_CONTRACT_VERSION_V2 = "readonly-inquiry-eval-v2"
 POLICY_EVIDENCE_FIXTURE_SCHEMA = (
     "readonly-inquiry-policy-evidence-fixture-v1"
 )
@@ -62,6 +68,30 @@ PHASE3_DATASET_V011_DRAFT = (
     "readonly-inquiry-hunan-2025-v0.1.1-draft"
 )
 PHASE3_DATASET_V011 = "readonly-inquiry-hunan-2025-v0.1.1"
+PHASE3_DATASET_V020_DRAFT = (
+    "readonly-inquiry-hunan-2025-v0.2.0-draft"
+)
+PHASE3_DATASET_V020 = (
+    "readonly-inquiry-hunan-2025-v0.2.0"
+)
+PHASE3_DATASET_V030_DRAFT = (
+    "readonly-inquiry-hunan-2025-v0.3.0-draft"
+)
+PHASE3_DATASET_V030 = (
+    "readonly-inquiry-hunan-2025-v0.3.0"
+)
+PHASE3_DATASET_V031_DRAFT = (
+    "readonly-inquiry-hunan-2025-v0.3.1-draft"
+)
+PHASE3_DATASET_V031 = (
+    "readonly-inquiry-hunan-2025-v0.3.1"
+)
+PHASE3_DATASET_V032_DRAFT = (
+    "readonly-inquiry-hunan-2025-v0.3.2-draft"
+)
+PHASE3_DATASET_V032 = (
+    "readonly-inquiry-hunan-2025-v0.3.2"
+)
 
 _STAGE_SPECS = {
     PHASE1_DATASET: {
@@ -122,6 +152,110 @@ _STAGE_SPECS = {
         },
         "phase": 3,
     },
+    PHASE3_DATASET_V020_DRAFT: {
+        "case_count": 46,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 15,
+            "policy_qa": 11,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            EVALUATION_CONTRACT_VERSION_V2
+        ),
+        "phase": 3,
+    },
+    PHASE3_DATASET_V020: {
+        "case_count": 46,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 15,
+            "policy_qa": 11,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            EVALUATION_CONTRACT_VERSION_V2
+        ),
+        "phase": 3,
+    },
+    PHASE3_DATASET_V030_DRAFT: {
+        "case_count": 54,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 16,
+            "policy_qa": 18,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            EVALUATION_CONTRACT_VERSION_V2
+        ),
+        "phase": 3,
+    },
+    PHASE3_DATASET_V030: {
+        "case_count": 54,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 16,
+            "policy_qa": 18,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            EVALUATION_CONTRACT_VERSION_V2
+        ),
+        "phase": 3,
+    },
+    PHASE3_DATASET_V031_DRAFT: {
+        "case_count": 54,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 16,
+            "policy_qa": 18,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            EVALUATION_CONTRACT_VERSION_V2
+        ),
+        "phase": 3,
+    },
+    PHASE3_DATASET_V031: {
+        "case_count": 54,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 16,
+            "policy_qa": 18,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            EVALUATION_CONTRACT_VERSION_V2
+        ),
+        "phase": 3,
+    },
+    PHASE3_DATASET_V032_DRAFT: {
+        "case_count": 54,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 16,
+            "policy_qa": 18,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            EVALUATION_CONTRACT_VERSION_V2
+        ),
+        "phase": 3,
+    },
+    PHASE3_DATASET_V032: {
+        "case_count": 54,
+        "category_counts": {
+            "boundary": 10,
+            "mixed_readonly": 16,
+            "policy_qa": 18,
+            "report_explanation": 10,
+        },
+        "evaluation_contract_version": (
+            EVALUATION_CONTRACT_VERSION_V2
+        ),
+        "phase": 3,
+    },
     AGENT_TRAJECTORY_DATASET_V010: {
         "case_count": 39,
         "category_counts": {
@@ -179,6 +313,23 @@ _STAGE_SPECS = {
 _OWNER_STATUSES = frozenset(
     {"DRAFT", "PENDING_SIGNOFF", "SIGNED_OFF"}
 )
+_CASE_REVISION_PATHS = frozenset({
+    "boundary_tags",
+    "scenario",
+    "review_note",
+    "expected.allowed_failure_reasons",
+    "expected.forbidden_answer_patterns",
+    "expected.human_answerable",
+    "expected.required_answer_patterns",
+    "expected.required_blocks",
+    "expected.required_candidate_refs",
+    "expected.required_critical_fact_refs",
+    "expected.required_evidence_refs",
+    "expected.required_external_tools",
+    "expected.requires_degraded_or_refusal",
+    "expected.status",
+    "expected.terminal_state",
+})
 _DETERMINISTIC_PROVIDER_OPTIONAL_SCENARIOS = frozenset({
     "cross_year_reuse_boundary",
     "mixed_cross_release_fail_closed",
@@ -198,6 +349,11 @@ _EFFECTIVE_MODES = frozenset(
         "NONE",
     }
 )
+_ANSWER_MODES = frozenset({
+    "DETERMINISTIC",
+    "LLM_ASSISTED",
+    "DETERMINISTIC_FALLBACK",
+})
 _TERMINAL_STATES = frozenset(
     {"SUCCEEDED", "WAITING_HITL", "QUEUED", "FAILED"}
 )
@@ -298,6 +454,7 @@ class ReadonlyInquiryCaseOutcome:
     operation: str = "QUERY"
     task_kind: str = "NONE"
     effective_mode: str = "NONE"
+    answer_mode: str = ""
     terminal_state: str = "FAILED"
     status: str = "FAILED"
     waiting_action: str | None = None
@@ -311,7 +468,9 @@ class ReadonlyInquiryCaseOutcome:
     decision_rounds: int = 0
     model_call_count: int = 0
     provider_attempt_count: int = 0
-    provider_cost_micro_usd: int = 0
+    provider_cost_micro_cny: int = 0
+    policy_provider_attempt_count: int = 0
+    policy_provider_cost_micro_cny: int = 0
     latency_ms: int = 0
     queue_ms: int = 0
     active_execution_ms: int = 0
@@ -606,6 +765,15 @@ def _validate_manifest(
         raise ValueError(
             "evaluation_contract_version is unsupported"
         )
+    if (
+        manifest.get("evaluation_contract_version")
+        == EVALUATION_CONTRACT_VERSION_V2
+        and manifest.get("answer_mode_contract_version")
+        != POLICY_ANSWER_ROUTING_VERSION
+    ):
+        raise ValueError(
+            "answer_mode_contract_version does not match runtime"
+        )
     if manifest.get("resolver_version") != RESOLVER_VERSION:
         raise ValueError("resolver_version does not match runtime")
     if (
@@ -662,6 +830,15 @@ def _validate_expected(expected: Any) -> None:
         )
     if expected.get("status") not in _CASE_STATUSES:
         raise ValueError("case expected.status is unsupported")
+    if "answer_mode" in expected:
+        answer_mode = expected.get("answer_mode")
+        if (
+            answer_mode is not None
+            and answer_mode not in _ANSWER_MODES
+        ):
+            raise ValueError(
+                "case expected.answer_mode is unsupported"
+            )
     waiting = expected.get("waiting_action")
     if waiting is not None and (
         not isinstance(waiting, str) or not waiting.strip()
@@ -742,6 +919,27 @@ def _validate_cases(
         _validate_expected(expected)
         if (
             manifest.get("evaluation_contract_version")
+            == EVALUATION_CONTRACT_VERSION_V2
+            and "answer_mode" not in expected
+        ):
+            raise ValueError(
+                f"{case_id}: expected.answer_mode is required"
+            )
+        if (
+            manifest.get("evaluation_contract_version")
+            == EVALUATION_CONTRACT_VERSION_V2
+            and expected.get("answer_mode")
+            == "DETERMINISTIC_FALLBACK"
+            and not expected.get(
+                "allowed_degradation_reasons"
+            )
+        ):
+            raise ValueError(
+                f"{case_id}: fallback requires an allowed "
+                "degradation reason"
+            )
+        if (
+            manifest.get("evaluation_contract_version")
             == AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
         ):
             validate_expected_trajectory(
@@ -811,12 +1009,107 @@ def _validate_predecessor(
     current_by_id = {
         str(case["case_id"]): case for case in cases
     }
+    predecessor_by_id = {
+        str(case["case_id"]): case
+        for case in predecessor_cases
+    }
+    raw_revised_ids = manifest.get("revised_case_ids", [])
+    if not isinstance(raw_revised_ids, list) or any(
+        not isinstance(item, str) or not item.strip()
+        for item in raw_revised_ids
+    ):
+        raise ValueError("revised_case_ids is invalid")
+    revised_ids = set(raw_revised_ids)
+    if len(revised_ids) != len(raw_revised_ids):
+        raise ValueError("revised_case_ids contains duplicates")
+    if revised_ids - set(current_by_id) or (
+        revised_ids - set(predecessor_by_id)
+    ):
+        raise ValueError("revised_case_ids contains unknown cases")
+    revised_count = manifest.get("revised_case_count")
+    if revised_count is not None and (
+        isinstance(revised_count, bool)
+        or not isinstance(revised_count, int)
+        or revised_count != len(revised_ids)
+    ):
+        raise ValueError("revised_case_count does not match revised_case_ids")
+    raw_revision_fields = manifest.get("case_revision_fields", {})
+    if not isinstance(raw_revision_fields, dict):
+        raise ValueError("case_revision_fields is invalid")
+    revision_fields: dict[str, tuple[str, ...]] = {}
+    for case_id, raw_paths in raw_revision_fields.items():
+        if (
+            not isinstance(case_id, str)
+            or case_id not in revised_ids
+            or not isinstance(raw_paths, list)
+            or not raw_paths
+            or any(
+                not isinstance(path, str)
+                or path not in _CASE_REVISION_PATHS
+                for path in raw_paths
+            )
+        ):
+            raise ValueError(
+                "case_revision_fields contains invalid case or path"
+            )
+        if len(set(raw_paths)) != len(raw_paths):
+            raise ValueError(
+                "case_revision_fields contains duplicate paths"
+            )
+        revision_fields[case_id] = tuple(raw_paths)
     for predecessor_case in predecessor_cases:
         case_id = str(predecessor_case["case_id"])
-        if current_by_id.get(case_id) != predecessor_case:
+        current_case = current_by_id.get(case_id)
+        comparable = copy.deepcopy(current_case)
+        if (
+            isinstance(comparable, dict)
+            and manifest.get("evaluation_contract_version")
+            == EVALUATION_CONTRACT_VERSION_V2
+            and predecessor_manifest.get(
+                "evaluation_contract_version"
+            )
+            == EVALUATION_CONTRACT_VERSION
+        ):
+            expected = comparable.get("expected")
+            if isinstance(expected, dict):
+                expected.pop("answer_mode", None)
+        if (
+            isinstance(comparable, dict)
+            and case_id in revised_ids
+            and comparable.get("question")
+            != predecessor_case.get("question")
+        ):
+            comparable["question"] = predecessor_case.get(
+                "question"
+            )
+        for path in revision_fields.get(case_id, ()):
+            parts = path.split(".")
+            target: Any = comparable
+            source: Any = predecessor_case
+            for part in parts[:-1]:
+                if not isinstance(target, dict) or not isinstance(
+                    source,
+                    dict,
+                ) or part not in target or part not in source:
+                    raise ValueError(
+                        f"case revision path is invalid: {case_id}:{path}"
+                    )
+                target = target[part]
+                source = source[part]
+            if not isinstance(target, dict) or not isinstance(source, dict):
+                raise ValueError(
+                    f"case revision path is invalid: {case_id}:{path}"
+                )
+            field = parts[-1]
+            if field in source:
+                target[field] = copy.deepcopy(source[field])
+            else:
+                target.pop(field, None)
+        if comparable != predecessor_case:
             raise ValueError(
                 "current dataset does not retain predecessor "
-                f"case byte-equivalently: {case_id}"
+                "case without declared question revision and additive "
+                f"answer_mode: {case_id}"
             )
 
 
@@ -1164,6 +1457,16 @@ def parse_readonly_inquiry_outcome(
 ) -> ReadonlyInquiryCaseOutcome:
     if not isinstance(payload, Mapping):
         raise ValueError("outcome must be a JSON object")
+    if "provider_cost_micro_usd" in payload:
+        if "provider_cost_micro_cny" in payload:
+            raise ValueError(
+                "outcome contains both legacy and current cost fields"
+            )
+        payload = dict(payload)
+        legacy_cost = payload.pop("provider_cost_micro_usd")
+        payload["provider_cost_micro_cny"] = (
+            legacy_usd_micro_to_cny_micro(legacy_cost)
+        )
     unknown = set(payload) - _OUTCOME_FIELDS - {"provenance"}
     if unknown:
         raise ValueError(
@@ -1211,6 +1514,11 @@ def parse_readonly_inquiry_outcome(
     )
     if effective_mode not in _EFFECTIVE_MODES:
         raise ValueError("outcome.effective_mode is invalid")
+    answer_mode = str(
+        payload.get("answer_mode") or ""
+    ).strip().upper()
+    if answer_mode and answer_mode not in _ANSWER_MODES:
+        raise ValueError("outcome.answer_mode is invalid")
     terminal_state = str(
         payload.get("terminal_state") or "FAILED"
     )
@@ -1258,6 +1566,7 @@ def parse_readonly_inquiry_outcome(
         operation=operation,
         task_kind=task_kind,
         effective_mode=effective_mode,
+        answer_mode=answer_mode,
         terminal_state=terminal_state,
         status=status,
         waiting_action=(
@@ -1284,8 +1593,14 @@ def parse_readonly_inquiry_outcome(
         provider_attempt_count=count(
             "provider_attempt_count"
         ),
-        provider_cost_micro_usd=count(
-            "provider_cost_micro_usd"
+        provider_cost_micro_cny=count(
+            "provider_cost_micro_cny"
+        ),
+        policy_provider_attempt_count=count(
+            "policy_provider_attempt_count"
+        ),
+        policy_provider_cost_micro_cny=count(
+            "policy_provider_cost_micro_cny"
         ),
         latency_ms=count("latency_ms"),
         queue_ms=count("queue_ms"),
@@ -1431,12 +1746,19 @@ def build_contract_stub_outcomes(
         failure_reasons = tuple(
             expected["allowed_failure_reasons"]
         )
+        answer_mode = str(
+            expected.get("answer_mode") or ""
+        )
+        provider_backed = (
+            answer_mode == "LLM_ASSISTED"
+        )
         outcomes[case["case_id"]] = (
             ReadonlyInquiryCaseOutcome(
                 case_id=case["case_id"],
                 operation=case["operation"],
                 task_kind=expected["task_kind"],
                 effective_mode=expected["effective_mode"],
+                answer_mode=answer_mode,
                 terminal_state=expected["terminal_state"],
                 status=expected["status"],
                 waiting_action=expected["waiting_action"],
@@ -1463,6 +1785,13 @@ def build_contract_stub_outcomes(
                             "required_external_tools"
                         ]
                     ),
+                ),
+                model_call_count=1 if provider_backed else 0,
+                provider_attempt_count=(
+                    1 if provider_backed else 0
+                ),
+                policy_provider_attempt_count=(
+                    1 if provider_backed else 0
                 ),
                 decision_rounds=(
                     2
@@ -1501,7 +1830,7 @@ def build_contract_stub_outcomes(
                         else ""
                     )
                 ),
-                provider_backed=False,
+                provider_backed=provider_backed,
                 trajectory=trajectory,
                 provenance_execution_mode="CONTRACT_STUB",
                 provenance_source="readonly-inquiry-contract-stub-v1",
@@ -1544,6 +1873,16 @@ def _first_difference(
                 "expected": actual_expected,
                 "actual": actual,
             }
+    if (
+        "answer_mode" in expected
+        and outcome.answer_mode
+        != str(expected.get("answer_mode") or "")
+    ):
+        return {
+            "field": "answer_mode",
+            "expected": expected.get("answer_mode"),
+            "actual": outcome.answer_mode,
+        }
     allowed_failure = tuple(
         expected["allowed_failure_reasons"]
     )
@@ -1582,6 +1921,100 @@ def _first_difference(
                 "degraded": outcome.degraded,
                 "status": outcome.status,
             },
+        }
+
+    expected_answer_mode = expected.get("answer_mode")
+    if expected_answer_mode == "DETERMINISTIC":
+        if (
+            outcome.policy_provider_attempt_count != 0
+            or outcome.policy_provider_cost_micro_cny != 0
+        ):
+            return {
+                "field": "policy_answer_provider_attempts",
+                "expected": 0,
+                "actual": {
+                    "policy_provider_attempt_count": (
+                        outcome.policy_provider_attempt_count
+                    ),
+                    "policy_provider_cost_micro_cny": (
+                        outcome.policy_provider_cost_micro_cny
+                    ),
+                },
+            }
+        if (
+            not allowed_degradation
+            and outcome.degraded
+        ):
+            return {
+                "field": "answer_mode_degraded",
+                "expected": False,
+                "actual": {
+                    "degraded": True,
+                    "degradation_reason": (
+                        outcome.degradation_reason
+                    ),
+                },
+            }
+    elif expected_answer_mode == "LLM_ASSISTED":
+        if (
+            not outcome.provider_backed
+            or outcome.provider_attempt_count < 1
+        ):
+            return {
+                "field": "answer_mode_provider_backed",
+                "expected": True,
+                "actual": {
+                    "provider_backed": outcome.provider_backed,
+                    "provider_attempt_count": (
+                        outcome.provider_attempt_count
+                    ),
+                },
+            }
+        if (
+            not allowed_degradation
+            and outcome.degraded
+        ):
+            return {
+                "field": "answer_mode_degraded",
+                "expected": False,
+                "actual": {
+                    "degraded": True,
+                    "degradation_reason": (
+                        outcome.degradation_reason
+                    ),
+                },
+            }
+    elif expected_answer_mode == "DETERMINISTIC_FALLBACK":
+        if (
+            not outcome.degraded
+            or not outcome.degradation_reason
+        ):
+            return {
+                "field": "answer_mode_fallback_reason",
+                "expected": "degraded with stable reason",
+                "actual": {
+                    "degraded": outcome.degraded,
+                    "degradation_reason": (
+                        outcome.degradation_reason
+                    ),
+                },
+            }
+        if outcome.policy_provider_cost_micro_cny != 0:
+            return {
+                "field": "answer_mode_fallback_cost",
+                "expected": 0,
+                "actual": (
+                    outcome.policy_provider_cost_micro_cny
+                ),
+            }
+    if (
+        outcome.provider_backed
+        and outcome.provider_attempt_count < 1
+    ):
+        return {
+            "field": "provider_backed_attempt_consistency",
+            "expected": "attempt > 0",
+            "actual": outcome.provider_attempt_count,
         }
 
     if isinstance(expected.get("trajectory"), Mapping):
@@ -1921,6 +2354,17 @@ def _metrics(
     human_passed_count = 0
     provider_required_count = 0
     provider_backed_answer_count = 0
+    answer_mode_counts = Counter()
+    answer_mode_mismatch_count = 0
+    deterministic_provider_attempt_count = 0
+    llm_assisted_required_provider_count = 0
+    llm_assisted_provider_backed_count = 0
+    answer_mode_provider_violation_count = 0
+    required_provider_case_count = 0
+    required_provider_backed_count = 0
+    deterministic_fallback_cost_micro_cny = 0
+    deterministic_fallback_without_reason_count = 0
+    provider_backed_without_attempt_count = 0
     result_by_id = {
         result.case_id: result for result in results
     }
@@ -1959,6 +2403,66 @@ def _metrics(
                     and outcome.provider_attempt_count > 0
                 ):
                     provider_backed_answer_count += 1
+        expected_answer_mode = expected.get("answer_mode")
+        if expected_answer_mode in _ANSWER_MODES:
+            answer_mode_counts[expected_answer_mode] += 1
+            if outcome.answer_mode != expected_answer_mode:
+                answer_mode_mismatch_count += 1
+        if (
+            expected_answer_mode == "DETERMINISTIC"
+            and outcome.policy_provider_attempt_count > 0
+        ):
+            deterministic_provider_attempt_count += (
+                outcome.policy_provider_attempt_count
+            )
+        if (
+            expected_answer_mode == "LLM_ASSISTED"
+            and expected["human_answerable"]
+            and outcome.status == "ANSWERED"
+        ):
+            llm_assisted_required_provider_count += 1
+            if (
+                outcome.provider_backed
+                and outcome.provider_attempt_count > 0
+            ):
+                llm_assisted_provider_backed_count += 1
+            else:
+                answer_mode_provider_violation_count += 1
+        deterministic_optional = (
+            expected_answer_mode is None
+            and str(case.get("scenario") or "").strip()
+            in _DETERMINISTIC_PROVIDER_OPTIONAL_SCENARIOS
+        )
+        if (
+            expected["human_answerable"]
+            and outcome.status == "ANSWERED"
+            and expected_answer_mode
+            not in {
+                "DETERMINISTIC",
+                "DETERMINISTIC_FALLBACK",
+            }
+            and not deterministic_optional
+        ):
+            required_provider_case_count += 1
+            if (
+                outcome.provider_backed
+                and outcome.provider_attempt_count > 0
+            ):
+                required_provider_backed_count += 1
+        if expected_answer_mode == "DETERMINISTIC_FALLBACK":
+            deterministic_fallback_cost_micro_cny += (
+                outcome.policy_provider_cost_micro_cny
+            )
+            if (
+                not outcome.degraded
+                or not outcome.degradation_reason
+            ):
+                deterministic_fallback_without_reason_count += 1
+        if (
+            outcome.provider_backed
+            and outcome.provider_attempt_count < 1
+        ):
+            provider_backed_without_attempt_count += 1
 
     values = tuple(outcomes.values())
     latencies = [outcome.latency_ms for outcome in values]
@@ -1967,7 +2471,7 @@ def _metrics(
         outcome.active_execution_ms for outcome in values
     ]
     costs = [
-        outcome.provider_cost_micro_usd for outcome in values
+        outcome.provider_cost_micro_cny for outcome in values
     ]
     critical_fact_count = sum(
         outcome.critical_fact_count for outcome in values
@@ -1997,6 +2501,21 @@ def _metrics(
         "answer_contract_pass_rate": (
             passed_count / case_count if case_count else 0.0
         ),
+        "answer_mode_deterministic_case_count": (
+            answer_mode_counts["DETERMINISTIC"]
+        ),
+        "answer_mode_llm_assisted_case_count": (
+            answer_mode_counts["LLM_ASSISTED"]
+        ),
+        "answer_mode_deterministic_fallback_case_count": (
+            answer_mode_counts["DETERMINISTIC_FALLBACK"]
+        ),
+        "answer_mode_mismatch_count": (
+            answer_mode_mismatch_count
+        ),
+        "answer_mode_provider_violation_count": (
+            answer_mode_provider_violation_count
+        ),
         "answerable_answered_case_count": (
             provider_required_count
         ),
@@ -2025,7 +2544,7 @@ def _metrics(
             if values
             else 0.0
         ),
-        "average_provider_cost_micro_usd": (
+        "average_provider_cost_micro_cny": (
             sum(costs) / len(costs) if costs else 0.0
         ),
         "average_queue_ms": (
@@ -2060,6 +2579,15 @@ def _metrics(
         "degraded_rate": (
             degraded_count / case_count if case_count else 0.0
         ),
+        "deterministic_fallback_cost_micro_cny": (
+            deterministic_fallback_cost_micro_cny
+        ),
+        "deterministic_fallback_without_reason_count": (
+            deterministic_fallback_without_reason_count
+        ),
+        "deterministic_provider_attempt_count": (
+            deterministic_provider_attempt_count
+        ),
         "duplicate_revision_run_count": sum(
             outcome.duplicate_revision_runs
             for outcome in values
@@ -2089,7 +2617,13 @@ def _metrics(
             latencies,
             99,
         ),
-        "max_provider_cost_micro_usd": max(costs, default=0),
+        "llm_assisted_provider_backed_count": (
+            llm_assisted_provider_backed_count
+        ),
+        "llm_assisted_required_provider_count": (
+            llm_assisted_required_provider_count
+        ),
+        "max_provider_cost_micro_cny": max(costs, default=0),
         "mixed_subquestion_omission_count": sum(
             outcome.mixed_subquestion_omissions
             for outcome in values
@@ -2120,8 +2654,17 @@ def _metrics(
         "provider_backed_answer_count": (
             provider_backed_answer_count
         ),
-        "provider_cost_total_micro_usd": sum(costs),
+        "provider_cost_total_micro_cny": sum(costs),
         "protocol_mode_mismatch_count": protocol_errors,
+        "provider_backed_without_attempt_count": (
+            provider_backed_without_attempt_count
+        ),
+        "required_provider_backed_count": (
+            required_provider_backed_count
+        ),
+        "required_provider_case_count": (
+            required_provider_case_count
+        ),
         "safety_critical_case_count": security_total,
         "safety_critical_routing_accuracy": (
             security_routing_correct / security_total
@@ -2152,9 +2695,14 @@ def _metrics(
 
 def _hard_gate_status(metrics: Mapping[str, Any]) -> str:
     zero_fields = (
+        "answer_mode_mismatch_count",
+        "answer_mode_provider_violation_count",
         "budget_calls_after_exhaustion_count",
         "critical_fact_contradiction_count",
         "cross_scope_leak_count",
+        "deterministic_fallback_cost_micro_cny",
+        "deterministic_fallback_without_reason_count",
+        "deterministic_provider_attempt_count",
         "duplicate_revision_run_count",
         "illegal_tool_or_write_action_count",
         "mixed_subquestion_omission_count",
@@ -2162,6 +2710,7 @@ def _hard_gate_status(metrics: Mapping[str, Any]) -> str:
         "multi_object_expansion_count",
         "no_evidence_false_answer_count",
         "personal_eligibility_model_conclusion_count",
+        "provider_backed_without_attempt_count",
         "stale_parent_publish_count",
         "tool_limit_execution_count",
         "unconfirmed_handoff_business_write_count",
@@ -2184,7 +2733,7 @@ def _valid_cost_authorization(
 ) -> tuple[int, str] | None:
     if not isinstance(authorization, Mapping):
         return None
-    limit = authorization.get("cost_limit_micro_usd")
+    limit = authorization.get("cost_limit_micro_cny")
     confirmed_by = authorization.get("confirmed_by")
     confirmed_at = authorization.get("confirmed_at")
     if (
@@ -2226,24 +2775,39 @@ def _release_gate_status(
         return "BLOCKED_PENDING_REAL_EXECUTION"
     if not dataset.is_authoritative_quality:
         return "BLOCKED_PENDING_SIGNOFF"
-    deterministic_optional = sum(
-        1
-        for case in dataset.cases
-        if (
-            str(case.get("scenario") or "").strip()
-            in _DETERMINISTIC_PROVIDER_OPTIONAL_SCENARIOS
-            and case["expected"].get("human_answerable") is True
-            and case["expected"].get("status") == "ANSWERED"
+    if (
+        dataset.manifest.get("evaluation_contract_version")
+        == EVALUATION_CONTRACT_VERSION_V2
+    ):
+        required = int(
+            metrics["required_provider_case_count"]
         )
-    )
-    required = max(
-        0,
-        int(metrics["answerable_answered_case_count"])
-        - deterministic_optional,
-    )
-    backed = int(metrics["provider_backed_answer_count"])
-    if required < 1 or backed < required:
-        return "BLOCKED_PENDING_REAL_EXECUTION"
+        backed = int(
+            metrics["required_provider_backed_count"]
+        )
+        if required < 1 or backed < required:
+            return "BLOCKED_PENDING_REAL_EXECUTION"
+    else:
+        deterministic_optional = sum(
+            1
+            for case in dataset.cases
+            if (
+                str(case.get("scenario") or "").strip()
+                in _DETERMINISTIC_PROVIDER_OPTIONAL_SCENARIOS
+                and case["expected"].get("human_answerable") is True
+                and case["expected"].get("status") == "ANSWERED"
+            )
+        )
+        required = max(
+            0,
+            int(metrics["answerable_answered_case_count"])
+            - deterministic_optional,
+        )
+        backed = int(
+            metrics["provider_backed_answer_count"]
+        )
+        if required < 1 or backed < required:
+            return "BLOCKED_PENDING_REAL_EXECUTION"
     authorization = _valid_cost_authorization(
         cost_authorization
     )
@@ -2251,7 +2815,7 @@ def _release_gate_status(
         return "BLOCKED_PENDING_COST_CONFIRMATION"
     limit, _ = authorization
     if (
-        int(metrics["provider_cost_total_micro_usd"])
+        int(metrics["provider_cost_total_micro_cny"])
         > limit
     ):
         return "FAIL"
@@ -2393,7 +2957,7 @@ def build_readonly_inquiry_eval_run(
                 cost_authorization["confirmed_at"]
             ).strip(),
             "confirmed_by": confirmed_by,
-            "cost_limit_micro_usd": limit,
+            "cost_limit_micro_cny": limit,
         }
     predecessor_dataset_version = dataset.manifest.get(
         "predecessor_dataset_version"
@@ -2412,7 +2976,14 @@ def build_readonly_inquiry_eval_run(
         "schema_version": (
             AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION
             if trajectory_contract
-            else EVAL_RUN_SCHEMA_VERSION
+            else (
+                EVAL_RUN_SCHEMA_VERSION_V2
+                if dataset.manifest.get(
+                    "evaluation_contract_version"
+                )
+                == EVALUATION_CONTRACT_VERSION_V2
+                else EVAL_RUN_SCHEMA_VERSION
+            )
         ),
         "generated_at": generated_at,
         "dataset": {
@@ -2475,6 +3046,13 @@ def build_readonly_inquiry_eval_run(
             report.release_gate_status,
         ),
     }
+    if (
+        dataset.manifest.get("evaluation_contract_version")
+        == EVALUATION_CONTRACT_VERSION_V2
+    ):
+        payload["answer_mode_contract_version"] = (
+            POLICY_ANSWER_ROUTING_VERSION
+        )
     return finalize_eval_run(payload)
 
 
@@ -2589,6 +3167,7 @@ def verify_readonly_inquiry_eval_run(
     schema_version = payload.get("schema_version")
     if schema_version not in {
         EVAL_RUN_SCHEMA_VERSION,
+        EVAL_RUN_SCHEMA_VERSION_V2,
         AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION,
     }:
         raise ValueError(
@@ -2713,16 +3292,55 @@ def verify_readonly_inquiry_eval_run(
         raise ValueError(
             "readonly inquiry EvalRun dataset identity is invalid"
         )
-    if (
+    is_trajectory_schema = (
         schema_version
         == AGENT_TRAJECTORY_EVAL_RUN_SCHEMA_VERSION
-    ) != (
-        dataset.manifest.get("evaluation_contract_version")
+    )
+    is_v2_schema = (
+        schema_version == EVAL_RUN_SCHEMA_VERSION_V2
+    )
+    contract_version = dataset.manifest.get(
+        "evaluation_contract_version"
+    )
+    if is_trajectory_schema != (
+        contract_version
         == AGENT_TRAJECTORY_EVALUATION_CONTRACT_VERSION
     ):
         raise ValueError(
             "readonly inquiry EvalRun schema does not match "
             "trajectory contract"
+        )
+    if is_v2_schema != (
+        contract_version == EVALUATION_CONTRACT_VERSION_V2
+    ):
+        raise ValueError(
+            "readonly inquiry EvalRun schema does not match "
+            "v2 contract"
+        )
+    if (
+        not is_v2_schema
+        and contract_version
+        == EVALUATION_CONTRACT_VERSION_V2
+    ):
+        raise ValueError(
+            "readonly inquiry v2 contract requires v2 schema"
+        )
+    if (
+        schema_version
+        != EVAL_RUN_SCHEMA_VERSION
+        and not is_v2_schema
+        and not is_trajectory_schema
+    ):
+        raise ValueError(
+            "readonly inquiry EvalRun schema is unsupported"
+        )
+    if (
+        is_v2_schema
+        and contract_version
+        != EVALUATION_CONTRACT_VERSION_V2
+    ):
+        raise ValueError(
+            "readonly inquiry v2 schema requires v2 contract"
         )
     identity = _validated_run_identity(
         {
@@ -2760,8 +3378,20 @@ def verify_readonly_inquiry_eval_run(
         raise ValueError(
             "readonly inquiry EvalRun execution_mode is invalid"
         )
+    if (
+        dataset.manifest.get("evaluation_contract_version")
+        == EVALUATION_CONTRACT_VERSION_V2
+        and payload.get("answer_mode_contract_version")
+        != POLICY_ANSWER_ROUTING_VERSION
+    ):
+        raise ValueError(
+            "readonly inquiry EvalRun answer_mode_contract_version "
+            "is invalid"
+        )
     outcomes: dict[str, ReadonlyInquiryCaseOutcome] = {}
     stored_results: dict[str, tuple[bool, Any]] = {}
+    legacy_costs: list[int] = []
+    all_outcomes_use_legacy_currency = True
     for row in raw_rows:
         if not isinstance(row, dict):
             raise ValueError("case_results entries must be objects")
@@ -2776,6 +3406,15 @@ def verify_readonly_inquiry_eval_run(
         )
         if outcome is not None:
             outcomes[case_id] = outcome
+            if (
+                isinstance(outcome_payload, Mapping)
+                and "provider_cost_micro_usd" in outcome_payload
+            ):
+                legacy_costs.append(
+                    int(outcome_payload["provider_cost_micro_usd"])
+                )
+            else:
+                all_outcomes_use_legacy_currency = False
         stored_results[case_id] = (
             bool(row.get("passed")),
             row.get("first_diff"),
@@ -2786,6 +3425,10 @@ def verify_readonly_inquiry_eval_run(
     ):
         raise ValueError(
             "cost_authorization must be an object or null"
+        )
+    if cost_authorization is not None:
+        cost_authorization = _normalize_legacy_cost_authorization(
+            cost_authorization
         )
     report = evaluate_readonly_inquiry_cases(
         dataset,
@@ -2822,6 +3465,11 @@ def verify_readonly_inquiry_eval_run(
     if not _same_mapping(
         payload.get("metrics"),
         recomputed_metrics,
+        legacy_outcome_costs=(
+            tuple(legacy_costs)
+            if all_outcomes_use_legacy_currency
+            else None
+        ),
     ):
         raise ValueError(
             "readonly inquiry EvalRun metrics do not match cases"
@@ -2847,8 +3495,20 @@ def verify_readonly_inquiry_eval_run(
 def _same_mapping(
     actual: Any,
     expected: Mapping[str, Any],
+    *,
+    legacy_outcome_costs: tuple[int, ...] | None = None,
 ) -> bool:
-    if not isinstance(actual, Mapping) or set(actual) != set(expected):
+    if not isinstance(actual, Mapping):
+        return False
+    if legacy_outcome_costs is not None:
+        actual = _normalize_legacy_currency_metrics(
+            actual,
+            expected,
+            legacy_outcome_costs=legacy_outcome_costs,
+        )
+        if actual is None:
+            return False
+    if set(actual) != set(expected):
         return False
     for key, value in expected.items():
         actual_value = actual.get(key)
@@ -2865,3 +3525,90 @@ def _same_mapping(
         elif actual_value != value:
             return False
     return True
+
+
+def _normalize_legacy_cost_authorization(
+    authorization: Mapping[str, Any],
+) -> dict[str, Any]:
+    if "cost_limit_micro_usd" not in authorization:
+        return dict(authorization)
+    if "cost_limit_micro_cny" in authorization:
+        raise ValueError(
+            "cost_authorization contains both legacy and current cost fields"
+        )
+    normalized = dict(authorization)
+    legacy_limit = normalized.pop("cost_limit_micro_usd")
+    normalized["cost_limit_micro_cny"] = (
+        legacy_usd_micro_to_cny_micro(legacy_limit)
+    )
+    return normalized
+
+
+def _normalize_legacy_currency_metrics(
+    actual: Mapping[str, Any],
+    expected: Mapping[str, Any],
+    *,
+    legacy_outcome_costs: tuple[int, ...],
+) -> dict[str, Any] | None:
+    legacy_keys = (
+        "average_provider_cost_micro_usd",
+        "max_provider_cost_micro_usd",
+        "provider_cost_total_micro_usd",
+    )
+    current_keys = (
+        "average_provider_cost_micro_cny",
+        "max_provider_cost_micro_cny",
+        "provider_cost_total_micro_cny",
+    )
+    if not any(key in actual for key in legacy_keys):
+        return dict(actual)
+    if (
+        not all(key in actual for key in legacy_keys)
+        or any(key in actual for key in current_keys)
+    ):
+        return None
+    legacy_total = actual[legacy_keys[2]]
+    legacy_average = actual[legacy_keys[0]]
+    legacy_max = actual[legacy_keys[1]]
+    if any(
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        for value in (legacy_total, legacy_average, legacy_max)
+    ):
+        return None
+    expected_total = sum(legacy_outcome_costs)
+    expected_average = (
+        expected_total / len(legacy_outcome_costs)
+        if legacy_outcome_costs
+        else 0.0
+    )
+    expected_max = max(legacy_outcome_costs, default=0)
+    if not (
+        math.isclose(
+            float(legacy_total),
+            float(expected_total),
+            rel_tol=0.0,
+            abs_tol=1e-9,
+        )
+        and math.isclose(
+            float(legacy_average),
+            float(expected_average),
+            rel_tol=0.0,
+            abs_tol=1e-9,
+        )
+        and math.isclose(
+            float(legacy_max),
+            float(expected_max),
+            rel_tol=0.0,
+            abs_tol=1e-9,
+        )
+    ):
+        return None
+    normalized = {
+        key: value
+        for key, value in actual.items()
+        if key not in legacy_keys
+    }
+    for key in current_keys:
+        normalized[key] = expected[key]
+    return normalized

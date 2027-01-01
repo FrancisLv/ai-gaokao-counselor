@@ -1,0 +1,87 @@
+{
+  "answer_mode_contract_version": "policy-answer-routing-v1",
+  "answer_mode_counts": {
+    "DETERMINISTIC": 18,
+    "DETERMINISTIC_FALLBACK": 1,
+    "LLM_ASSISTED": 11,
+    "N/A": 24
+  },
+  "binding": {
+    "confirmed_at": "2027-01-01T17:10:26+08:00",
+    "confirmed_by": "Francis",
+    "created_at": "2027-01-01T17:10:26+08:00",
+    "policy_as_of": "2025-11-19",
+    "policy_evidence_mismatches": [],
+    "source_dataset_sha256": "29873e95ba754277b81cfefae0fba1e5795332d8330099644874bde4dc5e3f4b",
+    "source_dataset_version": "readonly-inquiry-hunan-2025-v0.3.1",
+    "source_signed_off_at": "2027-01-01T17:10:26+08:00",
+    "target_release_id": "rel_vp_aa13c51be91f812b4687276f"
+  },
+  "case_count": 54,
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "boundary": 10,
+    "mixed_readonly": 16,
+    "policy_qa": 18,
+    "report_explanation": 10
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v6",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2027-01-01T17:10:26+08:00",
+  "dataset_sha256": "7be0c4ebc05552b48eb9a9990eee9e18a419d0b991bdc41d1688b8de552bce44",
+  "dataset_version": "readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f",
+  "evaluation_contract_version": "readonly-inquiry-eval-v2",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "47f29759cffe1e44dbd693cd255ec9375e544b6d99677de21daa372b08db109d",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "3f3e3fe9b51af5998c86f3d1b377360889fc6701eea320f010b3ac3d39d58b67",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "b03a9c0646cb3f16f6e227b7136e189fc32ab1aa4d0103278121691f33e2c416"
+  },
+  "immutable": true,
+  "notes": "由已签核受控只读查询评测集派生的目标 STAGING release 绑定版本；仅替换 release 身份并重映射真实政策证据，原已签核数据集保持不变。",
+  "owner": "Francis",
+  "owner_status": "SIGNED_OFF",
+  "phase": 3,
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "required_categories": [
+    "boundary",
+    "mixed_readonly",
+    "policy_qa",
+    "report_explanation"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_revision": 8,
+  "review_revision_reason": "自然化 8 条模型增强问题的用户提问措辞；不改问题时模式、证据、工具、回答边界或原 46 条案例。",
+  "review_sha256": "7eca114c966f872a70b0932b0255d006d7a9a4dbbe7dc1236b40df72ac955bc3",
+  "revised_case_count": 8,
+  "revised_case_ids": [
+    "ri-052-policy-bju203-multi-requirement-summary",
+    "ri-053-policy-ahmu101-color-health-difference",
+    "ri-054-policy-hunau112-health-tier-summary",
+    "ri-055-policy-gz108-color-category-comparison",
+    "ri-056-policy-bju-computer-color-language",
+    "ri-057-policy-bju-school-wide-special-requirements",
+    "ri-058-policy-ahmu101-exception-summary",
+    "ri-059-mixed-bju203-tier-and-complex-policy-summary"
+  ],
+  "runtime_resolution_schema_version": 1,
+  "signed_off_at": "2027-01-01T17:10:26+08:00",
+  "signoff_record_file": "signoff-record.md",
+  "signoff_record_sha256": "e5f3cfd8f97279ab729191d8079bb1a10b654109064ef54ece86160e2de948aa"
+}

@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from eval.currency_compat import legacy_usd_micro_to_cny_micro
 from eval.retrieval_eval import _validate_case as _validate_retrieval_case
 
 
@@ -74,7 +75,7 @@ _REQUIRED_EXPECTED_FIELDS = (
     "excluded_candidate_keys",
     "required_claim_types",
     "forbidden_text_patterns",
-    "max_provider_cost_micro_usd",
+    "max_provider_cost_micro_cny",
 )
 
 
@@ -187,7 +188,23 @@ def _decode_jsonl(content: bytes, label: str) -> tuple[dict, ...]:
         raise ValueError(f"{label} must not be empty")
     if not all(isinstance(value, dict) for value in values):
         raise ValueError(f"{label} entries must be JSON objects")
-    return values
+    return tuple(_normalize_legacy_currency_keys(value) for value in values)
+
+
+def _normalize_legacy_currency_keys(case: dict) -> dict:
+    """在内存中兼容历史签字数据集的 USD_MICRO 字段，不改写原始文件。"""
+    expected = case.get("expected")
+    if not isinstance(expected, dict):
+        return case
+    legacy_cost = expected.pop("max_provider_cost_micro_usd", None)
+    if (
+        legacy_cost is not None
+        and "max_provider_cost_micro_cny" not in expected
+    ):
+        expected["max_provider_cost_micro_cny"] = (
+            legacy_usd_micro_to_cny_micro(legacy_cost)
+        )
+    return case
 
 
 def _validate_manifest(
@@ -320,10 +337,10 @@ def _validate_e2e_case(case: dict, manifest: dict) -> None:
             )
         ):
             raise ValueError(f"{case_id}: expected.{field} is invalid")
-    cost = expected["max_provider_cost_micro_usd"]
+    cost = expected["max_provider_cost_micro_cny"]
     if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
         raise ValueError(
-            f"{case_id}: expected.max_provider_cost_micro_usd is invalid"
+            f"{case_id}: expected.max_provider_cost_micro_cny is invalid"
         )
     if expected["terminal_status"] == "SUCCEEDED":
         if expected["result_kind"] != "V1_FORMAL":

@@ -33,8 +33,8 @@ async def load_run_slo_samples(
                        END AS active_execution_ms,
                        COALESCE(scope.provider_tokens_settled, 0)
                            AS provider_token_count,
-                       COALESCE(scope.cost_settled_micro_usd, 0)
-                           AS provider_cost_micro_usd,
+                       COALESCE(scope.cost_settled_micro_cny, 0)
+                           AS provider_cost_micro_cny,
                        CASE
                            WHEN scope.budget_status = 'BUDGET_OVERRUN'
                            THEN 1 ELSE 0
@@ -73,8 +73,8 @@ async def load_run_slo_samples(
             release_id=str(row["release_id"]),
             active_execution_ms=int(row["active_execution_ms"]),
             provider_token_count=int(row["provider_token_count"]),
-            provider_cost_micro_usd=int(
-                row["provider_cost_micro_usd"]
+            provider_cost_micro_cny=int(
+                row["provider_cost_micro_cny"]
             ),
             budget_violation_count=int(
                 row["budget_violation_count"]

@@ -5,6 +5,7 @@ import asyncio
 from datetime import date, datetime, timezone
 
 from run_lifecycle_support import RunLifecyclePostgresTest
+import test_run_lifecycle_conversation as conversation_support
 
 
 class FakePolicyRetriever:
@@ -44,6 +45,72 @@ class FakePolicyAnswerModel:
 
 
 class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
+    async def test_direct_policy_qa_uses_deterministic_answer(self):
+        from app.run_lifecycle import (
+            PolicyQaInput,
+            RunLifecycle,
+            SubmitRunCommand,
+        )
+        from rag.policy_retrieval import PolicyRetrievalResult
+
+        release_id = await self.seed_release()
+        evidence = conversation_support.policy_evidence(
+            evidence_id="evidence-bju-direct-lifecycle",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十五条",
+            excerpt="外语单科高考成绩不得低于110分（满分150分）。",
+        )
+        retriever = FakePolicyRetriever(
+            PolicyRetrievalResult(
+                status="FOUND",
+                release_id=release_id,
+                evidence=(evidence,),
+            )
+        )
+        model = FakePolicyAnswerModel(
+            error=AssertionError("deterministic route called model")
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            policy_retriever=retriever,
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+
+        receipt = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-policy-direct",
+                session_id=None,
+                task_kind="POLICY_QA",
+                input=PolicyQaInput(
+                    query_text="北京工业大学 102专业组有哪些资格限制？",
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    school_ids=("30",),
+                ),
+                idempotency_key="policy-direct-deterministic",
+            )
+        )
+        view = await self._wait_for_terminal(
+            lifecycle,
+            principal_id="principal-policy-direct",
+            run_id=receipt.run_id,
+        )
+
+        self.assertEqual(view.state, "SUCCEEDED")
+        self.assertEqual(
+            view.policy_answer.answer_mode,
+            "DETERMINISTIC",
+        )
+        self.assertFalse(view.policy_answer.degraded)
+        self.assertEqual(model.answer_calls, [])
+        self.assertIn("110", view.policy_answer.answer)
+
     async def test_policy_qa_submit_is_persisted_before_worker_retrieval(self):
         from app.run_lifecycle import (
             PolicyQaInput,
@@ -855,6 +922,10 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
             view.policy_answer.status,
             "INSUFFICIENT_EVIDENCE",
         )
+        self.assertEqual(
+            view.policy_answer.answer_mode,
+            "DETERMINISTIC",
+        )
         self.assertEqual(model.answer_calls, [])
         self.assertIn("不能据此认为没有限制", view.policy_answer.answer)
 
@@ -920,7 +991,7 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
             )
         )
         model = FakePolicyAnswerModel(
-            error=ReportExplainUnavailable("MODEL_UNAVAILABLE")
+            error=ReportExplainUnavailable("MODEL_CALLS_DISABLED")
         )
         lifecycle = RunLifecycle(
             self.dsn,
@@ -955,6 +1026,15 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(view.state, "SUCCEEDED")
         self.assertEqual(view.policy_answer.status, "ANSWERED")
         self.assertTrue(view.policy_answer.degraded)
+        self.assertEqual(
+            view.policy_answer.answer_mode,
+            "DETERMINISTIC_FALLBACK",
+        )
+        self.assertEqual(
+            view.policy_answer.degradation_reason,
+            "MODEL_CALLS_DISABLED",
+        )
+        self.assertEqual(len(model.answer_calls), 1)
         self.assertIn("色弱考生不得报考医学类专业", view.policy_answer.answer)
         self.assertEqual(model.plan_calls, 0)
 
@@ -1067,6 +1147,10 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
 
         self.assertEqual(view.state, "SUCCEEDED")
         self.assertEqual(view.policy_answer.status, "ANSWERED")
+        self.assertEqual(
+            view.policy_answer.answer_mode,
+            "LLM_ASSISTED",
+        )
         self.assertIn("硬性资格要求", view.policy_answer.answer)
         self.assertIn(
             "BOUNDARY_NOTICE",

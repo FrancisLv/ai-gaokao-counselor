@@ -13,6 +13,9 @@ from app.run_lifecycle.models import (
     ReportExplanationCitationView,
     ReportExplanationView,
 )
+from app.run_lifecycle.policy_answer_routing import (
+    POLICY_ANSWER_MODE_VALUES,
+)
 
 
 EXPLANATION_STATUS_ANSWERED = "ANSWERED"
@@ -266,12 +269,21 @@ def normalize_report_explanation_view(
         text = str(item.get("text") or "").strip()
         if kind not in REPORT_EXPLANATION_BLOCK_KINDS or not text:
             continue
+        answer_mode = str(
+            item.get("answer_mode") or ""
+        ).strip().upper()
+        if (
+            kind != "POLICY_EXPLANATION"
+            or answer_mode not in POLICY_ANSWER_MODE_VALUES
+        ):
+            answer_mode = ""
         blocks.append(
             ReportExplanationBlockView(
                 kind=kind,
                 text=text,
                 fact_refs=_string_tuple(item.get("fact_refs")),
                 evidence_ids=_string_tuple(item.get("evidence_ids")),
+                answer_mode=answer_mode,
             )
         )
     if not blocks and answer:

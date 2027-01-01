@@ -116,6 +116,7 @@ run.otel_trace_sampled            BOOLEAN NULL
 | 受控 Agent | `agent.node` | `prepare/plan/execute_tools/compose_answer/finalize` |
 | 受控 Agent | `agent.tool` | 工具名、状态、耗时；参数只记录脱敏摘要 |
 | 受控 Agent | `agent.model_call` | 角色、逻辑调用 ID 摘要、状态、耗时 |
+| 政策回答 | `policy.answer` | 回答模式、路由版本、政策范围与稳定原因；不含问题或政策正文 |
 | Algo | `algo.rpc` | RPC method、状态和耗时 |
 | LLM Gateway | `llm.logical_call` | 逻辑调用、缓存/重放、预算和状态 |
 | LLM Gateway | `llm.provider_attempt` | provider/model、attempt 序号、状态、耗时 |
@@ -132,8 +133,9 @@ run.otel_trace_sampled            BOOLEAN NULL
   - `tool_name`、`tool_effect_class`、`tool_status`；
   - `candidate_ref`、`evidence_id`；
   - `model_role`、`model_id`、`provider`、`attempt_no`；
-  - `input_tokens`、`output_tokens`、`cost_micro_usd`；
+  - `input_tokens`、`output_tokens`、`cost_micro_cny`；
   - `degraded`、`degradation_reason`、`stable_error_code`；
+  - `routing_version`、`answer_mode`、`policy_scope_kind`、`reason_code`；
 - 禁止属性：
   - Prompt、系统消息、用户原文、模型完整回答；
   - 健康、体检、色觉等原始画像内容；
@@ -161,7 +163,7 @@ run.otel_trace_sampled            BOOLEAN NULL
 | `agent_recovery_series_start_time_seconds` | Gauge | `graph_name,reason` | 恢复 counter 某标签序列首次被观测的时间 |
 | `agent_degraded_total` | Counter | `task_kind,reason` | Agent 降级结果 |
 | `llm_provider_attempts_total` | Counter | `model_role,model_id,provider,status` | 供应商 attempt |
-| `llm_provider_cost_micro_usd_total` | Counter | `model_role,model_id,provider` | 已结算费用 |
+| `llm_provider_cost_micro_cny_total` | Counter | `model_role,model_id,provider` | 已结算费用（`CNY_MICRO`） |
 | `llm_provider_tokens_total` | Counter | `model_role,model_id,provider,direction` | 已结算输入/输出 token |
 | `llm_budget_rejections_total` | Counter | `reason` | 预算拒绝和耗尽 |
 | `gateway_rate_limit_rejections_total` | Counter | `endpoint_class,reason` | Gateway 限流、容量和限流依赖拒绝 |
@@ -172,6 +174,7 @@ run.otel_trace_sampled            BOOLEAN NULL
 | `llm_budget_rejections_series_start_time_seconds` | Gauge | `reason` | 预算拒绝 counter 某标签序列首次被观测的时间 |
 | `llm_reconciliation_pending` | Gauge | `reason` | 待对账数量 |
 | `eligibility_gate_results_total` | Counter | `task_kind,status` | 每次资格门禁的真实结果；有效状态为 `COMPLETE/PARTIAL/BLOCKED`，`ERROR/UNKNOWN` 仅用于无效或不可用结果 |
+| `policy_answer_total` | Counter | `answer_mode,status` | 政策回答的模式与结果状态；模式只允许 `DETERMINISTIC/LLM_ASSISTED/DETERMINISTIC_FALLBACK` |
 | `run_queue_wait_series_start_time_seconds` | Gauge | `task_kind` | 队列等待 histogram 某标签序列首次被观测的时间 |
 | `run_active_execution_series_start_time_seconds` | Gauge | `task_kind,state` | 主动执行 histogram 某标签序列首次被观测的时间 |
 | `agent_node_duration_series_start_time_seconds` | Gauge | `graph_name,node_name,status` | Agent 节点 histogram 某标签序列首次被观测的时间 |
@@ -211,11 +214,12 @@ run.otel_trace_sampled            BOOLEAN NULL
 7. 资格 `UNKNOWN`、规则门禁拒绝和非法输出拦截；
 8. 最近失败/慢请求列表，可通过 `trace_id` 打开 Jaeger Trace。
 9. 全站日预算使用率、账号额度账户数、Gateway 限流拒绝和模型运行时闸门拒绝。
+10. 政策回答模式分布，区分确定性直答、模型增强和真实回退。
 
 Dashboard 的业务计数与结果以 PostgreSQL 权威账本为准，通过独立的
 `application-postgres` 数据源读取；这些面板不得用 Prometheus counter 外推
 冒充精确次数。覆盖 Run 总数/成功率/状态/失败原因、Provider attempt、Agent
-模型逻辑调用、token、费用、工具调用、资格门禁结果和 Agent 降级。资格门禁
+模型逻辑调用、token、费用、工具调用、资格门禁结果、政策回答模式和 Agent 降级。资格门禁
 结果同步持久化到 `run_eligibility_gate_result`；部署环境应通过
 `GRAFANA_POSTGRES_*` 注入专用只读账号。
 业务趋势面板必须先按 1 分钟生成评估时间点，再为每个时间点计算完整滚动窗口
@@ -254,6 +258,9 @@ Dashboard 的延迟分布以 PostgreSQL 中的实际样本为准：
 额度与当前活跃阶段累计，等待 HITL、排队和退避时间不计入。
 `LLM Provider Attempts`、`Agent 模型逻辑调用`、延迟分位数与待对账数量直接按
 PostgreSQL 权威账本或持久化事件统计，不再从 counter/gauge 多实例结果估算。
+“政策回答模式”面板从 `run_result.payload.answer_mode` 或
+`policy_answer_routing.answer_mode` 读取精确历史结果；`policy_answer_total`
+保留给 Prometheus 实时聚合与外部告警，不用于精确历史总数。
 
 ## 7. 隐私、采样与保留
 

@@ -34,6 +34,7 @@ func TestLLMGatewayMigrationFreshAndUpgradePaths(t *testing.T) {
 		"llm_runtime_control_audit",
 		"llm_platform_budget_setting",
 		"llm_platform_budget_limit_audit",
+		"llm_currency_migration_audit",
 	} {
 		var exists bool
 		if err := fixture.pool.QueryRow(context.Background(),
@@ -57,14 +58,14 @@ func TestLLMGatewayMigrationFreshAndUpgradePaths(t *testing.T) {
 	var tokenLimit, costLimit int64
 	var budgetStatus string
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT token_limit, cost_limit_micro_usd, budget_status
+		SELECT token_limit, cost_limit_micro_cny, budget_status
 		FROM llm_budget_scope
 		WHERE principal_id = $1 AND session_id = $2`,
 		fixture.principal, fixture.sessionID,
 	).Scan(&tokenLimit, &costLimit, &budgetStatus); err != nil {
 		t.Fatalf("读取 budget scope 默认值: %v", err)
 	}
-	if tokenLimit != 50000 || costLimit != 150000 || budgetStatus != "ACTIVE" {
+	if tokenLimit != 50000 || costLimit != 1023000 || budgetStatus != "ACTIVE" {
 		t.Fatalf("budget scope 默认值 = %d/%d/%q", tokenLimit, costLimit, budgetStatus)
 	}
 	if _, err := fixture.pool.Exec(context.Background(), `
@@ -88,7 +89,7 @@ func TestLLMGatewayMigrationFreshAndUpgradePaths(t *testing.T) {
 			logical_call_id, principal_id, session_id, run_id, role,
 			release_id, route_version, price_table_version, model_id,
 			request_hash, budget_scope_id, reserved_input_tokens,
-			reserved_output_tokens, reserved_cost_micro_usd
+			reserved_output_tokens, reserved_cost_micro_cny
 		)
 		SELECT 'logical-duplicate', principal_id, session_id, $1, 'profile',
 		       $2, $3, $4, $5, repeat('a', 64), budget_scope_id, 1, 1, 1
@@ -104,7 +105,7 @@ func TestLLMGatewayMigrationFreshAndUpgradePaths(t *testing.T) {
 			logical_call_id, principal_id, session_id, run_id, role,
 			release_id, route_version, price_table_version, model_id,
 			request_hash, budget_scope_id, reserved_input_tokens,
-			reserved_output_tokens, reserved_cost_micro_usd
+			reserved_output_tokens, reserved_cost_micro_cny
 		)
 		SELECT 'logical-duplicate', principal_id, session_id, $1, 'profile',
 		       $2, $3, $4, $5, repeat('b', 64), budget_scope_id, 1, 1, 1
@@ -117,7 +118,7 @@ func TestLLMGatewayMigrationFreshAndUpgradePaths(t *testing.T) {
 	}
 	if _, err := fixture.pool.Exec(context.Background(), `
 		UPDATE llm_price_entry
-		SET input_micro_usd_per_million_tokens = 9
+		SET input_micro_cny_per_million_tokens = 9
 		WHERE price_table_version = $1 AND model_id = $2`,
 		fixture.priceTable, fixture.model,
 	); err == nil {
@@ -281,5 +282,248 @@ func TestLLMGatewayMigrationUpgradesExistingRunSchema(t *testing.T) {
 	}
 	if !allowCache || !logicalCacheHit {
 		t.Fatalf("upgrade 后缓存列 = route %t logical %t", allowCache, logicalCacheHit)
+	}
+
+	for _, migration := range []string{
+		"114_llm_transport_error_detail.sql",
+		"162_runtime_resilience_budget.sql",
+		"163_runtime_resilience_controls.sql",
+		"164_runtime_budget_control_audits.sql",
+	} {
+		applyLLMGatewayMigration(t, pool, migration)
+	}
+	actorEmployeeID := uuid.NewString()
+	seed := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed legacy USD accounting data: %v", err)
+		}
+	}
+	seed(`
+		INSERT INTO llm_price_table (
+			price_table_version, currency_unit, effective_at
+		) VALUES (
+			'legacy-usd-price', 'USD_MICRO', NOW() - INTERVAL '1 day'
+		)
+	`)
+	seed(`
+		INSERT INTO llm_price_entry (
+			price_table_version, model_id,
+			input_micro_usd_per_million_tokens,
+			output_micro_usd_per_million_tokens
+		) VALUES
+			('legacy-usd-price', 'deepseek-v4-pro', 1320000, 3960000),
+			('legacy-usd-price', 'deepseek-flash', 300000, 1200000),
+			('legacy-usd-price', 'legacy-model', 1000000, 2000000)
+	`)
+	seed(`
+		UPDATE llm_price_table
+		SET published_at = NOW() - INTERVAL '1 hour'
+		WHERE price_table_version = 'legacy-usd-price'
+	`)
+	seed(`
+		INSERT INTO llm_budget_scope (
+			budget_scope_id, principal_id, session_id, currency_unit,
+			cost_limit_micro_usd, cost_settled_micro_usd,
+			cost_reserved_micro_usd
+		) VALUES (
+			gen_random_uuid(), 'currency-upgrade-principal', $1,
+			'USD_MICRO', 150000, 1000, 2000
+		)
+	`, sessionID)
+	seed(`
+		INSERT INTO llm_logical_call (
+			logical_call_id, principal_id, session_id, run_id, role,
+			release_id, route_version, price_table_version, model_id,
+			request_hash, budget_scope_id, status,
+			reserved_input_tokens, reserved_output_tokens,
+			reserved_cost_micro_usd, actual_input_tokens,
+			actual_output_tokens, actual_cost_micro_usd
+		)
+		SELECT 'logical-currency-migration', principal_id, session_id,
+		       $2, 'profile', $3, 'legacy-route', 'legacy-usd-price',
+		       'deepseek-v4-pro', repeat('a', 64), budget_scope_id,
+		       'SUCCEEDED', 1, 1, 1000, 1, 1, 1500
+		FROM llm_budget_scope
+		WHERE principal_id = 'currency-upgrade-principal'
+		  AND session_id = $1
+	`, sessionID, runID, releaseID)
+	seed(`
+		INSERT INTO llm_provider_attempt (
+			logical_call_pk, logical_call_id, attempt_no, model_id,
+			provider, status, reserved_tokens, reserved_cost_micro_usd,
+			input_tokens, output_tokens, cost_micro_usd
+		)
+		SELECT logical_call_pk, logical_call_id, 1, model_id, 'deepseek',
+		       'PENDING_RECONCILIATION', 1, 1000, 1, 1, 1500
+		FROM llm_logical_call
+		WHERE logical_call_id = 'logical-currency-migration'
+	`)
+	seed(`
+		INSERT INTO llm_attempt_reconciliation (
+			attempt_id, logical_call_pk, logical_call_id, outcome,
+			previous_attempt_status, previous_reserved_tokens,
+			previous_reserved_cost_micro_usd, input_tokens, output_tokens,
+			cost_micro_usd, evidence_ref, reconciled_at
+		)
+		SELECT attempt_id, logical_call_pk, logical_call_id, 'CHARGED',
+		       'PENDING_RECONCILIATION', 1, 1000, 1, 1, 1500,
+		       'legacy-usd-evidence', NOW()
+		FROM llm_provider_attempt
+		WHERE logical_call_id = 'logical-currency-migration'
+	`)
+	seed(`
+		INSERT INTO llm_call_log (cost_micro_usd)
+		VALUES (1500)
+	`)
+	seed(`
+		INSERT INTO llm_principal_budget_account (
+			principal_id, currency_unit,
+			reserved_micro_usd, settled_micro_usd
+		) VALUES (
+			'currency-upgrade-principal', 'USD_MICRO', 1000, 1500
+		)
+	`)
+	seed(`
+		INSERT INTO llm_principal_budget_grant (
+			principal_id, amount_micro_usd, source, idempotency_key
+		) VALUES (
+			'currency-upgrade-principal', 150000, 'INITIAL_FREE',
+			'legacy-initial-free'
+		)
+	`)
+	seed(`
+		INSERT INTO llm_platform_budget_period (
+			period_start, period_end, timezone, limit_micro_usd,
+			reserved_micro_usd, settled_micro_usd
+		) VALUES (
+			NOW() - INTERVAL '1 hour', NOW() + INTERVAL '1 hour',
+			'Asia/Shanghai', 1000000, 1000, 1500
+		)
+	`)
+	seed(`
+		INSERT INTO llm_platform_budget_setting (
+			setting_id, limit_micro_usd
+		) VALUES (1, 1000000)
+	`)
+	seed(`
+		INSERT INTO llm_platform_budget_limit_audit (
+			idempotency_key, period_start,
+			previous_limit_micro_usd, new_limit_micro_usd,
+			actor_employee_id, reason
+		) VALUES (
+			'legacy-platform-limit', NOW() - INTERVAL '1 hour',
+			900000, 1000000, $1, '币种迁移验证'
+		)
+	`, actorEmployeeID)
+
+	applyLLMGatewayMigration(
+		t,
+		pool,
+		"165_llm_accounting_currency_cny.sql",
+	)
+
+	var (
+		budgetLimit, budgetSettled, budgetReserved int64
+		priceInput, priceOutput, fallbackInput    int64
+		accountReserved, accountSettled            int64
+		grantAmount, platformLimit                 int64
+		auditPrevious, auditNew                    int64
+		logicalReserved, logicalActual              int64
+		attemptReserved, attemptActual              int64
+		reconciliationReserved, reconciliationCost int64
+		callLogCost                                int64
+		migrationRate                              float64
+		currencyUnit                               string
+	)
+	if err := pool.QueryRow(ctx, `
+		SELECT (SELECT cost_limit_micro_cny FROM llm_budget_scope
+		        WHERE principal_id = 'currency-upgrade-principal'),
+		       (SELECT cost_settled_micro_cny FROM llm_budget_scope
+		        WHERE principal_id = 'currency-upgrade-principal'),
+		       (SELECT cost_reserved_micro_cny FROM llm_budget_scope
+		        WHERE principal_id = 'currency-upgrade-principal'),
+		       (SELECT input_micro_cny_per_million_tokens
+		        FROM llm_price_entry
+		        WHERE price_table_version = 'legacy-usd-price'
+		          AND model_id = 'deepseek-v4-pro'),
+		       (SELECT output_micro_cny_per_million_tokens
+		        FROM llm_price_entry
+		        WHERE price_table_version = 'legacy-usd-price'
+		          AND model_id = 'deepseek-v4-pro'),
+		       (SELECT input_micro_cny_per_million_tokens
+		        FROM llm_price_entry
+		        WHERE price_table_version = 'legacy-usd-price'
+		          AND model_id = 'deepseek-flash'),
+		       (SELECT reserved_micro_cny FROM llm_principal_budget_account
+		        WHERE principal_id = 'currency-upgrade-principal'),
+		       (SELECT settled_micro_cny FROM llm_principal_budget_account
+		        WHERE principal_id = 'currency-upgrade-principal'),
+		       (SELECT amount_micro_cny FROM llm_principal_budget_grant
+		        WHERE principal_id = 'currency-upgrade-principal'),
+		       (SELECT limit_micro_cny FROM llm_platform_budget_period),
+		       (SELECT previous_limit_micro_cny
+		        FROM llm_platform_budget_limit_audit),
+		       (SELECT new_limit_micro_cny
+		        FROM llm_platform_budget_limit_audit),
+		       (SELECT reserved_cost_micro_cny FROM llm_logical_call
+		        WHERE logical_call_id = 'logical-currency-migration'),
+		       (SELECT actual_cost_micro_cny FROM llm_logical_call
+		        WHERE logical_call_id = 'logical-currency-migration'),
+		       (SELECT reserved_cost_micro_cny FROM llm_provider_attempt
+		        WHERE logical_call_id = 'logical-currency-migration'),
+		       (SELECT cost_micro_cny FROM llm_provider_attempt
+		        WHERE logical_call_id = 'logical-currency-migration'),
+		       (SELECT previous_reserved_cost_micro_cny
+		        FROM llm_attempt_reconciliation),
+		       (SELECT cost_micro_cny FROM llm_attempt_reconciliation),
+		       (SELECT cost_micro_cny FROM llm_call_log ORDER BY id DESC LIMIT 1),
+		       (SELECT conversion_rate
+		        FROM llm_currency_migration_audit
+		        WHERE migration_key = '165-llm-accounting-currency-cny'),
+		       (SELECT currency_unit FROM llm_budget_scope
+		        WHERE principal_id = 'currency-upgrade-principal')
+	`).Scan(
+		&budgetLimit, &budgetSettled, &budgetReserved,
+		&priceInput, &priceOutput, &fallbackInput,
+		&accountReserved, &accountSettled, &grantAmount,
+		&platformLimit, &auditPrevious, &auditNew,
+		&logicalReserved, &logicalActual,
+		&attemptReserved, &attemptActual,
+		&reconciliationReserved, &reconciliationCost,
+		&callLogCost, &migrationRate, &currencyUnit,
+	); err != nil {
+		t.Fatalf("读取币种迁移结果: %v", err)
+	}
+	if budgetLimit != 1023000 || budgetSettled != 6820 ||
+		budgetReserved != 13640 || priceInput != 9000000 ||
+		priceOutput != 27000000 || fallbackInput != 2000000 ||
+		accountReserved != 6820 || accountSettled != 10230 ||
+		grantAmount != 1023000 || platformLimit != 6820000 ||
+		auditPrevious != 6138000 || auditNew != 6820000 ||
+		logicalReserved != 6820 || logicalActual != 10230 ||
+		attemptReserved != 6820 || attemptActual != 10230 ||
+		reconciliationReserved != 6820 ||
+		reconciliationCost != 10230 || callLogCost != 10230 ||
+		migrationRate != 6.82 || currencyUnit != "CNY_MICRO" {
+		t.Fatalf(
+			"legacy USD 迁移结果异常: %d %d %d price=%d/%d/%d account=%d/%d grant=%d platform=%d audit=%d/%d logical=%d/%d attempt=%d/%d reconciliation=%d/%d call_log=%d rate=%v currency=%q",
+			budgetLimit, budgetSettled, budgetReserved,
+			priceInput, priceOutput, fallbackInput,
+			accountReserved, accountSettled, grantAmount,
+			platformLimit, auditPrevious, auditNew,
+			logicalReserved, logicalActual,
+			attemptReserved, attemptActual,
+			reconciliationReserved, reconciliationCost,
+			callLogCost, migrationRate, currencyUnit,
+		)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE llm_price_entry
+		SET input_micro_cny_per_million_tokens = 1
+		WHERE price_table_version = 'legacy-usd-price'
+		  AND model_id = 'deepseek-v4-pro'
+	`); err == nil {
+		t.Fatal("币种迁移后必须恢复已发布价格不可变触发器")
 	}
 }

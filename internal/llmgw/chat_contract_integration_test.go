@@ -35,7 +35,7 @@ func TestChatCommitsBudgetAndLedgerThroughGeneratedClient(t *testing.T) {
 		if err := fixture.pool.QueryRow(ctx, `
 			SELECT logical.status, attempt.status,
 			       budget.provider_tokens_reserved,
-			       budget.cost_reserved_micro_usd
+			       budget.cost_reserved_micro_cny
 			FROM llm_logical_call logical
 			JOIN llm_provider_attempt attempt
 			  ON attempt.logical_call_pk = logical.logical_call_pk
@@ -79,8 +79,8 @@ func TestChatCommitsBudgetAndLedgerThroughGeneratedClient(t *testing.T) {
 	if got := resp.GetUsage().GetOutputTokens(); got != 500 {
 		t.Fatalf("typed output tokens = %d, want 500", got)
 	}
-	if got := resp.GetCostDetail().GetActualMicroUsd(); got != 2000 {
-		t.Fatalf("actual cost = %d USD_MICRO, want 2000", got)
+	if got := resp.GetCostDetail().GetActualMicroCny(); got != 2000 {
+		t.Fatalf("actual cost = %d CNY_MICRO, want 2000", got)
 	}
 	if got := resp.GetCostDetail().GetSettlementStatus(); got != "SETTLED" {
 		t.Fatalf("settlement status = %q, want SETTLED", got)
@@ -95,7 +95,7 @@ func TestChatCommitsBudgetAndLedgerThroughGeneratedClient(t *testing.T) {
 		t.Fatalf("attempt summaries = %d, want 1", len(resp.GetAttempts()))
 	}
 	attempt := resp.GetAttempts()[0]
-	if attempt.GetAttemptId() == "" || attempt.GetStatus() != "SUCCEEDED" || attempt.GetCostMicroUsd() != 2000 {
+	if attempt.GetAttemptId() == "" || attempt.GetStatus() != "SUCCEEDED" || attempt.GetCostMicroCny() != 2000 {
 		t.Fatalf("attempt = %+v", attempt)
 	}
 
@@ -117,8 +117,8 @@ func TestChatCommitsBudgetAndLedgerThroughGeneratedClient(t *testing.T) {
 			attempt.attempt_id::text,
 			budget.provider_tokens_settled,
 			budget.provider_tokens_reserved,
-			budget.cost_settled_micro_usd,
-			budget.cost_reserved_micro_usd,
+			budget.cost_settled_micro_cny,
+			budget.cost_reserved_micro_cny,
 			call.ledger_entry_id::text,
 			call.status
 		FROM llm_budget_scope budget
@@ -695,7 +695,7 @@ func TestChatRejectsMissingPriceBeforeProvider(t *testing.T) {
 	if _, err := fixture.pool.Exec(context.Background(), `
 		INSERT INTO llm_price_table (
 			price_table_version, currency_unit, effective_at, published_at
-		) VALUES ($1, 'USD_MICRO', NOW() - INTERVAL '1 minute', NOW())`,
+		) VALUES ($1, 'CNY_MICRO', NOW() - INTERVAL '1 minute', NOW())`,
 		emptyPriceTable,
 	); err != nil {
 		t.Fatalf("创建空价格版本: %v", err)

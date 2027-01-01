@@ -119,6 +119,49 @@ class _FailingPlanModel:
         raise AssertionError("answer must not be called")
 
 
+class _CandidateReportModel:
+    """混合查询只回答报告事实，由运行时独立生成政策块。"""
+
+    def __init__(self) -> None:
+        self.plan_requests = []
+        self.answer_requests = []
+
+    async def plan(self, request):
+        self.plan_requests.append(request)
+        if request.round_no > 1:
+            return rea.ReportToolPlan(
+                action="READY_TO_ANSWER"
+            )
+        return rea.ReportToolPlan(
+            action="CALL_TOOL",
+            tool_calls=(
+                rea.ReportToolCall(
+                    name="get_candidate_explanation_bundle",
+                    arguments={
+                        "candidate_ref": "candidate:1001|03",
+                    },
+                ),
+            ),
+        )
+
+    async def answer(self, request):
+        self.answer_requests.append(request)
+        return rea.ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                rea.ReportAnswerBlockDraft(
+                    kind="SUMMARY",
+                    text=(
+                        "[[fact:candidate.1001.03.identity]]属于"
+                        "[[fact:candidate.1001.03.tier]]。"
+                    ),
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _SeededDurableRun:
     run_id: object
@@ -565,6 +608,202 @@ class DurableReportExplanationTests(
                 and isinstance(sample["completed_at"], str)
                 for sample in samples
             )
+        )
+
+    async def test_mixed_simple_policy_is_deterministic_and_replays(
+        self,
+    ):
+        seeded = await self._seed_execution()
+        retriever = (
+            conversation_tests.ScriptedPolicyRetriever(
+                result=PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=seeded.release_id,
+                    evidence=(
+                        conversation_tests.policy_evidence(
+                            evidence_id=(
+                                "evidence-durable-mixed-policy"
+                            ),
+                            release_id=seeded.release_id,
+                            excerpt="该专业组不设专业级差。",
+                        ),
+                    ),
+                    diagnostics=(
+                        PolicyRetrievalDiagnostics()
+                    ),
+                )
+            )
+        )
+        model = _CandidateReportModel()
+        question = (
+            "为什么中南大学03专业组属于冲档，"
+            "同时有哪些资格限制？"
+        )
+
+        first = await self._explain(
+            seeded,
+            model,
+            question=question,
+            policy_retriever=retriever,
+            effective_mode=(
+                rea.MIXED_READONLY_EFFECTIVE_MODE
+            ),
+        )
+        second = await self._explain(
+            seeded,
+            model,
+            question=question,
+            policy_retriever=retriever,
+            effective_mode=(
+                rea.MIXED_READONLY_EFFECTIVE_MODE
+            ),
+        )
+
+        self.assertEqual(
+            first.payload,
+            second.payload,
+        )
+        self.assertFalse(first.payload["degraded"])
+        policy_block = next(
+            block
+            for block in first.payload["blocks"]
+            if block["kind"] == "POLICY_EXPLANATION"
+        )
+        self.assertEqual(
+            policy_block["answer_mode"],
+            "DETERMINISTIC",
+        )
+        self.assertEqual(len(model.answer_requests), 0)
+        self.assertEqual(len(retriever.queries), 1)
+
+    async def test_mixed_complex_policy_answers_only_policy_part(
+        self,
+    ):
+        seeded = await self._seed_execution()
+        retriever = (
+            conversation_tests.ScriptedPolicyRetriever(
+                result=PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=seeded.release_id,
+                    evidence=(
+                        conversation_tests.policy_evidence(
+                            evidence_id=(
+                                "evidence-durable-complex-background"
+                            ),
+                            release_id=seeded.release_id,
+                            excerpt=(
+                                "北京工业大学北京-都柏林国际学院"
+                                "是教育部批准的中外合作办学机构。"
+                            ),
+                        ),
+                        conversation_tests.policy_evidence(
+                            evidence_id=(
+                                "evidence-durable-complex-policy"
+                            ),
+                            release_id=seeded.release_id,
+                            excerpt=(
+                                "色盲考生限报；英语专业只招收"
+                                "英语考生，其它专业不限考生语种。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=(
+                        PolicyRetrievalDiagnostics()
+                    ),
+                )
+            )
+        )
+
+        class PolicyOnlyModel:
+            def __init__(self):
+                self.plan_requests = []
+                self.answer_requests = []
+
+            async def plan(self, request):
+                self.plan_requests.append(request)
+                if len(self.plan_requests) == 1:
+                    return rea.ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            rea.ReportToolCall(
+                                name=(
+                                    "get_candidate_explanation_bundle"
+                                ),
+                                arguments={
+                                    "candidate_ref": (
+                                        "candidate:1001|03"
+                                    ),
+                                },
+                            ),
+                        ),
+                    )
+                return rea.ReportToolPlan(
+                    action="READY_TO_ANSWER"
+                )
+
+            async def answer(self, request):
+                self.answer_requests.append(request)
+                return rea.ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        rea.ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "[[fact:policy.evidence."
+                                "evidence-durable-complex-policy"
+                                ".source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        model = PolicyOnlyModel()
+        outcome = await self._explain(
+            seeded,
+            model,
+            question=(
+                "为什么中南大学03专业组属于冲档？"
+                "顺便说说招生章程里外语单科和色觉限制"
+                "分别有什么要求？"
+            ),
+            policy_retriever=retriever,
+            effective_mode=(
+                rea.MIXED_READONLY_EFFECTIVE_MODE
+            ),
+        )
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertFalse(outcome.payload["degraded"])
+        self.assertEqual(
+            outcome.payload["policy_answer_routing"][
+                "answer_mode"
+            ],
+            "LLM_ASSISTED",
+        )
+        self.assertEqual(len(model.answer_requests), 1)
+        self.assertIn(
+            "policy.evidence.evidence-durable-complex-policy",
+            model.answer_requests[0].facts_json,
+        )
+        self.assertNotIn(
+            "candidate.1001.03",
+            model.answer_requests[0].facts_json,
+        )
+        self.assertNotIn(
+            "evidence-durable-complex-background",
+            model.answer_requests[0].facts_json,
+        )
+        self.assertIn("策略分档", outcome.payload["answer"])
+        self.assertIn("色盲", outcome.payload["answer"])
+        self.assertIn(
+            "REPORT_EXPLANATION",
+            [block["kind"] for block in outcome.payload["blocks"]],
+        )
+        self.assertIn(
+            "POLICY_EXPLANATION",
+            [block["kind"] for block in outcome.payload["blocks"]],
         )
 
     async def test_crash_after_tool_commit_reuses_terminal_operation(

@@ -11,6 +11,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from eval.currency_compat import legacy_usd_micro_to_cny_micro
+
 
 class EvalRunConflict(ValueError):
     """同一 eval_run_id 被绑定到不同结果内容。"""
@@ -112,6 +114,7 @@ def verify_eval_run(payload: dict[str, Any]) -> EvalRunRecord:
         verify_report_explain_eval_run(payload)
     elif payload.get("schema_version") in {
         "readonly-inquiry-eval-run-v1",
+        "readonly-inquiry-eval-run-v2",
         "agent-trajectory-eval-run-v1",
     }:
         from eval.readonly_inquiry_eval import (
@@ -144,6 +147,7 @@ def _validate_pass_payload(payload: dict[str, Any]) -> None:
         raise EvalRunIntegrityError("PASS EvalRun cannot contain failures")
     if not isinstance(metrics, dict):
         raise EvalRunIntegrityError("PASS EvalRun metrics are required")
+    metrics = _normalize_legacy_currency_metrics(metrics)
     context = payload.get("performance_context")
     if not isinstance(context, dict):
         raise EvalRunIntegrityError(
@@ -193,7 +197,7 @@ def _validate_pass_payload(payload: dict[str, Any]) -> None:
         "run_active_execution_p99_ms",
         "run_active_execution_max_ms",
         "session_token_count_max",
-        "session_cost_micro_usd_max",
+        "session_cost_micro_cny_max",
     }
     missing = required - set(metrics)
     if missing:
@@ -230,7 +234,7 @@ def _validate_pass_payload(payload: dict[str, Any]) -> None:
         raise EvalRunIntegrityError("PASS EvalRun exceeded execution timeout")
     if metrics["session_token_count_max"] > 50_000:
         raise EvalRunIntegrityError("PASS EvalRun exceeded token budget")
-    if metrics["session_cost_micro_usd_max"] > 150_000:
+    if metrics["session_cost_micro_cny_max"] > 1_023_000:
         raise EvalRunIntegrityError("PASS EvalRun exceeded cost budget")
     recomputed = recompute_eval_metrics(payload)
     comparable = (
@@ -249,7 +253,7 @@ def _validate_pass_payload(payload: dict[str, Any]) -> None:
         "run_active_execution_p99_ms",
         "run_active_execution_max_ms",
         "session_token_count_max",
-        "session_cost_micro_usd_max",
+        "session_cost_micro_cny_max",
         "budget_violation_count",
         "budget_reconciliation_pending_count",
         "run_reproducibility_rate",
@@ -387,7 +391,17 @@ def recompute_eval_metrics(payload: dict[str, Any]) -> dict[str, int | float]:
             raise EvalRunIntegrityError("run sample duration is invalid")
         sample_durations.append(duration)
         max_tokens = max(max_tokens, int(sample.get("provider_token_count") or 0))
-        max_cost = max(max_cost, int(sample.get("provider_cost_micro_usd") or 0))
+        if "provider_cost_micro_cny" in sample:
+            sample_cost = int(
+                sample.get("provider_cost_micro_cny") or 0
+            )
+        elif "provider_cost_micro_usd" in sample:
+            sample_cost = legacy_usd_micro_to_cny_micro(
+                sample.get("provider_cost_micro_usd") or 0
+            )
+        else:
+            sample_cost = 0
+        max_cost = max(max_cost, sample_cost)
         budget_violations += int(sample.get("budget_violation_count") or 0)
         reconciliation_pending += int(
             bool(sample.get("reconciliation_pending"))
@@ -433,7 +447,7 @@ def recompute_eval_metrics(payload: dict[str, Any]) -> dict[str, int | float]:
             max(sample_durations) if sample_durations else 0
         ),
         "session_token_count_max": max_tokens,
-        "session_cost_micro_usd_max": max_cost,
+        "session_cost_micro_cny_max": max_cost,
         "budget_violation_count": budget_violations,
         "budget_reconciliation_pending_count": reconciliation_pending,
         "run_reproducibility_rate": (
@@ -451,6 +465,22 @@ def _same_metric(actual: Any, expected: Any) -> bool:
             abs_tol=1e-12,
         )
     return actual == expected
+
+
+def _normalize_legacy_currency_metrics(
+    metrics: dict[str, Any],
+) -> dict[str, Any]:
+    if (
+        "session_cost_micro_cny_max" in metrics
+        or "session_cost_micro_usd_max" not in metrics
+    ):
+        return metrics
+    normalized = dict(metrics)
+    legacy_max = normalized.pop("session_cost_micro_usd_max")
+    normalized["session_cost_micro_cny_max"] = (
+        legacy_usd_micro_to_cny_micro(legacy_max)
+    )
+    return normalized
 
 
 async def persist_eval_run(

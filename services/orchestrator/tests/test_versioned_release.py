@@ -341,7 +341,7 @@ def build_isolated_readonly_release_evidence(
             provider_backed=provider_backed,
             provider_attempt_count=1 if provider_backed else 0,
             model_call_count=1 if provider_backed else 0,
-            provider_cost_micro_usd=100 if provider_backed else 0,
+            provider_cost_micro_cny=100 if provider_backed else 0,
             latency_ms=100 if provider_backed else 10,
             queue_ms=5,
             active_execution_ms=90 if provider_backed else 5,
@@ -358,7 +358,7 @@ def build_isolated_readonly_release_evidence(
     authorization = {
         "confirmed_at": "2026-12-29T17:55:45+08:00",
         "confirmed_by": "Francis",
-        "cost_limit_micro_usd": 100_000,
+        "cost_limit_micro_cny": 100_000,
     }
     report = evaluate_readonly_inquiry_cases(
         dataset,
@@ -510,7 +510,7 @@ def _agent_real_outcomes(dataset) -> dict:
             provider_backed=provider_backed,
             provider_attempt_count=1 if provider_backed else 0,
             model_call_count=1 if provider_backed else 0,
-            provider_cost_micro_usd=100 if provider_backed else 0,
+            provider_cost_micro_cny=100 if provider_backed else 0,
             latency_ms=100 if provider_backed else 10,
             queue_ms=5,
             active_execution_ms=90 if provider_backed else 5,
@@ -557,7 +557,7 @@ def _build_real_agent_eval(
     authorization = {
         "confirmed_at": "2026-12-30T15:25:23+08:00",
         "confirmed_by": "Francis",
-        "cost_limit_micro_usd": 100_000,
+        "cost_limit_micro_cny": 100_000,
     }
     report = evaluate_readonly_inquiry_cases(
         dataset,

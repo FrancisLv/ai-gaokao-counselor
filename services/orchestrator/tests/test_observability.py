@@ -28,6 +28,7 @@ from app.observability import (
     capture_run_trace_context,
     client_interceptors,
     emit_agent_tool_span,
+    emit_policy_answer_span,
     init_observability,
     mark_current_run_attempt_error,
     observed_span,
@@ -80,6 +81,50 @@ class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(captured.trace_id), 32)
         self.assertEqual(len(captured.span_id), 16)
         self.assertFalse(captured.sampled)
+
+    def test_policy_answer_span_records_only_closed_route_attributes(
+        self,
+    ):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(
+            SimpleSpanProcessor(exporter)
+        )
+        tracer = provider.get_tracer("policy-routing-test")
+        with patch(
+            "app.observability.trace.get_tracer",
+            return_value=tracer,
+        ):
+            emit_policy_answer_span(
+                start_time_ns=1,
+                attributes={
+                    "routing_version": (
+                        "policy-answer-routing-v1"
+                    ),
+                    "answer_mode": "DETERMINISTIC",
+                    "policy_scope_kind": "MAJOR_GROUP",
+                    "reason_code": "DIRECT_SINGLE_POLICY_FACT",
+                },
+            )
+        spans = exporter.get_finished_spans()
+        provider.shutdown()
+
+        self.assertEqual(len(spans), 1)
+        span = spans[0]
+        self.assertEqual(span.name, "policy.answer")
+        self.assertEqual(
+            dict(span.attributes),
+            {
+                "routing_version": (
+                    "policy-answer-routing-v1"
+                ),
+                "answer_mode": "DETERMINISTIC",
+                "policy_scope_kind": "MAJOR_GROUP",
+                "reason_code": (
+                    "DIRECT_SINGLE_POLICY_FACT"
+                ),
+            },
+        )
 
     def test_run_trace_context_and_attempt_link(self):
         row = {

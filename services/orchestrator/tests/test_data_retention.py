@@ -1080,7 +1080,7 @@ class DataRetentionTests(RunLifecyclePostgresTest):
                     price_table_version, currency_unit, effective_at, published_at
                 )
                 VALUES (
-                    'price-v1', 'USD_MICRO',
+                    'price-v1', 'CNY_MICRO',
                     NOW() - INTERVAL '2 years', NOW() - INTERVAL '2 years'
                 )
                 """
@@ -1104,8 +1104,8 @@ class DataRetentionTests(RunLifecyclePostgresTest):
                     run_id, role, release_id, route_version, price_table_version,
                     model_id, request_hash, budget_scope_id, status,
                     reserved_input_tokens, reserved_output_tokens,
-                    reserved_cost_micro_usd, actual_input_tokens,
-                    actual_output_tokens, actual_cost_micro_usd,
+                    reserved_cost_micro_cny, actual_input_tokens,
+                    actual_output_tokens, actual_cost_micro_cny,
                     response_payload, error_reason, created_at, updated_at,
                     completed_at
                 )
@@ -1133,8 +1133,8 @@ class DataRetentionTests(RunLifecyclePostgresTest):
                 """
                 INSERT INTO llm_provider_attempt (
                     attempt_id, logical_call_pk, logical_call_id, model_id,
-                    provider, status, reserved_tokens, reserved_cost_micro_usd,
-                    input_tokens, output_tokens, cost_micro_usd,
+                    provider, status, reserved_tokens, reserved_cost_micro_cny,
+                    input_tokens, output_tokens, cost_micro_cny,
                     provider_request_id, error_code, created_at
                 )
                 VALUES (
@@ -1190,7 +1190,7 @@ class DataRetentionTests(RunLifecyclePostgresTest):
                 await conn.execute(
                     """
                     SELECT provider_request_id, error_code, input_tokens,
-                           output_tokens, cost_micro_usd
+                           output_tokens, cost_micro_cny
                     FROM llm_provider_attempt WHERE attempt_id = %s
                     """,
                     (attempt_id,),
@@ -1218,7 +1218,7 @@ class DataRetentionTests(RunLifecyclePostgresTest):
             "error_code": None,
             "input_tokens": 10,
             "output_tokens": 10,
-            "cost_micro_usd": 100,
+            "cost_micro_cny": 100,
         })
         self.assertEqual(call_log, {
             "trace_id": None,

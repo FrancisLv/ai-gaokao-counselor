@@ -44,12 +44,21 @@ SOURCE_FILES = (
     "data/golden/readonly-inquiry-policy-hunan-2025-v0.1.0-draft/manifest.json",
     "data/golden/readonly-inquiry-hunan-2025-v0.1.0-draft/manifest.json",
     "data/golden/readonly-inquiry-hunan-2025-v0.1.0/manifest.json",
+    "data/golden/readonly-inquiry-hunan-2025-v0.2.0-draft/manifest.json",
+    "data/golden/readonly-inquiry-hunan-2025-v0.3.0-draft/manifest.json",
+    "data/golden/readonly-inquiry-hunan-2025-v0.3.1-draft/manifest.json",
+    "data/golden/readonly-inquiry-hunan-2025-v0.3.2-draft/manifest.json",
     "scripts/build_readonly_inquiry_eval_datasets.py",
+    "scripts/build_readonly_inquiry_v020_dataset.py",
+    "scripts/build_readonly_inquiry_v030_dataset.py",
+    "scripts/build_readonly_inquiry_v031_dataset.py",
+    "scripts/build_readonly_inquiry_v032_dataset.py",
     "scripts/build_agent_trajectory_eval_datasets.py",
     "scripts/run_readonly_inquiry_eval.py",
     "scripts/run_readonly_inquiry_real_eval.py",
     "services/orchestrator/app/run_lifecycle/trajectory.py",
     "services/orchestrator/app/run_lifecycle/policy_answer.py",
+    "services/orchestrator/app/run_lifecycle/policy_answer_routing.py",
     "services/orchestrator/app/run_lifecycle/readonly_inquiry.py",
     "services/orchestrator/app/run_lifecycle/report_explanation.py",
     "services/orchestrator/app/run_lifecycle/report_explain_agent.py",
@@ -103,7 +112,7 @@ def parse_args(argv: list[str] | None = None):
     )
     parser.add_argument("--git-sha")
     parser.add_argument(
-        "--cost-limit-micro-usd",
+        "--cost-limit-micro-cny",
         type=int,
         default=0,
     )
@@ -269,17 +278,17 @@ def _cost_authorization(
     args,
     generated_at: str,
 ) -> dict[str, Any] | None:
-    if args.cost_limit_micro_usd < 0:
+    if args.cost_limit_micro_cny < 0:
         raise ValueError(
-            "cost_limit_micro_usd cannot be negative"
+            "cost_limit_micro_cny cannot be negative"
         )
-    if bool(args.cost_limit_micro_usd) != bool(
+    if bool(args.cost_limit_micro_cny) != bool(
         args.cost_confirmed_by.strip()
     ):
         raise ValueError(
             "费用上限与 confirmed_by 必须同时提供"
         )
-    if args.cost_limit_micro_usd <= 0:
+    if args.cost_limit_micro_cny <= 0:
         if args.cost_confirmed_at.strip():
             raise ValueError(
                 "未提供费用上限时不能填写 confirmed_at"
@@ -298,8 +307,8 @@ def _cost_authorization(
     return {
         "confirmed_at": confirmed_at,
         "confirmed_by": args.cost_confirmed_by.strip(),
-        "cost_limit_micro_usd": (
-            args.cost_limit_micro_usd
+        "cost_limit_micro_cny": (
+            args.cost_limit_micro_cny
         ),
     }
 

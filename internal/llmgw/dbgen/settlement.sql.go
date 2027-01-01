@@ -16,7 +16,7 @@ UPDATE llm_logical_call
 SET status = 'SUCCEEDED',
     actual_input_tokens = $1,
     actual_output_tokens = $2,
-    actual_cost_micro_usd = $3,
+    actual_cost_micro_cny = $3,
     response_payload = $4,
     completed_at = $5,
     updated_at = $5
@@ -27,7 +27,7 @@ WHERE logical_call_pk = $6::uuid
 type CompleteLogicalCallParams struct {
 	ActualInputTokens  pgtype.Int8
 	ActualOutputTokens pgtype.Int8
-	ActualCostMicroUsd pgtype.Int8
+	ActualCostMicroCny pgtype.Int8
 	ResponsePayload    []byte
 	CompletedAt        pgtype.Timestamptz
 	Column6            pgtype.UUID
@@ -37,7 +37,7 @@ func (q *Queries) CompleteLogicalCall(ctx context.Context, arg CompleteLogicalCa
 	result, err := q.db.Exec(ctx, completeLogicalCall,
 		arg.ActualInputTokens,
 		arg.ActualOutputTokens,
-		arg.ActualCostMicroUsd,
+		arg.ActualCostMicroCny,
 		arg.ResponsePayload,
 		arg.CompletedAt,
 		arg.Column6,
@@ -91,7 +91,7 @@ UPDATE llm_provider_attempt
 SET status = 'PENDING_RECONCILIATION',
     input_tokens = $1,
     output_tokens = $2,
-    cost_micro_usd = $3,
+    cost_micro_cny = $3,
     provider_request_id = NULLIF($4, ''),
     error_code = $5,
     finished_at = $6
@@ -102,7 +102,7 @@ WHERE attempt_id = $7::uuid
 type MarkAttemptBudgetOverrunParams struct {
 	InputTokens  pgtype.Int8
 	OutputTokens pgtype.Int8
-	CostMicroUsd pgtype.Int8
+	CostMicroCny pgtype.Int8
 	Column4      interface{}
 	ErrorCode    pgtype.Text
 	FinishedAt   pgtype.Timestamptz
@@ -113,7 +113,7 @@ func (q *Queries) MarkAttemptBudgetOverrun(ctx context.Context, arg MarkAttemptB
 	result, err := q.db.Exec(ctx, markAttemptBudgetOverrun,
 		arg.InputTokens,
 		arg.OutputTokens,
-		arg.CostMicroUsd,
+		arg.CostMicroCny,
 		arg.Column4,
 		arg.ErrorCode,
 		arg.FinishedAt,
@@ -128,7 +128,7 @@ func (q *Queries) MarkAttemptBudgetOverrun(ctx context.Context, arg MarkAttemptB
 const markAttemptNoCharge = `-- name: MarkAttemptNoCharge :execrows
 UPDATE llm_provider_attempt
 SET status = 'FAILED_NO_CHARGE',
-    cost_micro_usd = 0,
+    cost_micro_cny = 0,
     provider_request_id = NULLIF($1, ''),
     error_code = $2,
     finished_at = $3
@@ -191,7 +191,7 @@ UPDATE llm_provider_attempt
 SET status = 'SUCCEEDED',
     input_tokens = $1,
     output_tokens = $2,
-    cost_micro_usd = $3,
+    cost_micro_cny = $3,
     provider_request_id = NULLIF($4, ''),
     error_code = $5,
     error_detail = $6,
@@ -203,7 +203,7 @@ WHERE attempt_id = $8::uuid
 type MarkAttemptRejectedSucceededParams struct {
 	InputTokens  pgtype.Int8
 	OutputTokens pgtype.Int8
-	CostMicroUsd pgtype.Int8
+	CostMicroCny pgtype.Int8
 	Column4      interface{}
 	ErrorCode    pgtype.Text
 	ErrorDetail  string
@@ -215,7 +215,7 @@ func (q *Queries) MarkAttemptRejectedSucceeded(ctx context.Context, arg MarkAtte
 	result, err := q.db.Exec(ctx, markAttemptRejectedSucceeded,
 		arg.InputTokens,
 		arg.OutputTokens,
-		arg.CostMicroUsd,
+		arg.CostMicroCny,
 		arg.Column4,
 		arg.ErrorCode,
 		arg.ErrorDetail,
@@ -233,7 +233,7 @@ UPDATE llm_provider_attempt
 SET status = 'SUCCEEDED',
     input_tokens = $1,
     output_tokens = $2,
-    cost_micro_usd = $3,
+    cost_micro_cny = $3,
     provider_request_id = NULLIF($4, ''),
     error_code = NULL,
     finished_at = $5
@@ -244,7 +244,7 @@ WHERE attempt_id = $6::uuid
 type MarkAttemptSucceededParams struct {
 	InputTokens  pgtype.Int8
 	OutputTokens pgtype.Int8
-	CostMicroUsd pgtype.Int8
+	CostMicroCny pgtype.Int8
 	Column4      interface{}
 	FinishedAt   pgtype.Timestamptz
 	Column6      pgtype.UUID
@@ -254,7 +254,7 @@ func (q *Queries) MarkAttemptSucceeded(ctx context.Context, arg MarkAttemptSucce
 	result, err := q.db.Exec(ctx, markAttemptSucceeded,
 		arg.InputTokens,
 		arg.OutputTokens,
-		arg.CostMicroUsd,
+		arg.CostMicroCny,
 		arg.Column4,
 		arg.FinishedAt,
 		arg.Column6,
@@ -297,7 +297,7 @@ UPDATE llm_logical_call
 SET status = 'BUDGET_OVERRUN',
     actual_input_tokens = $1,
     actual_output_tokens = $2,
-    actual_cost_micro_usd = $3,
+    actual_cost_micro_cny = $3,
     response_payload = NULL,
     error_reason = $4,
     updated_at = $5
@@ -308,7 +308,7 @@ WHERE logical_call_pk = $6::uuid
 type MarkLogicalCallBudgetOverrunParams struct {
 	ActualInputTokens  pgtype.Int8
 	ActualOutputTokens pgtype.Int8
-	ActualCostMicroUsd pgtype.Int8
+	ActualCostMicroCny pgtype.Int8
 	ErrorReason        pgtype.Text
 	UpdatedAt          pgtype.Timestamptz
 	Column6            pgtype.UUID
@@ -318,7 +318,7 @@ func (q *Queries) MarkLogicalCallBudgetOverrun(ctx context.Context, arg MarkLogi
 	result, err := q.db.Exec(ctx, markLogicalCallBudgetOverrun,
 		arg.ActualInputTokens,
 		arg.ActualOutputTokens,
-		arg.ActualCostMicroUsd,
+		arg.ActualCostMicroCny,
 		arg.ErrorReason,
 		arg.UpdatedAt,
 		arg.Column6,
@@ -357,7 +357,7 @@ UPDATE llm_logical_call
 SET status = 'FAILED',
     actual_input_tokens = $1,
     actual_output_tokens = $2,
-    actual_cost_micro_usd = $3,
+    actual_cost_micro_cny = $3,
     response_payload = NULL,
     error_reason = $4,
     completed_at = $5,
@@ -369,7 +369,7 @@ WHERE logical_call_pk = $6::uuid
 type RejectLogicalCallParams struct {
 	ActualInputTokens  pgtype.Int8
 	ActualOutputTokens pgtype.Int8
-	ActualCostMicroUsd pgtype.Int8
+	ActualCostMicroCny pgtype.Int8
 	ErrorReason        pgtype.Text
 	CompletedAt        pgtype.Timestamptz
 	Column6            pgtype.UUID
@@ -379,7 +379,7 @@ func (q *Queries) RejectLogicalCall(ctx context.Context, arg RejectLogicalCallPa
 	result, err := q.db.Exec(ctx, rejectLogicalCall,
 		arg.ActualInputTokens,
 		arg.ActualOutputTokens,
-		arg.ActualCostMicroUsd,
+		arg.ActualCostMicroCny,
 		arg.ErrorReason,
 		arg.CompletedAt,
 		arg.Column6,
@@ -393,7 +393,7 @@ func (q *Queries) RejectLogicalCall(ctx context.Context, arg RejectLogicalCallPa
 const releaseBudgetReservation = `-- name: ReleaseBudgetReservation :execrows
 UPDATE llm_budget_scope
 SET provider_tokens_reserved = provider_tokens_reserved - $1,
-    cost_reserved_micro_usd = cost_reserved_micro_usd - $2,
+    cost_reserved_micro_cny = cost_reserved_micro_cny - $2,
     updated_at = $3
 WHERE budget_scope_id = (
     SELECT budget_scope_id
@@ -401,12 +401,12 @@ WHERE budget_scope_id = (
     WHERE logical_call_pk = $4::uuid
 )
   AND provider_tokens_reserved >= $1
-  AND cost_reserved_micro_usd >= $2
+  AND cost_reserved_micro_cny >= $2
 `
 
 type ReleaseBudgetReservationParams struct {
 	ProviderTokensReserved int64
-	CostReservedMicroUsd   int64
+	CostReservedMicroCny   int64
 	UpdatedAt              pgtype.Timestamptz
 	Column4                pgtype.UUID
 }
@@ -414,7 +414,7 @@ type ReleaseBudgetReservationParams struct {
 func (q *Queries) ReleaseBudgetReservation(ctx context.Context, arg ReleaseBudgetReservationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, releaseBudgetReservation,
 		arg.ProviderTokensReserved,
-		arg.CostReservedMicroUsd,
+		arg.CostReservedMicroCny,
 		arg.UpdatedAt,
 		arg.Column4,
 	)
@@ -427,9 +427,9 @@ func (q *Queries) ReleaseBudgetReservation(ctx context.Context, arg ReleaseBudge
 const settleBudget = `-- name: SettleBudget :execrows
 UPDATE llm_budget_scope
 SET provider_tokens_reserved = provider_tokens_reserved - $1,
-    cost_reserved_micro_usd = cost_reserved_micro_usd - $2,
+    cost_reserved_micro_cny = cost_reserved_micro_cny - $2,
     provider_tokens_settled = provider_tokens_settled + $3,
-    cost_settled_micro_usd = cost_settled_micro_usd + $4,
+    cost_settled_micro_cny = cost_settled_micro_cny + $4,
     updated_at = $5
 WHERE budget_scope_id = (
     SELECT budget_scope_id
@@ -437,14 +437,14 @@ WHERE budget_scope_id = (
     WHERE logical_call_pk = $6::uuid
 )
   AND provider_tokens_reserved >= $1
-  AND cost_reserved_micro_usd >= $2
+  AND cost_reserved_micro_cny >= $2
 `
 
 type SettleBudgetParams struct {
 	ProviderTokensReserved int64
-	CostReservedMicroUsd   int64
+	CostReservedMicroCny   int64
 	ProviderTokensSettled  int64
-	CostSettledMicroUsd    int64
+	CostSettledMicroCny    int64
 	UpdatedAt              pgtype.Timestamptz
 	Column6                pgtype.UUID
 }
@@ -452,9 +452,9 @@ type SettleBudgetParams struct {
 func (q *Queries) SettleBudget(ctx context.Context, arg SettleBudgetParams) (int64, error) {
 	result, err := q.db.Exec(ctx, settleBudget,
 		arg.ProviderTokensReserved,
-		arg.CostReservedMicroUsd,
+		arg.CostReservedMicroCny,
 		arg.ProviderTokensSettled,
-		arg.CostSettledMicroUsd,
+		arg.CostSettledMicroCny,
 		arg.UpdatedAt,
 		arg.Column6,
 	)

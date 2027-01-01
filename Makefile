@@ -32,7 +32,7 @@ SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
 .PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery charter-urls charter-manifest charter-import charter-extract charter-extract-worker major-category-discovery major-category-discovery-worker \
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import real-policy-snapshot-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
-.PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-v025-eval report-explain-eval-real readonly-inquiry-datasets readonly-inquiry-eval readonly-inquiry-phase1-eval readonly-inquiry-phase2-eval readonly-inquiry-phase3-eval readonly-inquiry-eval-real agent-trajectory-datasets agent-trajectory-eval agent-fault-injected-eval history-probability-eval \
+.PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-v025-eval report-explain-eval-real readonly-inquiry-datasets readonly-inquiry-v020-datasets readonly-inquiry-v020-eval readonly-inquiry-v030-datasets readonly-inquiry-v030-eval readonly-inquiry-v031-datasets readonly-inquiry-v031-eval readonly-inquiry-v032-datasets readonly-inquiry-v032-eval readonly-inquiry-eval readonly-inquiry-phase1-eval readonly-inquiry-phase2-eval readonly-inquiry-phase3-eval readonly-inquiry-eval-real agent-trajectory-datasets agent-trajectory-eval agent-fault-injected-eval history-probability-eval \
         report-explain-v026-eval \
         versioned-release-prepare versioned-release-activate versioned-release-activate-readonly versioned-release-activate-agent-trajectory versioned-release-rollback versioned-release-status
 
@@ -243,6 +243,42 @@ readonly-inquiry-datasets: ## 校验三阶段受控只读查询不可变数据�
 	$(PY) scripts/build_readonly_inquiry_eval_datasets.py \
 		--profile v0.1.1 --check
 
+readonly-inquiry-v020-datasets: ## 校验 v0.2.0 回答模式评测草稿
+	$(PY) scripts/build_readonly_inquiry_v020_dataset.py --check
+
+readonly-inquiry-v020-eval: api-py ## v0.2.0 回答模式离线契约基线
+	$(PY) scripts/run_readonly_inquiry_eval.py \
+		--dataset data/golden/readonly-inquiry-hunan-2025-v0.2.0-draft \
+		--fixture \
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/readonly-inquiry-v020-contract.json)"
+
+readonly-inquiry-v030-datasets: ## 校验 v0.3.0 模型增强覆盖评测草稿
+	$(PY) scripts/build_readonly_inquiry_v030_dataset.py --check
+
+readonly-inquiry-v030-eval: api-py ## v0.3.0 模型增强覆盖离线契约基线
+	$(PY) scripts/run_readonly_inquiry_eval.py \
+		--dataset data/golden/readonly-inquiry-hunan-2025-v0.3.0-draft \
+		--fixture \
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/readonly-inquiry-v030-contract.json)"
+
+readonly-inquiry-v031-datasets: ## 校验 v0.3.1 自然化措辞评测草稿
+	$(PY) scripts/build_readonly_inquiry_v031_dataset.py --check
+
+readonly-inquiry-v031-eval: api-py ## v0.3.1 自然化措辞离线契约基线
+	$(PY) scripts/run_readonly_inquiry_eval.py \
+		--dataset data/golden/readonly-inquiry-hunan-2025-v0.3.1-draft \
+		--fixture \
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/readonly-inquiry-v031-contract.json)"
+
+readonly-inquiry-v032-datasets: ## 校验 v0.3.2 契约修订评测草稿
+	$(PY) scripts/build_readonly_inquiry_v032_dataset.py --check
+
+readonly-inquiry-v032-eval: api-py ## v0.3.2 契约修订离线契约基线
+	$(PY) scripts/run_readonly_inquiry_eval.py \
+		--dataset data/golden/readonly-inquiry-hunan-2025-v0.3.2-draft \
+		--fixture \
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/readonly-inquiry-v032-contract.json)"
+
 readonly-inquiry-eval: api-py ## 受控只读查询 45 条候选集离线契约评测
 	$(PY) scripts/run_readonly_inquiry_eval.py \
 		--dataset data/golden/readonly-inquiry-hunan-2025-v0.1.0 \
@@ -272,7 +308,7 @@ readonly-inquiry-eval-real: api-py ## 评测只读查询真实 outcomes；需 OU
 	$(PY) scripts/run_readonly_inquiry_eval.py \
 		--dataset $(if $(DATASET),$(DATASET),data/golden/readonly-inquiry-hunan-2025-v0.1.0) \
 		--outcomes "$(OUTCOMES)" \
-		--cost-limit-micro-usd "$(if $(COST_LIMIT_MICRO_USD),$(COST_LIMIT_MICRO_USD),0)" \
+		--cost-limit-micro-cny "$(if $(COST_LIMIT_MICRO_CNY),$(COST_LIMIT_MICRO_CNY),0)" \
 		--cost-confirmed-by "$(COST_CONFIRMED_BY)" \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/readonly-inquiry-real-baseline.json)" \
 		$(if $(REVIEW_OUTPUT),--review-output "$(REVIEW_OUTPUT)",) \

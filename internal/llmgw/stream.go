@@ -62,8 +62,8 @@ func (o *grpcStreamObserver) OnReserved(
 		PriceTableVersion: prepared.route.priceVersion,
 		ReleaseId:         prepared.releaseID,
 		Cost: &llmgwv1.Cost{
-			CurrencyUnit:     "USD_MICRO",
-			ReservedMicroUsd: prepared.reservedCost,
+			CurrencyUnit:     "CNY_MICRO",
+			ReservedMicroCny: prepared.reservedCost,
 			SettlementStatus: "RESERVED",
 		},
 	})

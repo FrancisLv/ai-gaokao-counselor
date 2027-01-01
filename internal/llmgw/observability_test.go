@@ -230,7 +230,7 @@ func TestLLMCoreSpansAndMetricsDoNotExposeContent(
 	for _, name := range []string{
 		obs.MetricAgentModelCalls,
 		obs.MetricLLMProviderAttempts,
-		obs.MetricLLMProviderCostMicroUSD,
+		obs.MetricLLMProviderCostMicroCNY,
 		obs.MetricLLMBudgetRejections,
 		obs.MetricLLMReconciliationPending,
 	} {

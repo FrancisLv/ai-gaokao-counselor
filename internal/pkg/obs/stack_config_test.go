@@ -633,6 +633,18 @@ func TestRuntimeReliabilityDashboardAvoidsDuplicatePendingAndBlankZeros(
 		) {
 		t.Fatalf("circuit state panel = %#v", panels[25])
 	}
+	if panels[26].Title != "政策回答模式（近 1 小时）" ||
+		panels[26].Datasource.UID != "application-postgres" ||
+		!strings.Contains(
+			panels[26].Targets[0].RawSQL,
+			"policy_answer_routing",
+		) ||
+		!strings.Contains(
+			panels[26].Targets[0].RawSQL,
+			"DETERMINISTIC_FALLBACK",
+		) {
+		t.Fatalf("policy answer mode panel = %#v", panels[26])
+	}
 
 	pending := panels[14]
 	if pending.Datasource.UID != "application-postgres" {

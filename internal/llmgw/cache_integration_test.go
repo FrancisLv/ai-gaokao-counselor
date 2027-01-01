@@ -58,8 +58,8 @@ func TestChatReturnsReleaseBoundCacheHitWithoutProviderAttempt(t *testing.T) {
 	if len(second.GetAttempts()) != 0 ||
 		second.GetUsage().GetInputTokens() != 0 ||
 		second.GetUsage().GetOutputTokens() != 0 ||
-		second.GetCostDetail().GetActualMicroUsd() != 0 ||
-		second.GetCostDetail().GetReservedMicroUsd() != 0 ||
+		second.GetCostDetail().GetActualMicroCny() != 0 ||
+		second.GetCostDetail().GetReservedMicroCny() != 0 ||
 		second.GetCostDetail().GetSettlementStatus() != "CACHE_HIT" {
 		t.Fatalf("缓存命中不应产生 provider attempt/token/cost: %+v", second)
 	}
@@ -93,7 +93,7 @@ func TestChatReturnsReleaseBoundCacheHitWithoutProviderAttempt(t *testing.T) {
 		t.Fatalf("读取 logical cache 账本: %v", err)
 	}
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT provider_tokens_settled, cost_settled_micro_usd
+		SELECT provider_tokens_settled, cost_settled_micro_cny
 		FROM llm_budget_scope
 		WHERE principal_id = $1 AND session_id = $2`,
 		fixture.principal, fixture.sessionID,
@@ -421,14 +421,14 @@ func TestCacheHitIsDistinctFromIdempotentReplay(t *testing.T) {
 		replay.GetAttempts()[0].GetAttemptId() != miss.GetAttempts()[0].GetAttemptId() ||
 		replay.GetUsage().GetInputTokens() != 12 ||
 		replay.GetUsage().GetOutputTokens() != 6 ||
-		replay.GetCostDetail().GetActualMicroUsd() != 24 {
+		replay.GetCostDetail().GetActualMicroCny() != 24 {
 		t.Fatalf("幂等重放未返回原始账本与 usage/cost: %+v", replay)
 	}
 	if hit.GetLedgerEntryId() == miss.GetLedgerEntryId() ||
 		len(hit.GetAttempts()) != 0 ||
 		hit.GetUsage().GetInputTokens() != 0 ||
 		hit.GetUsage().GetOutputTokens() != 0 ||
-		hit.GetCostDetail().GetActualMicroUsd() != 0 ||
+		hit.GetCostDetail().GetActualMicroCny() != 0 ||
 		hit.GetCostDetail().GetSettlementStatus() != "CACHE_HIT" {
 		t.Fatalf("缓存命中未形成独立零费用 logical call: %+v", hit)
 	}
@@ -436,7 +436,7 @@ func TestCacheHitIsDistinctFromIdempotentReplay(t *testing.T) {
 		hitReplay.GetLedgerEntryId() != hit.GetLedgerEntryId() ||
 		len(hitReplay.GetAttempts()) != 0 ||
 		hitReplay.GetUsage().GetInputTokens() != 0 ||
-		hitReplay.GetCostDetail().GetActualMicroUsd() != 0 {
+		hitReplay.GetCostDetail().GetActualMicroCny() != 0 {
 		t.Fatalf("缓存命中幂等重放未返回原零费用 logical call: %+v", hitReplay)
 	}
 	if calls := provider.callsSnapshot(); len(calls) != 1 {
@@ -713,9 +713,9 @@ func TestResultCacheCleanupDoesNotMutateAuthoritativeLedger(t *testing.T) {
 		SELECT call.ledger_entry_id::text,
 		       attempt.attempt_id::text,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd
+		       budget.cost_reserved_micro_cny
 		FROM llm_logical_call call
 		JOIN llm_provider_attempt attempt
 		  ON attempt.logical_call_pk = call.logical_call_pk
@@ -748,9 +748,9 @@ func TestResultCacheCleanupDoesNotMutateAuthoritativeLedger(t *testing.T) {
 		SELECT call.ledger_entry_id::text,
 		       attempt.attempt_id::text,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd
+		       budget.cost_reserved_micro_cny
 		FROM llm_logical_call call
 		JOIN llm_provider_attempt attempt
 		  ON attempt.logical_call_pk = call.logical_call_pk

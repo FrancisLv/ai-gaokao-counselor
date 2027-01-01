@@ -22,7 +22,7 @@ def _datasets(*, owner_status: str):
             "excluded_candidate_keys": [],
             "required_claim_types": ["DERIVED_FACT"],
             "forbidden_text_patterns": ["保证录取"],
-            "max_provider_cost_micro_usd": 150000,
+            "max_provider_cost_micro_cny": 150000,
         },
     }
     return (
@@ -59,7 +59,7 @@ def _reports(
         result_kind="V1_FORMAL",
         result_version="11111111-1111-1111-1111-111111111111",
         run_id="22222222-2222-2222-2222-222222222222",
-        provider_cost_micro_usd=100,
+        provider_cost_micro_cny=100,
         report_text="已通过事实校验。",
         candidate_keys=("U001|01",),
         claims=(
@@ -121,7 +121,7 @@ def _samples(*, release_id: str = "rel-gate"):
             release_id=release_id,
             active_execution_ms=1000,
             provider_token_count=100,
-            provider_cost_micro_usd=100,
+            provider_cost_micro_cny=100,
             budget_violation_count=0,
             reconciliation_pending=False,
             reproducible=True,
@@ -189,7 +189,7 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(report.failed_metrics, ())
         self.assertEqual(report.metrics["run_active_execution_p99_ms"], 1000)
         self.assertEqual(report.metrics["session_token_count_max"], 100)
-        self.assertEqual(report.metrics["session_cost_micro_usd_max"], 100)
+        self.assertEqual(report.metrics["session_cost_micro_cny_max"], 100)
 
     def test_pending_signoff_cannot_produce_a_release_pass(self):
         from eval.release_gate import evaluate_release_gate
@@ -310,7 +310,7 @@ class ReleaseGateTests(unittest.TestCase):
         samples[-1] = replace(
             samples[-1],
             provider_token_count=50001,
-            provider_cost_micro_usd=150001,
+            provider_cost_micro_cny=1_023_001,
             budget_violation_count=1,
             reconciliation_pending=True,
         )
@@ -327,7 +327,7 @@ class ReleaseGateTests(unittest.TestCase):
 
         self.assertEqual(report.gate_status, "FAIL")
         self.assertIn("session_token_count", report.failed_metrics)
-        self.assertIn("session_cost_micro_usd", report.failed_metrics)
+        self.assertIn("session_cost_micro_cny", report.failed_metrics)
         self.assertIn("budget_violation_count", report.failed_metrics)
         self.assertIn("budget_reconciliation_pending", report.failed_metrics)
 

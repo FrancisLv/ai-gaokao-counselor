@@ -40,10 +40,10 @@ type CharterRulePrefilterEfficiency struct {
 	PrefilterCallCount                   int64  `json:"prefilter_call_count"`
 	MainModelCallCount                   int64  `json:"main_model_call_count"`
 	BaselineBatchCount                   *int   `json:"baseline_batch_count"`
-	PrefilterActualCostMicroUSD          *int64 `json:"prefilter_actual_cost_micro_usd"`
-	MainModelActualCostMicroUSD          *int64 `json:"main_model_actual_cost_micro_usd"`
-	EstimatedNoPrefilterMainCostMicroUSD *int64 `json:"estimated_no_prefilter_main_cost_micro_usd"`
-	EstimatedNetSavingMicroUSD           *int64 `json:"estimated_net_saving_micro_usd"`
+	PrefilterActualCostMicroCNY          *int64 `json:"prefilter_actual_cost_micro_cny"`
+	MainModelActualCostMicroCNY          *int64 `json:"main_model_actual_cost_micro_cny"`
+	EstimatedNoPrefilterMainCostMicroCNY *int64 `json:"estimated_no_prefilter_main_cost_micro_cny"`
+	EstimatedNetSavingMicroCNY           *int64 `json:"estimated_net_saving_micro_cny"`
 	EstimateStatus                       string `json:"estimate_status"`
 	EstimateUnavailableReason            string `json:"estimate_unavailable_reason,omitempty"`
 }
@@ -55,13 +55,13 @@ type charterPrefilterLedgerGroup struct {
 	InputTokens        int64
 	OutputTokens       int64
 	MissingTokenCount  int64
-	ActualCostMicroUSD int64
+	ActualCostMicroCNY int64
 	MissingCostCount   int64
 }
 
 type charterPrefilterModelPrice struct {
-	InputMicroUSDPerMillionTokens  int64
-	OutputMicroUSDPerMillionTokens int64
+	InputMicroCNYPerMillionTokens  int64
+	OutputMicroCNYPerMillionTokens int64
 }
 
 func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
@@ -310,14 +310,14 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		switch row.Role {
 		case "rule_prefilter":
 			prefilterCalls += row.CallCount
-			prefilterCost += row.ActualCostMicroUSD
+			prefilterCost += row.ActualCostMicroCNY
 			prefilterMissingCost += row.MissingCostCount
 		case "rule_extract":
 			mainCalls += row.CallCount
 			mainInputTokens += row.InputTokens
 			mainOutputTokens += row.OutputTokens
 			mainTokenMissing += row.MissingTokenCount
-			mainCost += row.ActualCostMicroUSD
+			mainCost += row.ActualCostMicroCNY
 			mainMissingCost += row.MissingCostCount
 		}
 	}
@@ -326,18 +326,18 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 
 	if prefilterCalls > 0 {
 		if prefilterMissingCost == 0 {
-			efficiency.PrefilterActualCostMicroUSD = int64Pointer(prefilterCost)
+			efficiency.PrefilterActualCostMicroCNY = int64Pointer(prefilterCost)
 		}
 	} else if efficiency.PrefilterMode == "DISABLED" ||
 		(observationCount > 0 && proposedRouteCount == 0) {
-		efficiency.PrefilterActualCostMicroUSD = int64Pointer(0)
+		efficiency.PrefilterActualCostMicroCNY = int64Pointer(0)
 	}
 	if mainCalls > 0 {
 		if mainMissingCost == 0 {
-			efficiency.MainModelActualCostMicroUSD = int64Pointer(mainCost)
+			efficiency.MainModelActualCostMicroCNY = int64Pointer(mainCost)
 		}
 	} else if efficiency.MainModelProcessedCount == 0 {
-		efficiency.MainModelActualCostMicroUSD = int64Pointer(0)
+		efficiency.MainModelActualCostMicroCNY = int64Pointer(0)
 	}
 
 	reason := ""
@@ -355,8 +355,8 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 	case mainTokenMissing > 0 || mainInputTokens+mainOutputTokens == 0:
 		reason = prefilterEfficiencyReasonTokenUsageMissing
 	case mainMissingCost > 0 || prefilterMissingCost > 0 ||
-		efficiency.MainModelActualCostMicroUSD == nil ||
-		efficiency.PrefilterActualCostMicroUSD == nil:
+		efficiency.MainModelActualCostMicroCNY == nil ||
+		efficiency.PrefilterActualCostMicroCNY == nil:
 		reason = prefilterEfficiencyReasonCallCostMissing
 	case baselineIncomplete > 0 || efficiency.BaselineBatchCount == nil:
 		reason = prefilterEfficiencyReasonBaselineBatches
@@ -382,7 +382,7 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 			}
 		}
 		if reason == "" {
-			estimatedMainCost, ok := estimatePrefilterMainCostMicroUSD(
+			estimatedMainCost, ok := estimatePrefilterMainCostMicroCNY(
 				ledgerRows,
 				prices,
 				int64(efficiency.MainModelProcessedCount),
@@ -390,11 +390,11 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 			)
 			if ok {
 				netSaving := estimatedMainCost -
-					*efficiency.MainModelActualCostMicroUSD -
-					*efficiency.PrefilterActualCostMicroUSD
-				efficiency.EstimatedNoPrefilterMainCostMicroUSD =
+					*efficiency.MainModelActualCostMicroCNY -
+					*efficiency.PrefilterActualCostMicroCNY
+				efficiency.EstimatedNoPrefilterMainCostMicroCNY =
 					int64Pointer(estimatedMainCost)
-				efficiency.EstimatedNetSavingMicroUSD =
+				efficiency.EstimatedNetSavingMicroCNY =
 					int64Pointer(netSaving)
 				efficiency.EstimateStatus =
 					prefilterEfficiencyEstimateAvailable
@@ -422,9 +422,9 @@ func (p *PostgresAdmin) loadCharterPrefilterLedgerRows(
 		           WHERE call.actual_input_tokens IS NULL
 		              OR call.actual_output_tokens IS NULL
 		       )::bigint,
-		       COALESCE(SUM(call.actual_cost_micro_usd), 0)::bigint,
+		       COALESCE(SUM(call.actual_cost_micro_cny), 0)::bigint,
 		       COUNT(*) FILTER (
-		           WHERE call.actual_cost_micro_usd IS NULL
+		           WHERE call.actual_cost_micro_cny IS NULL
 		       )::bigint
 		FROM llm_logical_call call
 		JOIN run ON run.run_id = call.run_id
@@ -449,7 +449,7 @@ func (p *PostgresAdmin) loadCharterPrefilterLedgerRows(
 			&row.InputTokens,
 			&row.OutputTokens,
 			&row.MissingTokenCount,
-			&row.ActualCostMicroUSD,
+			&row.ActualCostMicroCNY,
 			&row.MissingCostCount,
 		); err != nil {
 			return nil, err
@@ -488,8 +488,8 @@ func (p *PostgresAdmin) loadCurrentPrefilterModelPrices(
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT entry.model_id,
-		       entry.input_micro_usd_per_million_tokens,
-		       entry.output_micro_usd_per_million_tokens
+		       entry.input_micro_cny_per_million_tokens,
+		       entry.output_micro_cny_per_million_tokens
 		FROM llm_price_entry entry
 		WHERE entry.price_table_version = $1
 		  AND entry.model_id = ANY($2::text[])
@@ -506,8 +506,8 @@ func (p *PostgresAdmin) loadCurrentPrefilterModelPrices(
 		var price charterPrefilterModelPrice
 		if err := rows.Scan(
 			&modelID,
-			&price.InputMicroUSDPerMillionTokens,
-			&price.OutputMicroUSDPerMillionTokens,
+			&price.InputMicroCNYPerMillionTokens,
+			&price.OutputMicroCNYPerMillionTokens,
 		); err != nil {
 			return nil, err
 		}
@@ -516,7 +516,7 @@ func (p *PostgresAdmin) loadCurrentPrefilterModelPrices(
 	return result, rows.Err()
 }
 
-func estimatePrefilterMainCostMicroUSD(
+func estimatePrefilterMainCostMicroCNY(
 	ledgerRows []charterPrefilterLedgerGroup,
 	prices map[string]charterPrefilterModelPrice,
 	mainModelProcessedUnitCount int64,
@@ -540,11 +540,11 @@ func estimatePrefilterMainCostMicroUSD(
 		}
 		line := new(big.Int).Mul(
 			big.NewInt(row.InputTokens),
-			big.NewInt(price.InputMicroUSDPerMillionTokens),
+			big.NewInt(price.InputMicroCNYPerMillionTokens),
 		)
 		outputLine := new(big.Int).Mul(
 			big.NewInt(row.OutputTokens),
-			big.NewInt(price.OutputMicroUSDPerMillionTokens),
+			big.NewInt(price.OutputMicroCNYPerMillionTokens),
 		)
 		line.Add(line, outputLine)
 		numerator.Add(numerator, line)

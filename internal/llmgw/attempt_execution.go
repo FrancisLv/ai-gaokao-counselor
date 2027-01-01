@@ -183,7 +183,7 @@ func (s *Service) executeProviderAttempts(
 			return nil, s.markProviderUnknown(ctx, prepared, errors.New("provider returned negative usage"))
 		}
 
-		actualCostMicroUSD, err := actualCost(prepared.selected, result.InputTokens, result.OutputTokens)
+		actualCostMicroCNY, err := actualCost(prepared.selected, result.InputTokens, result.OutputTokens)
 		if err != nil {
 			return nil, s.markProviderUnknown(ctx, prepared, err)
 		}
@@ -197,11 +197,11 @@ func (s *Service) executeProviderAttempts(
 			result,
 		) {
 			return nil, s.settleSensitiveOutputFailure(
-				ctx, prepared, result, actualCostMicroUSD, actualTokens,
+				ctx, prepared, result, actualCostMicroCNY, actualTokens,
 			)
 		}
-		if actualCostMicroUSD > prepared.reservedCost || actualTokens > prepared.reservedTokens {
-			return nil, s.markBudgetOverrun(ctx, prepared, result, actualCostMicroUSD)
+		if actualCostMicroCNY > prepared.reservedCost || actualTokens > prepared.reservedTokens {
+			return nil, s.markBudgetOverrun(ctx, prepared, result, actualCostMicroCNY)
 		}
 		if prepared.schema != nil {
 			structuredOutput, err := validateStructuredOutput(prepared.schema, result.Content)
@@ -213,11 +213,11 @@ func (s *Service) executeProviderAttempts(
 				) {
 					return nil, s.settleRuleModelOutputTruncated(
 						ctx, prepared, result,
-						actualCostMicroUSD, actualTokens, err,
+						actualCostMicroCNY, actualTokens, err,
 					)
 				}
 				return nil, s.settleSchemaFailure(
-					ctx, prepared, result, actualCostMicroUSD, actualTokens,
+					ctx, prepared, result, actualCostMicroCNY, actualTokens,
 					err,
 				)
 			}
@@ -228,7 +228,7 @@ func (s *Service) executeProviderAttempts(
 			) {
 				return nil, s.settleRuleModelOutputTruncated(
 					ctx, prepared, result,
-					actualCostMicroUSD, actualTokens, nil,
+					actualCostMicroCNY, actualTokens, nil,
 				)
 			}
 			result.StructuredOutput = structuredOutput
@@ -238,16 +238,16 @@ func (s *Service) executeProviderAttempts(
 				result,
 			) {
 				return nil, s.settleSensitiveOutputFailure(
-					ctx, prepared, result, actualCostMicroUSD, actualTokens,
+					ctx, prepared, result, actualCostMicroCNY, actualTokens,
 				)
 			}
 		}
 
-		response, err := s.settleCall(ctx, prepared, result, actualCostMicroUSD, actualTokens)
+		response, err := s.settleCall(ctx, prepared, result, actualCostMicroCNY, actualTokens)
 		if err != nil {
 			return nil, err
 		}
-		s.insertProjection(ctx, prepared, result, actualCostMicroUSD)
+		s.insertProjection(ctx, prepared, result, actualCostMicroCNY)
 		return response, nil
 	}
 	return nil, newStableError(codes.Internal, 500, "INTERNAL", "route 未配置可用模型")

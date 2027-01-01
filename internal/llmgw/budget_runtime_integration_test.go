@@ -84,8 +84,8 @@ func TestEnsureAndGrantPrincipalBudgetAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsurePrincipalBudget: %v", err)
 	}
-	if first.GetEligibleGrantedMicroUsd() != 300000 ||
-		first.GetAvailableMicroUsd() != 300000 {
+	if first.GetEligibleGrantedMicroCny() != 3_000_000 ||
+		first.GetAvailableMicroCny() != 3_000_000 {
 		t.Fatalf("初始免费额度 = %+v", first)
 	}
 	if _, err := client.EnsurePrincipalBudget(
@@ -112,7 +112,7 @@ func TestEnsureAndGrantPrincipalBudgetAreIdempotent(t *testing.T) {
 		adminCtx,
 		&llmgwv1.GrantPrincipalBudgetRequest{
 			PrincipalId:     principalID,
-			AmountMicroUsd:  50000,
+			AmountMicroCny:  50000,
 			Reason:          "面试演示增额",
 			IdempotencyKey:  "grant-1",
 			ActorEmployeeId: employeeID,
@@ -121,7 +121,7 @@ func TestEnsureAndGrantPrincipalBudgetAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GrantPrincipalBudget: %v", err)
 	}
-	if granted.GetEligibleGrantedMicroUsd() != 350000 ||
+	if granted.GetEligibleGrantedMicroCny() != 3050000 ||
 		granted.GetReplayed() {
 		t.Fatalf("管理员增额结果 = %+v", granted)
 	}
@@ -129,21 +129,21 @@ func TestEnsureAndGrantPrincipalBudgetAreIdempotent(t *testing.T) {
 		adminCtx,
 		&llmgwv1.GrantPrincipalBudgetRequest{
 			PrincipalId:     principalID,
-			AmountMicroUsd:  50000,
+			AmountMicroCny:  50000,
 			Reason:          "面试演示增额",
 			IdempotencyKey:  "grant-1",
 			ActorEmployeeId: employeeID,
 		},
 	)
 	if err != nil || !replayed.GetReplayed() ||
-		replayed.GetEligibleGrantedMicroUsd() != 350000 {
+		replayed.GetEligibleGrantedMicroCny() != 3050000 {
 		t.Fatalf("幂等增额 = %+v, err=%v", replayed, err)
 	}
 	_, err = client.GrantPrincipalBudget(
 		adminCtx,
 		&llmgwv1.GrantPrincipalBudgetRequest{
 			PrincipalId:     principalID,
-			AmountMicroUsd:  60000,
+			AmountMicroCny:  60000,
 			Reason:          "面试演示增额",
 			IdempotencyKey:  "grant-1",
 			ActorEmployeeId: employeeID,
@@ -196,7 +196,7 @@ func TestAccountBudgetIsSharedAcrossSessions(t *testing.T) {
 	}
 	var settled int64
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT settled_micro_usd
+		SELECT settled_micro_cny
 		FROM llm_principal_budget_account
 		WHERE principal_id = $1
 	`, fixture.principal).Scan(&settled); err != nil {
@@ -258,7 +258,7 @@ func TestPlatformBudgetRejectsBeforeProvider(t *testing.T) {
 		t,
 		provider,
 		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
-			GlobalDailyLimitMicroUSD: 1,
+			GlobalDailyLimitMicroCNY: 1,
 			BillingTimezone:          "Asia/Shanghai",
 		}),
 	)
@@ -278,7 +278,7 @@ func TestPlatformBudgetReportsActiveBeforeFirstCall(t *testing.T) {
 		t,
 		fixture,
 		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
-			GlobalDailyLimitMicroUSD: 1_000_000,
+			GlobalDailyLimitMicroCNY: 1_000_000,
 			BillingTimezone:          "Asia/Shanghai",
 		}),
 	)
@@ -291,7 +291,7 @@ func TestPlatformBudgetReportsActiveBeforeFirstCall(t *testing.T) {
 		t.Fatalf("GetPlatformBudget: %v", err)
 	}
 	if reply.GetStatus() != "ACTIVE" ||
-		reply.GetRemainingMicroUsd() != 1_000_000 {
+		reply.GetRemainingMicroCny() != 1_000_000 {
 		t.Fatalf("首次平台预算状态 = %+v", reply)
 	}
 }
@@ -370,7 +370,7 @@ func TestPrincipalBudgetGrantsAndPendingReconciliationAreReadable(
 		budgetMetadata(fixture.principal, employeeID),
 		&llmgwv1.GrantPrincipalBudgetRequest{
 			PrincipalId:     fixture.principal,
-			AmountMicroUsd:  50000,
+			AmountMicroCny:  50000,
 			Reason:          "验收增额",
 			IdempotencyKey:  "grant-list-1",
 			ActorEmployeeId: employeeID,
@@ -388,8 +388,8 @@ func TestPrincipalBudgetGrantsAndPendingReconciliationAreReadable(
 	if err != nil {
 		t.Fatalf("GetPrincipalBudget: %v", err)
 	}
-	if reply.GetPendingReconciliationMicroUsd() <= 0 ||
-		reply.GetPendingReconciliationMicroUsd() > reply.GetReservedMicroUsd() {
+	if reply.GetPendingReconciliationMicroCny() <= 0 ||
+		reply.GetPendingReconciliationMicroCny() > reply.GetReservedMicroCny() {
 		t.Fatalf("待对账余额 = %+v", reply)
 	}
 
@@ -423,14 +423,14 @@ func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
 		t,
 		fixture,
 		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
-			GlobalDailyLimitMicroUSD: 1_000_000,
+			GlobalDailyLimitMicroCNY: 1_000_000,
 			BillingTimezone:          "Asia/Shanghai",
 		}),
 	)
 	employeeID := uuid.NewString()
 	ctx := budgetMetadata(employeeID, employeeID)
 	request := &llmgwv1.UpdatePlatformBudgetLimitRequest{
-		LimitMicroUsd:   1_500_000,
+		LimitMicroCny:   1_500_000,
 		Reason:          "活动容量调整",
 		ActorEmployeeId: employeeID,
 		IdempotencyKey:  "platform-limit-1",
@@ -439,7 +439,7 @@ func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
 	if err != nil {
 		t.Fatalf("UpdatePlatformBudgetLimit: %v", err)
 	}
-	if updated.GetLimitMicroUsd() != 1_500_000 ||
+	if updated.GetLimitMicroCny() != 1_500_000 ||
 		updated.GetReplayed() {
 		t.Fatalf("更新结果 = %+v", updated)
 	}
@@ -450,7 +450,7 @@ func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
 	_, err = budgetClient.UpdatePlatformBudgetLimit(
 		ctx,
 		&llmgwv1.UpdatePlatformBudgetLimitRequest{
-			LimitMicroUsd:   1_700_000,
+			LimitMicroCny:   1_700_000,
 			Reason:          "活动容量调整",
 			ActorEmployeeId: employeeID,
 			IdempotencyKey:  "platform-limit-1",
@@ -471,8 +471,8 @@ func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
 		t.Fatalf("ListPlatformBudgetLimitAudits: %v", err)
 	}
 	if len(audits.GetAudits()) != 1 ||
-		audits.GetAudits()[0].GetPreviousLimitMicroUsd() != 1_000_000 ||
-		audits.GetAudits()[0].GetNewLimitMicroUsd() != 1_500_000 {
+		audits.GetAudits()[0].GetPreviousLimitMicroCny() != 1_000_000 ||
+		audits.GetAudits()[0].GetNewLimitMicroCny() != 1_500_000 {
 		t.Fatalf("平台预算审计 = %+v", audits.GetAudits())
 	}
 
@@ -484,7 +484,7 @@ func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
 		t,
 		provider,
 		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
-			GlobalDailyLimitMicroUSD: 1_000_000,
+			GlobalDailyLimitMicroCNY: 1_000_000,
 			BillingTimezone:          "Asia/Shanghai",
 		}),
 	)
@@ -496,7 +496,7 @@ func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
 	}
 	var periodLimit int64
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT limit_micro_usd
+		SELECT limit_micro_cny
 		FROM llm_platform_budget_period
 		ORDER BY period_start DESC
 		LIMIT 1
@@ -509,7 +509,7 @@ func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
 	lowered, err := budgetClient.UpdatePlatformBudgetLimit(
 		ctx,
 		&llmgwv1.UpdatePlatformBudgetLimitRequest{
-			LimitMicroUsd:   100,
+			LimitMicroCny:   100,
 			Reason:          "降低今日费用上限",
 			ActorEmployeeId: employeeID,
 			IdempotencyKey:  "platform-limit-lower",
@@ -519,7 +519,7 @@ func TestPlatformBudgetLimitUpdateIsAuditedAndUsedByReservations(
 		t.Fatalf("降低全站日上限: %v", err)
 	}
 	if lowered.GetStatus() != "HARD_LIMIT_REACHED" ||
-		lowered.GetRemainingMicroUsd() != 0 {
+		lowered.GetRemainingMicroCny() != 0 {
 		t.Fatalf("降低后的全站预算 = %+v", lowered)
 	}
 	_, err = chatClient.Chat(

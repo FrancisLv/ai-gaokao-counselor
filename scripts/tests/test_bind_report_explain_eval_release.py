@@ -175,6 +175,31 @@ def _actual_results(
 
 
 class BindReportExplainEvalReleaseTests(unittest.TestCase):
+    def test_binding_resets_legacy_and_current_cost_status_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            signed = _signed_dataset(Path(directory))
+            status_path = signed / "real-model-baseline-status.json"
+            status_path.write_text(
+                json.dumps({
+                    "total_provider_cost_micro_usd": 123,
+                    "total_provider_cost_micro_cny": 839,
+                }),
+                encoding="utf-8",
+            )
+            manifest = json.loads(
+                (signed / "manifest.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+
+            payload = BINDER._baseline_status_payload(
+                signed,
+                manifest=manifest,
+            )
+
+        self.assertNotIn("total_provider_cost_micro_usd", payload)
+        self.assertNotIn("total_provider_cost_micro_cny", payload)
+
     def test_policy_queries_use_per_case_scope_and_skip_clarification(self):
         with tempfile.TemporaryDirectory() as directory:
             signed = _signed_dataset(Path(directory))

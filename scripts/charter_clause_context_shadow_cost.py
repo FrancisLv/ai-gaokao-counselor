@@ -55,10 +55,10 @@ def estimate_prefilter_baseline_cost(
             row.get("price_table_version") or ""
         )
         input_price = int(
-            row.get("input_micro_usd_per_million_tokens") or 0
+            row.get("input_micro_cny_per_million_tokens") or 0
         )
         output_price = int(
-            row.get("output_micro_usd_per_million_tokens") or 0
+            row.get("output_micro_cny_per_million_tokens") or 0
         )
         if not role or not model_id or input_price < 0 or output_price < 0:
             continue

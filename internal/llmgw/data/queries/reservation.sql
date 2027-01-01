@@ -29,7 +29,7 @@ INSERT INTO llm_logical_call (
     data_classification,
     reserved_input_tokens,
     reserved_output_tokens,
-    reserved_cost_micro_usd,
+    reserved_cost_micro_cny,
     reserved_provider_tokens,
     prompt_template_key,
     prompt_template_version,
@@ -69,7 +69,7 @@ VALUES (
 -- name: ReserveBudget :execrows
 UPDATE llm_budget_scope
 SET provider_tokens_reserved = provider_tokens_reserved + $1,
-    cost_reserved_micro_usd = cost_reserved_micro_usd + $2,
+    cost_reserved_micro_cny = cost_reserved_micro_cny + $2,
     updated_at = NOW()
 WHERE budget_scope_id = $3::uuid;
 
@@ -88,7 +88,7 @@ INSERT INTO llm_provider_attempt (
     provider,
     status,
     reserved_tokens,
-    reserved_cost_micro_usd,
+    reserved_cost_micro_cny,
     started_at
 )
 VALUES (
@@ -114,7 +114,7 @@ INSERT INTO llm_provider_attempt (
     provider,
     status,
     reserved_tokens,
-    reserved_cost_micro_usd,
+    reserved_cost_micro_cny,
     started_at
 )
 VALUES (
@@ -133,7 +133,7 @@ VALUES (
 -- name: FinishRetryableAttempt :execrows
 UPDATE llm_provider_attempt
 SET status = 'FAILED_NO_CHARGE',
-    cost_micro_usd = 0,
+    cost_micro_cny = 0,
     provider_request_id = NULLIF($1, ''),
     error_code = $2,
     finished_at = $3

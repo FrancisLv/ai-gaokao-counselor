@@ -253,12 +253,14 @@ from app.run_lifecycle.report_explain_agent import (
     build_initial_report_followups,
     _project_readonly_explanation_payload,
     _resolve_candidate_question,
+    policy_answer_observability_attributes,
     question_refers_to_previous_report_context,
     question_requires_policy_evidence,
 )
 from app.observability import (
     capture_run_trace_context,
     current_run_attempt_span_id,
+    emit_policy_answer_span,
     mark_current_run_attempt_error,
     mark_span_error,
     mark_span_success,
@@ -339,6 +341,29 @@ def _eligibility_result_status_name(status: Any) -> str:
         algo_pb2.EligibilityResultStatus
         .ELIGIBILITY_RESULT_STATUS_BLOCKED: "BLOCKED",
     }.get(status_code, "UNKNOWN")
+
+
+def _record_policy_answer_result_metrics(
+    payload: Mapping[str, Any],
+) -> None:
+    attributes = policy_answer_observability_attributes(payload)
+    mode = str(attributes.get("answer_mode") or "").strip()
+    if not mode:
+        for raw in payload.get("blocks") or ():
+            if not isinstance(raw, Mapping):
+                continue
+            if str(raw.get("kind") or "") != "POLICY_EXPLANATION":
+                continue
+            candidate = str(
+                raw.get("answer_mode") or ""
+            ).strip().upper()
+            if candidate:
+                mode = candidate
+                break
+    if not mode:
+        return
+    status = str(payload.get("status") or "").strip().upper()
+    runtime_metrics.record_policy_answer(mode, status)
 
 
 def _require_estimate_prob_identity(
@@ -7905,6 +7930,7 @@ class RunLifecycle:
             if durable_agent
             else uuid4()
         )
+        policy_answer_started_ns = time_ns()
         agent = PolicyAnswerAgent(
             self._report_explanation_model,
             policy_retriever=self._policy_retriever,
@@ -7965,6 +7991,16 @@ class RunLifecycle:
                 terminal_reason="READONLY_POLICY_ANSWER_FAILED",
             )
             return
+        policy_trace_attributes = (
+            policy_answer_observability_attributes(
+                outcome.payload
+            )
+        )
+        if policy_trace_attributes:
+            emit_policy_answer_span(
+                start_time_ns=policy_answer_started_ns,
+                attributes=policy_trace_attributes,
+            )
         await self._record_readonly_tool_traces(
             conn,
             run_id=row["run_id"],
@@ -8567,6 +8603,7 @@ class RunLifecycle:
                 "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
                 (row["session_id"],),
             )
+        _record_policy_answer_result_metrics(payload)
 
     @observe_run_publish()
     async def _publish_policy_evidence(
@@ -12082,12 +12119,14 @@ class RunLifecycle:
         ).strip()
         runtime_raw = dict(row.get("runtime_resolution") or {})
         explain_resolution: ReadonlyInquiryResolution | None = None
+        validated_resolution: dict[str, Any] | None = None
         if runtime_raw:
             explain_resolution = (
                 self._validated_explain_runtime_resolution(
                     runtime_raw
                 )
             )
+            validated_resolution = explain_resolution.as_dict()
             explain_effective_mode = (
                 explain_resolution.effective_mode
             )
@@ -12274,6 +12313,7 @@ class RunLifecycle:
                     )
                 )
         direct_explain = direct_projection is not None
+        report_answer_started_ns = time_ns()
         agent = ReportExplanationAgent(
             self._report_explanation_model,
             policy_retriever=self._policy_retriever,
@@ -12323,6 +12363,7 @@ class RunLifecycle:
                     resolved_candidate_ref=(
                         resolved_candidate_ref
                     ),
+                    validated_resolution=validated_resolution,
                     precomputed_payload=result_payload,
                 )
                 result_payload = outcome.payload
@@ -12345,6 +12386,7 @@ class RunLifecycle:
                 ),
                 "effective_mode": explain_effective_mode,
                 "resolved_candidate_ref": resolved_candidate_ref,
+                "validated_resolution": validated_resolution,
             }
             if durable_agent:
                 assert durable_execution is not None
@@ -12482,6 +12524,16 @@ class RunLifecycle:
                 result_payload,
                 resolution=explain_resolution,
                 target_row=target_row,
+            )
+        policy_trace_attributes = (
+            policy_answer_observability_attributes(
+                result_payload
+            )
+        )
+        if policy_trace_attributes:
+            emit_policy_answer_span(
+                start_time_ns=report_answer_started_ns,
+                attributes=policy_trace_attributes,
             )
         answer = str(result_payload.get("answer") or "")
         degradation_reason = (
@@ -12664,6 +12716,7 @@ class RunLifecycle:
                 "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
                 (row["session_id"],),
             )
+        _record_policy_answer_result_metrics(result_payload)
 
     async def _record_report_explanation_tool_traces(
         self,

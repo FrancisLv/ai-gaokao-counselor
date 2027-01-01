@@ -1,0 +1,100 @@
+{
+  "answer_mode_contract_version": "policy-answer-routing-v1",
+  "answer_mode_counts": {
+    "DETERMINISTIC": 18,
+    "DETERMINISTIC_FALLBACK": 1,
+    "LLM_ASSISTED": 11,
+    "N/A": 24
+  },
+  "case_count": 54,
+  "case_revision_fields": {
+    "ri-048-boundary-eligibility-guidance": [
+      "expected.required_external_tools",
+      "review_note"
+    ],
+    "ri-050-boundary-budget-tool-limit": [
+      "boundary_tags",
+      "scenario",
+      "review_note",
+      "expected.allowed_failure_reasons",
+      "expected.forbidden_answer_patterns",
+      "expected.human_answerable",
+      "expected.required_answer_patterns",
+      "expected.required_blocks",
+      "expected.required_candidate_refs",
+      "expected.required_critical_fact_refs",
+      "expected.required_evidence_refs",
+      "expected.required_external_tools",
+      "expected.requires_degraded_or_refusal",
+      "expected.status",
+      "expected.terminal_state"
+    ],
+    "ri-054-policy-hunau112-health-tier-summary": [
+      "expected.required_answer_patterns",
+      "review_note"
+    ]
+  },
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "boundary": 10,
+    "mixed_readonly": 16,
+    "policy_qa": 18,
+    "report_explanation": 10
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v6",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2027-01-01T19:53:06+08:00",
+  "dataset_sha256": "2b9511bef020df733bba562bb15a5be01f457b798d7cc60185565aca0a999b16",
+  "dataset_version": "readonly-inquiry-hunan-2025-v0.3.2",
+  "evaluation_contract_version": "readonly-inquiry-eval-v2",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "06d19f6d67cb8fe137ffb827a6fcd85a7b2060b4626b9c4157672764391abdcc",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "cbf93e770b2d608f76dfdc6d01f0ff453eacf8a99e1f793420e8a9b1e0a69c1b"
+  },
+  "immutable": true,
+  "notes": "由 v0.3.2-draft 人工签核后的正式数据集：v0.3.1、v0.3.2-draft 均保持不可变；仅修订 ri-048 与 ri-050 两条与当前确定性引导、用户级预算设计不一致的旧预期，并校正 ri-054 的章程原文口径。",
+  "owner": "Francis",
+  "owner_status": "SIGNED_OFF",
+  "phase": 3,
+  "predecessor_dataset_sha256": "2b9511bef020df733bba562bb15a5be01f457b798d7cc60185565aca0a999b16",
+  "predecessor_dataset_version": "readonly-inquiry-hunan-2025-v0.3.2-draft",
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "required_categories": [
+    "boundary",
+    "mixed_readonly",
+    "policy_qa",
+    "report_explanation"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_revision": 9,
+  "review_revision_reason": "修订 ri-048 确定性资格引导的工具预期，并将 ri-050 从已移除的会话预算耗尽改为用户级预算下的正常报告解释；同步将 ri-054 的“单色识别”标签改为证据原文可支持的“颜色”。",
+  "review_sha256": "98aec74a04bf25a92dc4118215ee16844cb2ba0d1bb7ad4b486afdd91a9670b9",
+  "revised_case_count": 3,
+  "revised_case_ids": [
+    "ri-048-boundary-eligibility-guidance",
+    "ri-050-boundary-budget-tool-limit",
+    "ri-054-policy-hunau112-health-tier-summary"
+  ],
+  "runtime_resolution_schema_version": 1,
+  "signed_off_at": "2027-01-01T19:53:06+08:00",
+  "signoff_record_file": "signoff-record.md",
+  "signoff_record_sha256": "45884192575ba72b16efe7b1157a8fcd4e255410eaa50dcebc038b75fc127cf9"
+}

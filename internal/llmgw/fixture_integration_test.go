@@ -198,7 +198,7 @@ func (f *llmTestFixture) seedBudget(t *testing.T, tokenLimit, costLimit int64) s
 	if err := f.pool.QueryRow(context.Background(), `
 		INSERT INTO llm_budget_scope (
 			budget_scope_id, principal_id, session_id, token_limit,
-			cost_limit_micro_usd
+			cost_limit_micro_cny
 		) VALUES (gen_random_uuid(), $1, $2, $3, $4)
 		RETURNING budget_scope_id::text`,
 		f.principal, f.sessionID, tokenLimit, costLimit,
@@ -210,7 +210,7 @@ func (f *llmTestFixture) seedBudget(t *testing.T, tokenLimit, costLimit int64) s
 
 func (f *llmTestFixture) seedPrincipalBudget(
 	t *testing.T,
-	amountMicroUSD int64,
+	amountMicroCNY int64,
 ) {
 	t.Helper()
 	if _, err := f.pool.Exec(context.Background(), `
@@ -222,10 +222,10 @@ func (f *llmTestFixture) seedPrincipalBudget(
 	}
 	if _, err := f.pool.Exec(context.Background(), `
 		INSERT INTO llm_principal_budget_grant (
-			principal_id, amount_micro_usd, source, idempotency_key
+			principal_id, amount_micro_cny, source, idempotency_key
 		) VALUES ($1, $2, 'INITIAL_FREE', 'seed-budget')
 		ON CONFLICT (principal_id, idempotency_key) DO NOTHING
-	`, f.principal, amountMicroUSD); err != nil {
+	`, f.principal, amountMicroCNY); err != nil {
 		t.Fatalf("seed principal budget grant: %v", err)
 	}
 }
@@ -252,6 +252,11 @@ func applyLLMGatewayMigrations(t *testing.T, pool *pgxpool.Pool) {
 		t,
 		pool,
 		"164_runtime_budget_control_audits.sql",
+	)
+	applyLLMGatewayMigration(
+		t,
+		pool,
+		"165_llm_accounting_currency_cny.sql",
 	)
 }
 
@@ -330,7 +335,7 @@ func (f *llmTestFixture) seed(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `
 		INSERT INTO llm_price_table (
 			price_table_version, currency_unit, effective_at, exchange_rate_version, published_at
-		) VALUES ($1, 'USD_MICRO', NOW() - INTERVAL '1 minute', 'fx-v1', NULL)`,
+		) VALUES ($1, 'CNY_MICRO', NOW() - INTERVAL '1 minute', 'fx-v1', NULL)`,
 		f.priceTable,
 	); err != nil {
 		t.Fatalf("seed price table: %v", err)
@@ -338,8 +343,8 @@ func (f *llmTestFixture) seed(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `
 		INSERT INTO llm_price_entry (
 			price_table_version, model_id,
-			input_micro_usd_per_million_tokens,
-			output_micro_usd_per_million_tokens
+			input_micro_cny_per_million_tokens,
+			output_micro_cny_per_million_tokens
 		) VALUES
 			($1, $2, 1000000, 2000000),
 			($1, $3, 2000000, 4000000),

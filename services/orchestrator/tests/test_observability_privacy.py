@@ -14,6 +14,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
 
 from app.observability import (
     emit_agent_tool_span,
+    emit_policy_answer_span,
     observe_run_publish,
     run_attempt_span,
     server_interceptors,
@@ -151,6 +152,15 @@ class ObservabilityPrivacyScanTests(unittest.IsolatedAsyncioTestCase):
                 run_id="run-privacy-scan",
                 query_origin="USER_ORIGINAL",
             )
+            emit_policy_answer_span(
+                start_time_ns=1,
+                attributes={
+                    "routing_version": SECRET_PROMPT,
+                    "answer_mode": SECRET_USER_TEXT,
+                    "policy_scope_kind": SECRET_HEALTH,
+                    "reason_code": SECRET_POLICY,
+                },
+            )
 
             async def sensitive_handler(_request, _context):
                 raise RuntimeError(" ".join(SENSITIVE_VALUES))
@@ -187,6 +197,7 @@ class ObservabilityPrivacyScanTests(unittest.IsolatedAsyncioTestCase):
             "run.process",
             "run.publish",
             "agent.tool",
+            "policy.answer",
             "gateway.v1.Gateway/CreatePlan",
         }.issubset(names))
 

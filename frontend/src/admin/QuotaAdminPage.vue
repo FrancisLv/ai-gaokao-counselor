@@ -22,17 +22,22 @@ import {
   type AdminRuntimeControlAudit,
 } from "../api/gateway";
 import type { AdminSession } from "../api/types";
+import {
+  formatCNYInput,
+  formatCNYMicroAmount,
+  parseCNYInputToMicro,
+} from "../account/quotaFormatting";
 import AdminHeader from "./AdminHeader.vue";
 
 const session = ref<AdminSession>({ roles: [] });
 const accounts = ref<AdminAccountQuota[]>([]);
 const query = ref("");
 const selected = ref<AdminAccountQuota | null>(null);
-const amountMicroUSD = ref<number | null>(300000);
+const amountCNY = ref("3.00");
 const reason = ref("");
 const expiresAt = ref("");
 const platform = ref<AdminPlatformBudget | null>(null);
-const platformLimitMicroUSD = ref<number | null>(1000000);
+const platformLimitCNY = ref("10.00");
 const platformLimitReason = ref("");
 const platformAudits = ref<AdminPlatformBudgetLimitAudit[]>([]);
 const control = ref<AdminRuntimeControl | null>(null);
@@ -52,32 +57,32 @@ const minimumExpiryLocal = computed(() =>
   localDateTimeInputValue(new Date()),
 );
 const amountPreview = computed(() => {
-  const amount = Number(amountMicroUSD.value);
-  return Number.isInteger(amount) && amount > 0
-    ? formatUSD(amount)
+  const amount = parseCNYInputToMicro(amountCNY.value);
+  return amount !== null && amount > 0
+    ? formatCNYMicroAmount(amount)
     : "—";
 });
 const platformLimitPreview = computed(() => {
-  const amount = Number(platformLimitMicroUSD.value);
-  return Number.isInteger(amount) && amount > 0
-    ? formatUSD(amount)
+  const amount = parseCNYInputToMicro(platformLimitCNY.value);
+  return amount !== null && amount > 0
+    ? formatCNYMicroAmount(amount)
     : "—";
 });
 const budgetUsagePercent = computed(() => {
   if (
     !platform.value ||
     platform.value.unlimited_local ||
-    platform.value.limit_micro_usd <= 0
+    platform.value.limit_micro_cny <= 0
   ) {
     return 0;
   }
   const used =
-    platform.value.settled_micro_usd + platform.value.reserved_micro_usd;
+    platform.value.settled_micro_cny + platform.value.reserved_micro_cny;
   return Math.min(
     100,
     Math.max(
       0,
-      Math.round((used * 100) / platform.value.limit_micro_usd),
+      Math.round((used * 100) / platform.value.limit_micro_cny),
     ),
   );
 });
@@ -104,8 +109,8 @@ function newKey(prefix: string): string {
   return `${prefix}:${crypto.randomUUID()}`;
 }
 
-function formatUSD(micro: number): string {
-  return `$${(micro / 1_000_000).toFixed(4)}`;
+function formatCNY(micro: number): string {
+  return formatCNYMicroAmount(micro);
 }
 
 function shortIdentifier(value?: string): string {
@@ -222,7 +227,9 @@ async function loadPage(): Promise<void> {
       searchAccounts(),
       getAdminPlatformBudget().then((value) => {
         platform.value = value;
-        platformLimitMicroUSD.value = value.limit_micro_usd;
+        platformLimitCNY.value = formatCNYInput(
+          value.limit_micro_cny,
+        );
       }),
       listAdminPlatformBudgetLimitAudits().then((result) => {
         platformAudits.value = result.items;
@@ -256,7 +263,7 @@ async function loadAccountGrants(accountID: string): Promise<void> {
 
 async function selectAccount(account: AdminAccountQuota): Promise<void> {
   selected.value = account;
-  amountMicroUSD.value = 300000;
+  amountCNY.value = "3.00";
   reason.value = "";
   expiresAt.value = "";
   notice.value = "";
@@ -279,9 +286,9 @@ function clearSelectedAccount(): void {
 
 async function submitGrant(): Promise<void> {
   if (!selected.value) return;
-  const amount = Number(amountMicroUSD.value);
-  if (!Number.isInteger(amount) || amount <= 0) {
-    error.value = "增额必须是正整数（USD_MICRO）。";
+  const amount = parseCNYInputToMicro(amountCNY.value);
+  if (amount === null || amount <= 0) {
+    error.value = "增额金额必须大于 0，最多支持 6 位小数。";
     return;
   }
   if (!reason.value.trim()) {
@@ -293,7 +300,7 @@ async function submitGrant(): Promise<void> {
   notice.value = "";
   try {
     await grantAdminAccountQuota(selected.value.account_id, {
-      amountMicroUsd: amount,
+      amountMicroCny: amount,
       reason: reason.value.trim(),
       idempotencyKey: newKey("admin-quota-grant"),
       expiresAt: expiresAt.value
@@ -318,9 +325,9 @@ async function submitGrant(): Promise<void> {
 
 async function submitPlatformLimit(): Promise<void> {
   if (!platform.value || platform.value.unlimited_local) return;
-  const limit = Number(platformLimitMicroUSD.value);
-  if (!Number.isInteger(limit) || limit <= 0) {
-    error.value = "全站日预算上限必须是正整数（USD_MICRO）。";
+  const limit = parseCNYInputToMicro(platformLimitCNY.value);
+  if (limit === null || limit <= 0) {
+    error.value = "全站日预算上限必须大于 0，最多支持 6 位小数。";
     return;
   }
   if (!platformLimitReason.value.trim()) {
@@ -332,11 +339,13 @@ async function submitPlatformLimit(): Promise<void> {
   notice.value = "";
   try {
     platform.value = await updateAdminPlatformBudgetLimit({
-      limitMicroUsd: limit,
+      limitMicroCny: limit,
       reason: platformLimitReason.value.trim(),
       idempotencyKey: newKey("platform-budget-limit"),
     });
-    platformLimitMicroUSD.value = platform.value.limit_micro_usd;
+    platformLimitCNY.value = formatCNYInput(
+      platform.value.limit_micro_cny,
+    );
     platformLimitReason.value = "";
     platformAudits.value = (
       await listAdminPlatformBudgetLimitAudits()
@@ -432,7 +441,7 @@ async function changeRuntimeControl(): Promise<void> {
               {{
                 platform.unlimited_local
                   ? "不限额"
-                  : formatUSD(platform.remaining_micro_usd)
+                  : formatCNY(platform.remaining_micro_cny)
               }}
             </strong>
             <small v-if="!platform.unlimited_local">
@@ -448,17 +457,17 @@ async function changeRuntimeControl(): Promise<void> {
                 {{
                   platform.unlimited_local
                     ? "不限额"
-                    : formatUSD(platform.limit_micro_usd)
+                    : formatCNY(platform.limit_micro_cny)
                 }}
               </dd>
             </div>
             <div>
               <dt>已结算</dt>
-              <dd>{{ formatUSD(platform.settled_micro_usd) }}</dd>
+              <dd>{{ formatCNY(platform.settled_micro_cny) }}</dd>
             </div>
             <div>
               <dt>进行中预占</dt>
-              <dd>{{ formatUSD(platform.reserved_micro_usd) }}</dd>
+              <dd>{{ formatCNY(platform.reserved_micro_cny) }}</dd>
             </div>
           </dl>
         </div>
@@ -504,16 +513,16 @@ async function changeRuntimeControl(): Promise<void> {
               新上限
               <div class="quota-input-with-suffix">
                 <input
-                  v-model.number="platformLimitMicroUSD"
-                  type="number"
-                  min="1"
-                  step="1"
-                  inputmode="numeric"
+                  v-model.trim="platformLimitCNY"
+                  type="text"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  maxlength="20"
                   aria-label="全站日预算新上限"
                 />
-                <span>USD_MICRO</span>
+                <span>元</span>
               </div>
-              <small>折合 {{ platformLimitPreview }}。</small>
+              <small>人民币金额，最多 6 位小数；折合 {{ platformLimitPreview }}。</small>
             </label>
             <label class="quota-field">
               调整原因
@@ -557,9 +566,9 @@ async function changeRuntimeControl(): Promise<void> {
                 <tr v-for="audit in platformAudits" :key="audit.audit_id">
                   <td>{{ formatDateTime(audit.created_at) }}</td>
                   <td>
-                    {{ formatUSD(audit.previous_limit_micro_usd) }}
+                    {{ formatCNY(audit.previous_limit_micro_cny) }}
                     <span aria-hidden="true">→</span>
-                    {{ formatUSD(audit.new_limit_micro_usd) }}
+                    {{ formatCNY(audit.new_limit_micro_cny) }}
                   </td>
                   <td :title="audit.actor_employee_id">
                     {{ shortIdentifier(audit.actor_employee_id) }}
@@ -801,19 +810,19 @@ async function changeRuntimeControl(): Promise<void> {
                   </div>
                 </td>
                 <td class="numeric">
-                  {{ formatUSD(account.available_micro_usd) }}
+                  {{ formatCNY(account.available_micro_cny) }}
                 </td>
                 <td class="numeric">
-                  {{ formatUSD(account.eligible_granted_micro_usd) }}
+                  {{ formatCNY(account.eligible_granted_micro_cny) }}
                 </td>
                 <td class="numeric">
-                  {{ formatUSD(account.reserved_micro_usd) }}
+                  {{ formatCNY(account.reserved_micro_cny) }}
                 </td>
                 <td class="numeric">
-                  {{ formatUSD(account.settled_micro_usd) }}
+                  {{ formatCNY(account.settled_micro_cny) }}
                 </td>
                 <td class="numeric">
-                  {{ formatUSD(account.pending_reconciliation_micro_usd) }}
+                  {{ formatCNY(account.pending_reconciliation_micro_cny) }}
                 </td>
                 <td>
                   <span
@@ -859,12 +868,12 @@ async function changeRuntimeControl(): Promise<void> {
         <div class="quota-selected-summary">
           <div>
             <span>当前可用额度</span>
-            <strong>{{ formatUSD(selected.available_micro_usd) }}</strong>
+            <strong>{{ formatCNY(selected.available_micro_cny) }}</strong>
           </div>
           <div>
             <span>已授予总额</span>
             <strong>
-              {{ formatUSD(selected.eligible_granted_micro_usd) }}
+              {{ formatCNY(selected.eligible_granted_micro_cny) }}
             </strong>
           </div>
           <div>
@@ -874,7 +883,7 @@ async function changeRuntimeControl(): Promise<void> {
           <div>
             <span>待对账</span>
             <strong>
-              {{ formatUSD(selected.pending_reconciliation_micro_usd) }}
+              {{ formatCNY(selected.pending_reconciliation_micro_cny) }}
             </strong>
           </div>
         </div>
@@ -884,16 +893,16 @@ async function changeRuntimeControl(): Promise<void> {
             增额数量
             <div class="quota-input-with-suffix">
               <input
-                v-model.number="amountMicroUSD"
-                type="number"
-                min="1"
-                step="1"
-                inputmode="numeric"
+                v-model.trim="amountCNY"
+                type="text"
+                inputmode="decimal"
+                autocomplete="off"
+                maxlength="20"
                 aria-label="增额数量"
               />
-              <span>USD_MICRO</span>
+              <span>元</span>
             </div>
-            <small>折合 {{ amountPreview }}；300000 = $0.3000。</small>
+            <small>人民币金额，最多 6 位小数；折合 {{ amountPreview }}。</small>
           </label>
           <label class="quota-field quota-reason-field">
             增额原因
@@ -959,7 +968,7 @@ async function changeRuntimeControl(): Promise<void> {
                   <td>{{ formatDateTime(grant.created_at) }}</td>
                   <td>{{ grantSourceLabel(grant.source) }}</td>
                   <td class="numeric">
-                    {{ formatUSD(grant.amount_micro_usd) }}
+                    {{ formatCNY(grant.amount_micro_cny) }}
                   </td>
                   <td>
                     {{

@@ -72,6 +72,7 @@ class _DurableReportState(TypedDict, total=False):
     policy_search_attempted: bool
     policy_presearch_completed: bool
     policy_evidence_found: bool
+    policy_retrieval_degraded: bool
     policy_failure_reason: str
     policy_limitations: list[str]
     tool_traces: list[dict[str, Any]]
@@ -627,6 +628,7 @@ async def run_durable_report_explanation(
     ),
     effective_mode: str | None = None,
     resolved_candidate_ref: str = "",
+    validated_resolution: Mapping[str, Any] | None = None,
     precomputed_payload: Mapping[str, Any] | None = None,
 ) -> rea.ReportExplanationOutcome:
     """在官方 PostgreSQL checkpoint 上运行五节点报告解释图。"""
@@ -670,6 +672,17 @@ async def run_durable_report_explanation(
         question=question,
         conversation_memory=conversation_memory,
         resolved_candidate_ref=resolved_candidate_ref,
+    )
+    (
+        _report_policy_routing_source,
+        report_policy_scope_kind,
+        _report_policy_scope_source,
+        _report_deterministic_scope,
+        _report_scope_complete,
+    ) = rea._policy_routing_context(
+        question=question,
+        candidate_resolution=candidate_resolution,
+        validated_resolution=validated_resolution,
     )
     tier_skeleton = (
         rea._build_tier_explanation_skeleton(
@@ -991,8 +1004,24 @@ async def run_durable_report_explanation(
                     failure_reason="",
                     query_text=question,
                     degraded=False,
+                    remove_classification_labels=(
+                        effective_mode
+                        == rea.MIXED_READONLY_EFFECTIVE_MODE
+                    ),
                 )
             )
+            if boundary_payload is not None:
+                boundary_payload = rea._with_report_policy_routing(
+                    boundary_payload,
+                    answer_mode=(
+                        rea.POLICY_ANSWER_MODE_DETERMINISTIC
+                    ),
+                    policy_scope_kind=(
+                        report_policy_scope_kind
+                    ),
+                    reason_code="CROSS_YEAR_REUSE_BOUNDARY",
+                    mark_all_policy_blocks=True,
+                )
             return {
                 "prepared": True,
                 "tool_calls_used": 3,
@@ -1012,6 +1041,7 @@ async def run_durable_report_explanation(
         initial_seen: list[str] = []
         initial_previous: list[dict[str, Any]] = []
         initial_policy_limitations: list[str] = []
+        initial_policy_retrieval_degraded = False
         policy_attempted = False
         policy_found = False
         policy_failure_reason = ""
@@ -1121,6 +1151,44 @@ async def run_durable_report_explanation(
                             },
                         )
                     )
+                insufficient = rea._policy_insufficient_evidence_payload(
+                    result_version=result_version,
+                    parent_result_version=(
+                        parent_result_version
+                    ),
+                    candidate_ref=(
+                        candidate_resolution.candidate_ref
+                    ),
+                    failure_reason=(
+                        policy_outcome.failure_reason
+                        if policy_outcome.status
+                        != "NO_EVIDENCE"
+                        else ""
+                    ),
+                    limitations=(
+                        (policy_outcome.limitation,)
+                        if policy_outcome.limitation
+                        else ()
+                    ),
+                )
+                insufficient = rea._with_report_policy_routing(
+                    insufficient,
+                    answer_mode=(
+                        rea.POLICY_ANSWER_MODE_DETERMINISTIC
+                    ),
+                    policy_scope_kind=(
+                        report_policy_scope_kind
+                    ),
+                    reason_code=(
+                        policy_outcome.failure_reason
+                        or (
+                            "NO_POLICY_EVIDENCE"
+                            if policy_outcome.status
+                            == "NO_EVIDENCE"
+                            else policy_outcome.status
+                        )
+                    ),
+                )
                 return {
                     "prepared": True,
                     "tool_calls_used": len(report_traces) + 1,
@@ -1128,29 +1196,7 @@ async def run_durable_report_explanation(
                         encode_tool_trace(item)
                         for item in (*report_traces, trace)
                     ],
-                    "result_payload": (
-                        rea._policy_insufficient_evidence_payload(
-                            result_version=result_version,
-                            parent_result_version=(
-                                parent_result_version
-                            ),
-                            candidate_ref=(
-                                candidate_resolution
-                                .candidate_ref
-                            ),
-                            failure_reason=(
-                                policy_outcome.failure_reason
-                                if policy_outcome.status
-                                != "NO_EVIDENCE"
-                                else ""
-                            ),
-                            limitations=(
-                                (policy_outcome.limitation,)
-                                if policy_outcome.limitation
-                                else ()
-                            ),
-                        )
-                    ),
+                    "result_payload": insufficient,
                 }
             initial_traces.append(trace)
             initial_bundle = policy_outcome.bundle
@@ -1175,6 +1221,10 @@ async def run_durable_report_explanation(
                 )
             policy_attempted = True
             policy_found = True
+            initial_policy_retrieval_degraded = bool(
+                policy_outcome.degraded_reason
+                or policy_outcome.truncated
+            )
 
         if model is None:
             if tier_skeleton is not None:
@@ -1275,7 +1325,74 @@ async def run_durable_report_explanation(
                     ),
                 )
                 if policy_outcome.status == "FOUND":
+                    policy_subanswer = (
+                        rea._prepare_report_policy_subanswer(
+                            result_version=result_version,
+                            parent_result_version=(
+                                parent_result_version
+                            ),
+                            question=question,
+                            candidate_resolution=(
+                                candidate_resolution
+                            ),
+                            policy_bundle=fact_bundle,
+                            retrieval_status="FOUND",
+                            retrieval_degraded=bool(
+                                policy_outcome.degraded_reason
+                                or policy_outcome.truncated
+                            ),
+                            effective_mode=effective_mode,
+                            validated_resolution=(
+                                validated_resolution
+                            ),
+                            extra_limitations=(
+                                (policy_outcome.limitation,)
+                                if policy_outcome.limitation
+                                else ()
+                            ),
+                        )
+                    )
                     deterministic = (
+                        policy_subanswer.deterministic_payload
+                    )
+                    if deterministic is not None:
+                        if (
+                            effective_mode
+                            == rea.MIXED_READONLY_EFFECTIVE_MODE
+                        ):
+                            deterministic = (
+                                rea._merge_report_and_policy_payloads(
+                                    rea._report_failure_payload(
+                                        result_version=result_version,
+                                        parent_result_version=(
+                                            parent_result_version
+                                        ),
+                                        question=question,
+                                        parent_payload=parent_payload,
+                                        candidate_resolution=(
+                                            candidate_resolution
+                                        ),
+                                        eligibility_artifact=(
+                                            eligibility_artifact
+                                        ),
+                                        contract=contract,
+                                        reason=(
+                                            "REPORT_EXPLAIN_MODEL_DISABLED"
+                                        ),
+                                    ),
+                                    deterministic,
+                                )
+                            )
+                        return {
+                            "prepared": True,
+                            "tool_calls_used": 2,
+                            "tool_traces": [
+                                encode_tool_trace(item)
+                                for item in trail
+                            ],
+                            "result_payload": deterministic,
+                        }
+                    deterministic_fallback = (
                         rea._deterministic_policy_answer_payload(
                             result_version=result_version,
                             parent_result_version=(
@@ -1286,15 +1403,70 @@ async def run_durable_report_explanation(
                             failure_reason=(
                                 "REPORT_EXPLAIN_MODEL_DISABLED"
                             ),
-                            query_text=question,
+                            query_text=(
+                                policy_subanswer
+                                .policy_focus_text
+                            ),
                             extra_limitations=(
                                 (policy_outcome.limitation,)
                                 if policy_outcome.limitation
                                 else ()
                             ),
+                            degraded=True,
+                            policy_scope_kind=(
+                                policy_subanswer
+                                .policy_scope_kind
+                            ),
+                            remove_classification_labels=(
+                                effective_mode
+                                == rea.MIXED_READONLY_EFFECTIVE_MODE
+                            ),
                         )
                     )
-                    if deterministic is not None:
+                    if deterministic_fallback is not None:
+                        deterministic_fallback = (
+                            rea._with_report_policy_routing(
+                                deterministic_fallback,
+                                answer_mode=(
+                                    rea.POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK
+                                ),
+                                policy_scope_kind=(
+                                    policy_subanswer
+                                    .policy_scope_kind
+                                ),
+                                reason_code=(
+                                    "REPORT_EXPLAIN_MODEL_DISABLED"
+                                ),
+                                mark_all_policy_blocks=True,
+                            )
+                        )
+                        if (
+                            effective_mode
+                            == rea.MIXED_READONLY_EFFECTIVE_MODE
+                        ):
+                            deterministic_fallback = (
+                                rea._merge_report_and_policy_payloads(
+                                    rea._report_failure_payload(
+                                        result_version=result_version,
+                                        parent_result_version=(
+                                            parent_result_version
+                                        ),
+                                        question=question,
+                                        parent_payload=parent_payload,
+                                        candidate_resolution=(
+                                            candidate_resolution
+                                        ),
+                                        eligibility_artifact=(
+                                            eligibility_artifact
+                                        ),
+                                        contract=contract,
+                                        reason=(
+                                            "REPORT_EXPLAIN_MODEL_DISABLED"
+                                        ),
+                                    ),
+                                    deterministic_fallback,
+                                )
+                            )
                         return {
                             "prepared": True,
                             "tool_calls_used": 2,
@@ -1302,8 +1474,45 @@ async def run_durable_report_explanation(
                                 encode_tool_trace(item)
                                 for item in trail
                             ],
-                            "result_payload": deterministic,
+                            "result_payload": (
+                                deterministic_fallback
+                            ),
                         }
+                insufficient = (
+                    rea._policy_insufficient_evidence_payload(
+                        result_version=result_version,
+                        parent_result_version=(
+                            parent_result_version
+                        ),
+                        candidate_ref=(
+                            candidate_resolution.candidate_ref
+                        ),
+                        failure_reason=(
+                            policy_outcome.failure_reason
+                            if policy_outcome.status
+                            != "NO_EVIDENCE"
+                            else ""
+                        ),
+                        limitations=(
+                            (policy_outcome.limitation,)
+                            if policy_outcome.limitation
+                            else ()
+                        ),
+                    )
+                )
+                insufficient = rea._with_report_policy_routing(
+                    insufficient,
+                    answer_mode=(
+                        rea.POLICY_ANSWER_MODE_DETERMINISTIC
+                    ),
+                    policy_scope_kind=(
+                        report_policy_scope_kind
+                    ),
+                    reason_code=(
+                        policy_outcome.failure_reason
+                        or "NO_POLICY_EVIDENCE"
+                    ),
+                )
                 return {
                     "prepared": True,
                     "tool_calls_used": 2,
@@ -1311,29 +1520,7 @@ async def run_durable_report_explanation(
                         encode_tool_trace(item)
                         for item in trail
                     ],
-                    "result_payload": (
-                        rea._policy_insufficient_evidence_payload(
-                            result_version=result_version,
-                            parent_result_version=(
-                                parent_result_version
-                            ),
-                            candidate_ref=(
-                                candidate_resolution
-                                .candidate_ref
-                            ),
-                            failure_reason=(
-                                policy_outcome.failure_reason
-                                if policy_outcome.status
-                                != "NO_EVIDENCE"
-                                else ""
-                            ),
-                            limitations=(
-                                (policy_outcome.limitation,)
-                                if policy_outcome.limitation
-                                else ()
-                            ),
-                        )
-                    ),
+                    "result_payload": insufficient,
                 }
             return {
                 "prepared": True,
@@ -1358,6 +1545,9 @@ async def run_durable_report_explanation(
             "policy_search_attempted": policy_attempted,
             "policy_presearch_completed": policy_attempted,
             "policy_evidence_found": policy_found,
+            "policy_retrieval_degraded": (
+                initial_policy_retrieval_degraded
+            ),
             "policy_failure_reason": (
                 policy_failure_reason
             ),
@@ -1638,6 +1828,12 @@ async def run_durable_report_explanation(
         policy_evidence_found = bool(
             state.get("policy_evidence_found", False)
         )
+        policy_retrieval_degraded = bool(
+            state.get(
+                "policy_retrieval_degraded",
+                False,
+            )
+        )
         policy_failure_reason = str(
             state.get("policy_failure_reason") or ""
         )
@@ -1750,10 +1946,18 @@ async def run_durable_report_explanation(
                 if outcome.status == "FOUND":
                     policy_evidence_found = True
                     policy_failure_reason = ""
+                    policy_retrieval_degraded = bool(
+                        outcome.degraded_reason
+                        or outcome.truncated
+                    )
                 else:
                     policy_failure_reason = (
                         outcome.failure_reason
                         or policy_failure_reason
+                    )
+                    policy_retrieval_degraded = bool(
+                        outcome.degraded_reason
+                        or outcome.truncated
                     )
                 if (
                     outcome.limitation
@@ -1791,6 +1995,9 @@ async def run_durable_report_explanation(
                 policy_search_attempted
             ),
             "policy_evidence_found": policy_evidence_found,
+            "policy_retrieval_degraded": (
+                policy_retrieval_degraded
+            ),
             "policy_failure_reason": policy_failure_reason,
             "policy_limitations": limitations,
             "tool_calls_used": int(
@@ -1950,8 +2157,63 @@ async def run_durable_report_explanation(
                     tool_calls_used += 1
                     used_tools.add(candidate_name)
 
+        policy_attempted = bool(
+            state.get("policy_search_attempted", False)
+        )
+        policy_found = bool(
+            state.get("policy_evidence_found", False)
+        )
+        policy_subanswer = (
+            rea._prepare_report_policy_subanswer(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                question=question,
+                candidate_resolution=candidate_resolution,
+                policy_bundle=bundle,
+                retrieval_status="FOUND",
+                retrieval_degraded=bool(
+                    state.get(
+                        "policy_retrieval_degraded",
+                        False,
+                    )
+                ),
+                effective_mode=effective_mode,
+                validated_resolution=validated_resolution,
+                extra_limitations=tuple(
+                    state.get("policy_limitations", ())
+                ),
+            )
+            if policy_found
+            else None
+        )
+        deterministic_policy_payload = (
+            policy_subanswer.deterministic_payload
+            if policy_subanswer is not None
+            else None
+        )
+
         def failed_payload(reason: str) -> dict[str, Any]:
             if state.get("policy_evidence_found"):
+                if deterministic_policy_payload is not None:
+                    return rea._merge_report_and_policy_payloads(
+                        rea._report_failure_payload(
+                            result_version=result_version,
+                            parent_result_version=(
+                                parent_result_version
+                            ),
+                            question=question,
+                            parent_payload=parent_payload,
+                            candidate_resolution=(
+                                candidate_resolution
+                            ),
+                            eligibility_artifact=(
+                                eligibility_artifact
+                            ),
+                            contract=contract,
+                            reason=reason,
+                        ),
+                        deterministic_policy_payload,
+                    )
                 deterministic = (
                     rea._deterministic_policy_answer_payload(
                         result_version=result_version,
@@ -1961,15 +2223,65 @@ async def run_durable_report_explanation(
                         fact_bundle=bundle,
                         resolution=candidate_resolution,
                         failure_reason=reason,
-                        query_text=question,
+                        query_text=(
+                            policy_subanswer.policy_focus_text
+                            if policy_subanswer is not None
+                            else question
+                        ),
                         extra_limitations=tuple(
                             state.get(
                                 "policy_limitations", ()
                             )
                         ),
+                        degraded=True,
+                        policy_scope_kind=(
+                            policy_subanswer.policy_scope_kind
+                            if policy_subanswer is not None
+                            else rea.POLICY_SCOPE_TARGETED_POLICY
+                        ),
+                        remove_classification_labels=(
+                            effective_mode
+                            == rea.MIXED_READONLY_EFFECTIVE_MODE
+                        ),
                     )
                 )
                 if deterministic is not None:
+                    deterministic = rea._with_report_policy_routing(
+                        deterministic,
+                        answer_mode=(
+                            rea.POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK
+                        ),
+                        policy_scope_kind=(
+                            policy_subanswer.policy_scope_kind
+                            if policy_subanswer is not None
+                            else rea.POLICY_SCOPE_TARGETED_POLICY
+                        ),
+                        reason_code=reason,
+                        mark_all_policy_blocks=True,
+                    )
+                    if (
+                        effective_mode
+                        == rea.MIXED_READONLY_EFFECTIVE_MODE
+                    ):
+                        return rea._merge_report_and_policy_payloads(
+                            rea._report_failure_payload(
+                                result_version=result_version,
+                                parent_result_version=(
+                                    parent_result_version
+                                ),
+                                question=question,
+                                parent_payload=parent_payload,
+                                candidate_resolution=(
+                                    candidate_resolution
+                                ),
+                                eligibility_artifact=(
+                                    eligibility_artifact
+                                ),
+                                contract=contract,
+                                reason=reason,
+                            ),
+                            deterministic,
+                        )
                     return deterministic
             if tier_skeleton is not None:
                 if reason in {
@@ -1988,7 +2300,7 @@ async def run_durable_report_explanation(
                 policy_question_required
                 or state.get("policy_search_attempted")
             ):
-                return rea._policy_insufficient_evidence_payload(
+                insufficient = rea._policy_insufficient_evidence_payload(
                     result_version=result_version,
                     parent_result_version=parent_result_version,
                     candidate_ref=(
@@ -1999,6 +2311,20 @@ async def run_durable_report_explanation(
                     failure_reason=reason,
                     limitations=tuple(
                         state.get("policy_limitations", ())
+                    ),
+                )
+                return rea._with_report_policy_routing(
+                    insufficient,
+                    answer_mode=(
+                        rea.POLICY_ANSWER_MODE_DETERMINISTIC
+                    ),
+                    policy_scope_kind=(
+                        policy_subanswer.policy_scope_kind
+                        if policy_subanswer is not None
+                        else report_policy_scope_kind
+                    ),
+                    reason_code=(
+                        reason or "POLICY_EVIDENCE_REQUIRED"
                     ),
                 )
             return fallback(reason)
@@ -2012,12 +2338,6 @@ async def run_durable_report_explanation(
             planner_failure = str(
                 state.get("planner_failure_reason") or ""
             ).strip()
-            policy_attempted = bool(
-                state.get("policy_search_attempted", False)
-            )
-            policy_found = bool(
-                state.get("policy_evidence_found", False)
-            )
             if (
                 planner_failure
                 and state.get("policy_evidence_found")
@@ -2045,6 +2365,58 @@ async def run_durable_report_explanation(
                 )
             else:
                 answer_bundle = bundle
+                if (
+                    deterministic_policy_payload is not None
+                    and effective_mode
+                    == rea.MIXED_READONLY_EFFECTIVE_MODE
+                ):
+                    report_question = (
+                        policy_subanswer.report_focus_text
+                        if (
+                            policy_subanswer is not None
+                            and policy_subanswer.report_focus_text
+                        )
+                        else question
+                    )
+                    report_payload = (
+                        rea._deterministic_mixed_report_payload(
+                            result_version=result_version,
+                            parent_result_version=(
+                                parent_result_version
+                            ),
+                            question=report_question,
+                            parent_payload=parent_payload,
+                            candidate_ref=(
+                                candidate_resolution.candidate_ref
+                                if candidate_resolution.status
+                                == "RESOLVED"
+                                else ""
+                            ),
+                            eligibility_artifact=(
+                                eligibility_artifact
+                            ),
+                            contract=contract,
+                        )
+                    )
+                    payload = (
+                        rea._merge_report_and_policy_payloads(
+                            report_payload,
+                            deterministic_policy_payload,
+                        )
+                    )
+                    return {
+                        "fact_bundle": (
+                            encode_fact_bundle(bundle)
+                            if bundle is not None
+                            else None
+                        ),
+                        "result_payload": payload,
+                        "tool_calls_used": tool_calls_used,
+                        "tool_traces": [
+                            encode_tool_trace(item)
+                            for item in traces
+                        ],
+                    }
                 if tier_skeleton is not None:
                     answer_bundle = rea.ReportFactBundle(
                         facts=tier_skeleton.facts,
@@ -2066,13 +2438,212 @@ async def run_durable_report_explanation(
                             raise rea.ReportExplainUnavailable(
                                 "MODEL_UNAVAILABLE"
                             )
-                        answer_fact_bundle = (
-                            rea._policy_answer_fact_bundle(
-                                answer_bundle
+                        if (
+                            effective_mode
+                            == rea.MIXED_READONLY_EFFECTIVE_MODE
+                            and policy_subanswer is not None
+                            and deterministic_policy_payload is None
+                        ):
+                            policy_only_bundle = (
+                                rea._policy_model_fact_bundle(
+                                    rea._policy_evidence_only_fact_bundle(
+                                        answer_bundle
+                                    ),
+                                    query_text=(
+                                        policy_subanswer
+                                        .policy_focus_text
+                                    ),
+                                    policy_scope_kind=(
+                                        policy_subanswer
+                                        .policy_scope_kind
+                                    ),
+                                )
                             )
-                            if policy_attempted
-                            and answer_bundle is not None
-                            else answer_bundle
+                            if (
+                                policy_only_bundle is None
+                                or not policy_only_bundle.facts
+                            ):
+                                raise rea.ReportExplainRejected(
+                                    "POLICY_EVIDENCE_REQUIRED"
+                                )
+                            report_question = (
+                                policy_subanswer
+                                .report_focus_text
+                                or question
+                            )
+                            report_payload = (
+                                rea._deterministic_mixed_report_payload(
+                                    result_version=result_version,
+                                    parent_result_version=(
+                                        parent_result_version
+                                    ),
+                                    question=report_question,
+                                    parent_payload=parent_payload,
+                                    candidate_ref=(
+                                        candidate_resolution
+                                        .candidate_ref
+                                        if candidate_resolution.status
+                                        == "RESOLVED"
+                                        else ""
+                                    ),
+                                    eligibility_artifact=(
+                                        eligibility_artifact
+                                    ),
+                                    contract=contract,
+                                )
+                            )
+                            answer_result = await (
+                                rea._answer_and_render_model_answer(
+                                    model=model,
+                                    request=rea.ReportAnswerRequest(
+                                        principal_id=principal_id,
+                                        session_id=str(session_id),
+                                        run_id=str(run_id),
+                                        release_id=release_id,
+                                        parent_result_version=str(
+                                            parent_result_version
+                                        ),
+                                        question=(
+                                            policy_subanswer
+                                            .policy_focus_text
+                                        ),
+                                        facts_json=(
+                                            policy_only_bundle
+                                            .facts_json()
+                                        ),
+                                        conversation_context_json=(
+                                            conversation_context_json
+                                        ),
+                                        answer_skeleton_json="[]",
+                                        report_explain_contract_version=(
+                                            contract.contract_version
+                                        ),
+                                        agent_execution_id=str(
+                                            execution
+                                            .agent_execution_id
+                                        ),
+                                    ),
+                                    fact_bundle=policy_only_bundle,
+                                    prepare_draft=lambda draft: draft,
+                                    render_answer=lambda prepared: (
+                                        rea._render_model_answer(
+                                            draft=prepared,
+                                            fact_bundle=(
+                                                policy_only_bundle
+                                            ),
+                                            result_version=(
+                                                result_version
+                                            ),
+                                            parent_result_version=(
+                                                parent_result_version
+                                            ),
+                                            question_text=(
+                                                policy_subanswer
+                                                .policy_focus_text
+                                            ),
+                                            require_policy_evidence=True,
+                                            allow_fact_only_policy_answer=True,
+                                            extra_limitations=tuple(
+                                                state.get(
+                                                    "policy_limitations",
+                                                    (),
+                                                )
+                                            ),
+                                            remove_classification_labels=(
+                                                effective_mode
+                                                == rea.MIXED_READONLY_EFFECTIVE_MODE
+                                            ),
+                                        )
+                                    ),
+                                )
+                            )
+                            if answer_result.failure_reason:
+                                raise rea.ReportExplainRejected(
+                                    answer_result.failure_reason
+                                )
+                            if answer_result.payload is None:
+                                raise AssertionError(
+                                    "valid policy answer missing payload"
+                                )
+                            policy_payload = (
+                                rea._with_report_policy_routing(
+                                    answer_result.payload,
+                                    answer_mode=(
+                                        rea.POLICY_ANSWER_MODE_LLM_ASSISTED
+                                    ),
+                                    policy_scope_kind=(
+                                        policy_subanswer
+                                        .policy_scope_kind
+                                    ),
+                                    reason_code=(
+                                        policy_subanswer
+                                        .mode_decision.reason_code
+                                    ),
+                                    mark_all_policy_blocks=True,
+                                )
+                            )
+                            payload = (
+                                rea._merge_report_and_policy_payloads(
+                                    report_payload,
+                                    policy_payload,
+                                )
+                            )
+                            return {
+                                "fact_bundle": (
+                                    encode_fact_bundle(bundle)
+                                    if bundle is not None
+                                    else None
+                                ),
+                                "tool_calls_used": tool_calls_used,
+                                "tool_traces": [
+                                    encode_tool_trace(item)
+                                    for item in traces
+                                ],
+                                "result_payload": payload,
+                            }
+                        deterministic_policy_mode = bool(
+                            deterministic_policy_payload
+                            is not None
+                        )
+                        if deterministic_policy_mode:
+                            answer_fact_bundle = (
+                                rea._report_only_fact_bundle(
+                                    answer_bundle
+                                )
+                            )
+                        else:
+                            policy_model_query = (
+                                policy_subanswer.policy_focus_text
+                                if policy_subanswer is not None
+                                else question
+                            )
+                            answer_fact_bundle = (
+                                rea._policy_model_fact_bundle(
+                                    rea._policy_answer_fact_bundle(
+                                        answer_bundle
+                                    ),
+                                    query_text=policy_model_query,
+                                    policy_scope_kind=(
+                                        policy_subanswer
+                                        .policy_scope_kind
+                                        if policy_subanswer is not None
+                                        else rea
+                                        .POLICY_SCOPE_TARGETED_POLICY
+                                    ),
+                                )
+                                if policy_attempted
+                                and answer_bundle is not None
+                                else answer_bundle
+                            )
+                        model_question = (
+                            policy_subanswer.report_focus_text
+                            if (
+                                deterministic_policy_mode
+                                and policy_subanswer is not None
+                                and policy_subanswer
+                                .report_focus_text
+                            )
+                            else question
                         )
                         answer_result = await (
                             rea._answer_and_render_model_answer(
@@ -2085,7 +2656,7 @@ async def run_durable_report_explanation(
                                     parent_result_version=str(
                                         parent_result_version
                                     ),
-                                    question=question,
+                                    question=model_question,
                                     facts_json=(
                                         answer_fact_bundle.facts_json()
                                         if answer_fact_bundle is not None
@@ -2138,6 +2709,7 @@ async def run_durable_report_explanation(
                                         parent_result_version=(
                                             parent_result_version
                                         ),
+                                        question_text=question,
                                         required_fact_prefix=(
                                             rea._candidate_fact_prefix(
                                                 candidate_resolution
@@ -2149,6 +2721,17 @@ async def run_durable_report_explanation(
                                         ),
                                         require_policy_evidence=(
                                             policy_attempted
+                                            and not deterministic_policy_mode
+                                        ),
+                                        allow_fact_only_policy_answer=(
+                                            policy_attempted
+                                            and not deterministic_policy_mode
+                                            and effective_mode
+                                            != rea.MIXED_READONLY_EFFECTIVE_MODE
+                                        ),
+                                        remove_classification_labels=(
+                                            effective_mode
+                                            == rea.MIXED_READONLY_EFFECTIVE_MODE
                                         ),
                                         extra_limitations=tuple(
                                             state.get(
@@ -2200,8 +2783,17 @@ async def run_durable_report_explanation(
                                     resolution=(
                                         candidate_resolution
                                     ),
-                                    failure_reason="",
-                                    query_text=question,
+                                    failure_reason=(
+                                        answer_result
+                                        .failure_reason
+                                    ),
+                                    query_text=(
+                                        policy_subanswer
+                                        .policy_focus_text
+                                        if policy_subanswer
+                                        is not None
+                                        else question
+                                    ),
                                     extra_limitations=tuple(
                                         state.get(
                                             "policy_limitations",
@@ -2211,7 +2803,18 @@ async def run_durable_report_explanation(
                                     selected_fact_id=(
                                         recovered_fact_id
                                     ),
-                                    degraded=False,
+                                    degraded=True,
+                                    policy_scope_kind=(
+                                        policy_subanswer
+                                        .policy_scope_kind
+                                        if policy_subanswer
+                                        is not None
+                                        else rea.POLICY_SCOPE_TARGETED_POLICY
+                                    ),
+                                    remove_classification_labels=(
+                                        effective_mode
+                                        == rea.MIXED_READONLY_EFFECTIVE_MODE
+                                    ),
                                 )
                                 if can_recover
                                 else None
@@ -2220,13 +2823,94 @@ async def run_durable_report_explanation(
                                 raise rea.ReportExplainRejected(
                                     answer_result.failure_reason
                                 )
-                            payload = recovered
+                            recovered = (
+                                rea._with_report_policy_routing(
+                                    recovered,
+                                    answer_mode=(
+                                        rea.POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK
+                                    ),
+                                    policy_scope_kind=(
+                                        policy_subanswer
+                                        .policy_scope_kind
+                                        if policy_subanswer
+                                        is not None
+                                        else rea.POLICY_SCOPE_TARGETED_POLICY
+                                    ),
+                                    reason_code=(
+                                        answer_result
+                                        .failure_reason
+                                    ),
+                                    mark_all_policy_blocks=True,
+                                )
+                            )
+                            if (
+                                effective_mode
+                                == rea.MIXED_READONLY_EFFECTIVE_MODE
+                            ):
+                                payload = (
+                                    rea._merge_report_and_policy_payloads(
+                                        rea._report_failure_payload(
+                                            result_version=(
+                                                result_version
+                                            ),
+                                            parent_result_version=(
+                                                parent_result_version
+                                            ),
+                                            question=question,
+                                            parent_payload=(
+                                                parent_payload
+                                            ),
+                                            candidate_resolution=(
+                                                candidate_resolution
+                                            ),
+                                            eligibility_artifact=(
+                                                eligibility_artifact
+                                            ),
+                                            contract=contract,
+                                            reason=(
+                                                answer_result
+                                                .failure_reason
+                                            ),
+                                        ),
+                                        recovered,
+                                    )
+                                )
+                            else:
+                                payload = recovered
                         else:
                             if answer_result.payload is None:
                                 raise AssertionError(
                                     "valid model answer missing payload"
                                 )
                             payload = answer_result.payload
+                            if (
+                                deterministic_policy_payload
+                                is not None
+                            ):
+                                payload = (
+                                    rea._merge_report_and_policy_payloads(
+                                        payload,
+                                        deterministic_policy_payload,
+                                    )
+                                )
+                            elif policy_subanswer is not None:
+                                payload = (
+                                    rea._with_report_policy_routing(
+                                        payload,
+                                        answer_mode=(
+                                            rea.POLICY_ANSWER_MODE_LLM_ASSISTED
+                                        ),
+                                        policy_scope_kind=(
+                                            policy_subanswer
+                                            .policy_scope_kind
+                                        ),
+                                        reason_code=(
+                                            policy_subanswer
+                                            .mode_decision
+                                            .reason_code
+                                        ),
+                                    )
+                                )
                     except AgentCallInProgress:
                         raise
                     except rea.ReportExplainUnavailable as exc:

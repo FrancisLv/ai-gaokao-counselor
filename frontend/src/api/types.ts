@@ -591,6 +591,7 @@ export interface ReportExplanationBlock {
   text: string;
   factRefs?: string[];
   evidenceIds?: string[];
+  answerMode?: string;
 }
 
 export interface ReportExplanationCitation {
@@ -683,6 +684,7 @@ export interface PolicyAnswer {
   degraded: boolean;
   degradationReason?: string;
   answer: string;
+  answerMode?: string;
 }
 
 export interface EligibilityCheckTarget {
@@ -2257,10 +2259,10 @@ export interface CharterRulePrefilterEfficiency {
   prefilter_call_count: number;
   main_model_call_count: number;
   baseline_batch_count: number | null;
-  prefilter_actual_cost_micro_usd: number | null;
-  main_model_actual_cost_micro_usd: number | null;
-  estimated_no_prefilter_main_cost_micro_usd: number | null;
-  estimated_net_saving_micro_usd: number | null;
+  prefilter_actual_cost_micro_cny: number | null;
+  main_model_actual_cost_micro_cny: number | null;
+  estimated_no_prefilter_main_cost_micro_cny: number | null;
+  estimated_net_saving_micro_cny: number | null;
   estimate_status: "AVAILABLE" | "UNAVAILABLE" | string;
   estimate_unavailable_reason?: string;
 }

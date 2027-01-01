@@ -138,6 +138,7 @@ def _load_checked_in_golden_dataset(dataset_dir: Path):
     )
     if evaluation_contract in {
         "readonly-inquiry-eval-v1",
+        "readonly-inquiry-eval-v2",
         "agent-trajectory-eval-v1",
     }:
         from eval.readonly_inquiry_eval import (

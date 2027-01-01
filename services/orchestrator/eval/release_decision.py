@@ -557,7 +557,7 @@ def _quality_thresholds() -> dict[str, float | int]:
         "active_execution_max_ms": 600_000,
         "p99_regression_max_ratio": 0.10,
         "session_token_count_max": 50_000,
-        "session_cost_micro_usd_max": 150_000,
+        "session_cost_micro_cny_max": 1_023_000,
         "budget_violation_count_max": 0,
     }
 

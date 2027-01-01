@@ -181,6 +181,10 @@ class RuntimeMetricsTests(unittest.TestCase):
             "GENERATE_PLAN",
             "PARTIAL",
         )
+        runtime_metrics.record_policy_answer(
+            "DETERMINISTIC",
+            "ANSWERED",
+        )
         runtime_metrics.record_run_submitted(secret)
         runtime_metrics.record_run_terminal(
             secret,
@@ -239,6 +243,7 @@ class RuntimeMetricsTests(unittest.TestCase):
             secret,
             secret,
         )
+        runtime_metrics.record_policy_answer(secret, secret)
 
         data = reader.get_metrics_data()
         self.assertIsNotNone(data)
@@ -284,11 +289,12 @@ class RuntimeMetricsTests(unittest.TestCase):
                 runtime_metrics.AGENT_RECOVERY_TOTAL,
                 runtime_metrics.AGENT_DEGRADED_TOTAL,
                 runtime_metrics.LLM_PROVIDER_ATTEMPTS_TOTAL,
-                runtime_metrics.LLM_PROVIDER_COST_MICRO_USD_TOTAL,
+                runtime_metrics.LLM_PROVIDER_COST_MICRO_CNY_TOTAL,
                 runtime_metrics.LLM_PROVIDER_TOKENS_TOTAL,
                 runtime_metrics.LLM_BUDGET_REJECTIONS_TOTAL,
                 runtime_metrics.LLM_RECONCILIATION_PENDING,
                 runtime_metrics.ELIGIBILITY_GATE_RESULTS_TOTAL,
+                runtime_metrics.POLICY_ANSWER_TOTAL,
                 runtime_metrics.RUN_QUEUE_WAIT_SERIES_START_TIME_SECONDS,
                 runtime_metrics.RUN_ACTIVE_EXECUTION_SERIES_START_TIME_SECONDS,
                 runtime_metrics.AGENT_NODE_DURATION_SERIES_START_TIME_SECONDS,

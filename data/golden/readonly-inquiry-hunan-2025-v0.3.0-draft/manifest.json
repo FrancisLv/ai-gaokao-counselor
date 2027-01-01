@@ -1,0 +1,76 @@
+{
+  "added_case_count": 8,
+  "added_case_ids": [
+    "ri-052-policy-bju203-multi-requirement-summary",
+    "ri-053-policy-ahmu101-color-health-difference",
+    "ri-054-policy-hunau112-health-tier-summary",
+    "ri-055-policy-gz108-color-category-comparison",
+    "ri-056-policy-bju-computer-color-language",
+    "ri-057-policy-bju-school-wide-special-requirements",
+    "ri-058-policy-ahmu101-exception-summary",
+    "ri-059-mixed-bju203-tier-and-complex-policy-summary"
+  ],
+  "answer_mode_contract_version": "policy-answer-routing-v1",
+  "answer_mode_counts": {
+    "DETERMINISTIC": 18,
+    "DETERMINISTIC_FALLBACK": 1,
+    "LLM_ASSISTED": 11,
+    "N/A": 24
+  },
+  "case_count": 54,
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "boundary": 10,
+    "mixed_readonly": 16,
+    "policy_qa": 18,
+    "report_explanation": 10
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v6",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2027-01-01T17:00:00+08:00",
+  "dataset_sha256": "ab433dc1532667e39df5bd0b5554d0f84aef7bfba074e674427427b1da289133",
+  "dataset_version": "readonly-inquiry-hunan-2025-v0.3.0-draft",
+  "evaluation_contract_version": "readonly-inquiry-eval-v2",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "06d19f6d67cb8fe137ffb827a6fcd85a7b2060b4626b9c4157672764391abdcc",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "d9f31cf67b7f0622069593afeb6a4e147cc5bd7ac7cf7f3dbdc6958e0516ab4f",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "cbf93e770b2d608f76dfdc6d01f0ff453eacf8a99e1f793420e8a9b1e0a69c1b"
+  },
+  "immutable": true,
+  "notes": "从已签核 v0.2.0 派生：原 46 条内容和顺序保持不变，新增 8 条复杂政策模型增强样本；待 Francis 审阅、真实模型增强基线和发布签核。",
+  "owner": "Francis",
+  "owner_status": "PENDING_SIGNOFF",
+  "phase": 3,
+  "predecessor_dataset_sha256": "67bc09ceecfb5a34a60bb31e61b942a296d3671fab5338c8296f148085b01e46",
+  "predecessor_dataset_version": "readonly-inquiry-hunan-2025-v0.2.0",
+  "release_id": "rel_readonly_inquiry_eval_fixture_v1",
+  "required_categories": [
+    "boundary",
+    "mixed_readonly",
+    "policy_qa",
+    "report_explanation"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_revision": 7,
+  "review_revision_reason": "扩充复杂政策模型增强覆盖：新增多条款归纳、条件比较、具名专业组合限制、全校多主题、例外枚举和复杂混合查询。",
+  "review_sha256": "47809d68bfef4fe6e4920127b8555afb3227898e529c5d12b5beedd471fd47bd",
+  "runtime_resolution_schema_version": 1,
+  "signed_off_at": null
+}

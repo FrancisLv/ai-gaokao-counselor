@@ -1197,6 +1197,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             item = message.blocks.add(
                 kind=block.kind,
                 text=block.text,
+                answer_mode=block.answer_mode,
             )
         for action in view.suggested_actions:
             item = message.suggested_actions.add(
@@ -1232,6 +1233,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             degraded=view.degraded,
             degradation_reason=view.degradation_reason,
             answer=view.answer,
+            answer_mode=view.answer_mode,
         )
         message.candidate_refs.extend(view.candidate_refs)
         message.limitations.extend(view.limitations)

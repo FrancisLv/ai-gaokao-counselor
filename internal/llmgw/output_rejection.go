@@ -15,7 +15,7 @@ func (s *Service) settleSchemaFailure(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 	actualTokens int64,
 	schemaErr error,
 ) error {
@@ -30,7 +30,7 @@ func (s *Service) settleSchemaFailure(
 			strings.Join(unitError.invalidUnitIDs, ",") + "]"
 	}
 	return s.settleRejectedProviderResult(
-		ctx, prepared, result, actualCostMicroUSD, actualTokens,
+		ctx, prepared, result, actualCostMicroCNY, actualTokens,
 		ReasonSchemaValidationFailed,
 		message,
 		safeSchemaErrorDetail(schemaErr),
@@ -41,7 +41,7 @@ func (s *Service) settleRuleModelOutputTruncated(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 	actualTokens int64,
 	schemaErr error,
 ) error {
@@ -67,7 +67,7 @@ func (s *Service) settleRuleModelOutputTruncated(
 		detail += "; json_error=" + safeParseErrorKind(schemaErr)
 	}
 	return s.settleRejectedProviderResult(
-		ctx, prepared, result, actualCostMicroUSD, actualTokens,
+		ctx, prepared, result, actualCostMicroCNY, actualTokens,
 		ReasonRuleModelOutputTruncated,
 		message,
 		detail,
@@ -78,11 +78,11 @@ func (s *Service) settleSensitiveOutputFailure(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 	actualTokens int64,
 ) error {
 	return s.settleRejectedProviderResult(
-		ctx, prepared, result, actualCostMicroUSD, actualTokens,
+		ctx, prepared, result, actualCostMicroCNY, actualTokens,
 		ReasonSensitiveDataNotAllowed,
 		"供应商输出包含不得返回或持久化的敏感原文",
 		"",
@@ -93,7 +93,7 @@ func (s *Service) settleRejectedProviderResult(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 	actualTokens int64,
 	errorReason string,
 	errorMessage string,
@@ -120,9 +120,9 @@ func (s *Service) settleRejectedProviderResult(
 	finishedAt := s.now()
 	affected, err := queries.SettleBudget(ctx, llmgwdb.SettleBudgetParams{
 		ProviderTokensReserved: prepared.reservedTokens,
-		CostReservedMicroUsd:   prepared.reservedCost,
+		CostReservedMicroCny:   prepared.reservedCost,
 		ProviderTokensSettled:  actualTokens,
-		CostSettledMicroUsd:    actualCostMicroUSD,
+		CostSettledMicroCny:    actualCostMicroCNY,
 		UpdatedAt:              databaseTimestamp(finishedAt),
 		Column6:                databaseUUID(prepared.logicalCallPK),
 	})
@@ -138,7 +138,7 @@ func (s *Service) settleRejectedProviderResult(
 		llmgwdb.MarkAttemptRejectedSucceededParams{
 			InputTokens:  databaseInt8(result.InputTokens),
 			OutputTokens: databaseInt8(result.OutputTokens),
-			CostMicroUsd: databaseInt8(actualCostMicroUSD),
+			CostMicroCny: databaseInt8(actualCostMicroCNY),
 			Column4:      nullableText(result.ProviderRequestID),
 			ErrorCode:    databaseText(errorReason),
 			ErrorDetail:  errorDetail,
@@ -158,7 +158,7 @@ func (s *Service) settleRejectedProviderResult(
 		llmgwdb.RejectLogicalCallParams{
 			ActualInputTokens:  databaseInt8(result.InputTokens),
 			ActualOutputTokens: databaseInt8(result.OutputTokens),
-			ActualCostMicroUsd: databaseInt8(actualCostMicroUSD),
+			ActualCostMicroCny: databaseInt8(actualCostMicroCNY),
 			ErrorReason:        databaseText(errorReason),
 			CompletedAt:        databaseTimestamp(finishedAt),
 			Column6:            databaseUUID(prepared.logicalCallPK),
@@ -178,7 +178,7 @@ func (s *Service) settleRejectedProviderResult(
 		prepared.role,
 		prepared.selected.modelID,
 		prepared.selected.provider,
-		actualCostMicroUSD,
+		actualCostMicroCNY,
 	)
 	s.recordProviderTokens(
 		ctx,
@@ -188,7 +188,7 @@ func (s *Service) settleRejectedProviderResult(
 		result.InputTokens,
 		result.OutputTokens,
 	)
-	s.insertFailedProjection(ctx, prepared, result, actualCostMicroUSD, errorReason)
+	s.insertFailedProjection(ctx, prepared, result, actualCostMicroCNY, errorReason)
 	return newStableError(
 		codes.FailedPrecondition, 412, errorReason, errorMessage,
 	)

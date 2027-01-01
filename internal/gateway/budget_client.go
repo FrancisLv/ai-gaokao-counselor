@@ -245,7 +245,7 @@ func budgetStatusError(err error) error {
 func (s *Service) grantPrincipalBudget(
 	ctx context.Context,
 	principalID string,
-	amountMicroUSD int64,
+	amountMicroCNY int64,
 	reason string,
 	idempotencyKey string,
 	expiresAt *time.Time,
@@ -259,7 +259,7 @@ func (s *Service) grantPrincipalBudget(
 	}
 	request := &llmgwv1.GrantPrincipalBudgetRequest{
 		PrincipalId:     principalID,
-		AmountMicroUsd:  amountMicroUSD,
+		AmountMicroCny:  amountMicroCNY,
 		Reason:          reason,
 		IdempotencyKey:  idempotencyKey,
 		ActorEmployeeId: employeeID,
@@ -319,7 +319,7 @@ func (s *Service) getPlatformBudget(
 func (s *Service) updatePlatformBudgetLimit(
 	ctx context.Context,
 	employeeID string,
-	limitMicroUSD int64,
+	limitMicroCNY int64,
 	reason string,
 	idempotencyKey string,
 ) (*llmgwv1.PlatformBudgetReply, error) {
@@ -329,7 +329,7 @@ func (s *Service) updatePlatformBudgetLimit(
 	reply, err := s.budget.UpdatePlatformBudgetLimit(
 		outgoingBudgetContext(ctx, employeeID, employeeID),
 		&llmgwv1.UpdatePlatformBudgetLimitRequest{
-			LimitMicroUsd:   limitMicroUSD,
+			LimitMicroCny:   limitMicroCNY,
 			Reason:          reason,
 			ActorEmployeeId: employeeID,
 			IdempotencyKey:  idempotencyKey,

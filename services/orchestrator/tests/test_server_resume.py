@@ -92,10 +92,11 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
             status="ANSWERED",
             blocks=(
                 ReportExplanationBlockView(
-                    kind="SUMMARY",
+                    kind="POLICY_EXPLANATION",
                     text="北京工业大学 203专业组的策略分档：稳。",
                     fact_refs=("candidate.5001.203.tier_conclusion",),
                     evidence_ids=("evidence:candidate:5001:probability",),
+                    answer_mode="DETERMINISTIC",
                 ),
             ),
             candidate_refs=("candidate:5001|（203）",),
@@ -152,6 +153,10 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(message.blocks), 1)
         self.assertEqual(message.blocks[0].text, view.blocks[0].text)
+        self.assertEqual(
+            message.blocks[0].answer_mode,
+            "DETERMINISTIC",
+        )
         self.assertEqual(len(message.fact_refs), 0)
         self.assertEqual(len(message.blocks[0].fact_refs), 0)
         self.assertEqual(len(message.blocks[0].evidence_ids), 0)
@@ -168,6 +173,43 @@ class ResumeRunConversionTests(IsolatedAsyncioTestCase):
             message.suggested_actions[0].expires_at.ToDatetime().year,
             2027,
         )
+
+    def test_policy_answer_transport_preserves_answer_mode(self):
+        from app.run_lifecycle.models import (
+            PolicyAnswerView,
+            ReportExplanationBlockView,
+        )
+        from app.server import OrchestratorServicer
+
+        view = PolicyAnswerView(
+            result_version=UUID(
+                "00000000-0000-0000-0000-000000000020"
+            ),
+            run_id=UUID(
+                "00000000-0000-0000-0000-000000000021"
+            ),
+            effective_mode="POLICY_QA",
+            schema_version="readonly-inquiry-answer-v1",
+            status="ANSWERED",
+            blocks=(
+                ReportExplanationBlockView(
+                    kind="POLICY_EXPLANATION",
+                    text="色弱考生不得报考医学类专业。",
+                ),
+            ),
+            candidate_refs=(),
+            limitations=(),
+            suggested_followups=(),
+            suggested_actions=(),
+            degraded=False,
+            degradation_reason="",
+            answer="色弱考生不得报考医学类专业。",
+            answer_mode="DETERMINISTIC",
+        )
+
+        message = OrchestratorServicer._policy_answer_message(view)
+
+        self.assertEqual(message.answer_mode, "DETERMINISTIC")
 
     async def test_answer_fields_are_converted_from_the_nested_map(self):
         from app.server import OrchestratorServicer

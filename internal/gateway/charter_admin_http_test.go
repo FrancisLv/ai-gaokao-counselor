@@ -936,10 +936,10 @@ func TestCharterRuleReviewHTTPReturnsOptionalPrefilterEfficiency(t *testing.T) {
 				PrefilterCallCount:                    5,
 				MainModelCallCount:                    7,
 				BaselineBatchCount:                   &baselineBatchCount,
-				PrefilterActualCostMicroUSD:          &prefilterCost,
-				MainModelActualCostMicroUSD:          &mainCost,
-				EstimatedNoPrefilterMainCostMicroUSD: &estimatedNoPrefilterCost,
-				EstimatedNetSavingMicroUSD:           &estimatedNetSaving,
+				PrefilterActualCostMicroCNY:          &prefilterCost,
+				MainModelActualCostMicroCNY:          &mainCost,
+				EstimatedNoPrefilterMainCostMicroCNY: &estimatedNoPrefilterCost,
+				EstimatedNetSavingMicroCNY:           &estimatedNetSaving,
 				EstimateStatus:                       "AVAILABLE",
 			},
 		},
@@ -959,10 +959,10 @@ func TestCharterRuleReviewHTTPReturnsOptionalPrefilterEfficiency(t *testing.T) {
 		efficiency["prefilter_call_count"] != float64(5) ||
 		efficiency["main_model_call_count"] != float64(7) ||
 		efficiency["baseline_batch_count"] != float64(3) ||
-		efficiency["prefilter_actual_cost_micro_usd"] != float64(12345) ||
-		efficiency["main_model_actual_cost_micro_usd"] != float64(45678) ||
-		efficiency["estimated_no_prefilter_main_cost_micro_usd"] != float64(67890) ||
-		efficiency["estimated_net_saving_micro_usd"] != float64(9867) ||
+		efficiency["prefilter_actual_cost_micro_cny"] != float64(12345) ||
+		efficiency["main_model_actual_cost_micro_cny"] != float64(45678) ||
+		efficiency["estimated_no_prefilter_main_cost_micro_cny"] != float64(67890) ||
+		efficiency["estimated_net_saving_micro_cny"] != float64(9867) ||
 		efficiency["estimate_status"] != "AVAILABLE" {
 		t.Fatalf("prefilter_efficiency = %#v", efficiency)
 	}
@@ -993,8 +993,8 @@ func TestCharterRuleReviewHTTPReturnsUnavailablePrefilterEfficiency(
 				MainModelProcessedCount:     9,
 				MainModelBatchCount:         1,
 				BaselineBatchCount:          &baselineBatchCount,
-				PrefilterActualCostMicroUSD: &prefilterCost,
-				MainModelActualCostMicroUSD: &mainCost,
+				PrefilterActualCostMicroCNY: &prefilterCost,
+				MainModelActualCostMicroCNY: &mainCost,
 				EstimateStatus:              "UNAVAILABLE",
 				EstimateUnavailableReason:   "PREFILTER_DISABLED",
 			},
@@ -1005,8 +1005,8 @@ func TestCharterRuleReviewHTTPReturnsUnavailablePrefilterEfficiency(
 	if efficiency["estimate_status"] != "UNAVAILABLE" ||
 		efficiency["estimate_unavailable_reason"] !=
 			"PREFILTER_DISABLED" ||
-		efficiency["estimated_no_prefilter_main_cost_micro_usd"] != nil ||
-		efficiency["estimated_net_saving_micro_usd"] != nil {
+		efficiency["estimated_no_prefilter_main_cost_micro_cny"] != nil ||
+		efficiency["estimated_net_saving_micro_cny"] != nil {
 		t.Fatalf("prefilter_efficiency = %#v", efficiency)
 	}
 }

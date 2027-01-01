@@ -42,8 +42,8 @@ func TestMissingUsageStatusPreservesReservationAsUnknownCharge(t *testing.T) {
 		SELECT logical.status,
 		       attempt.status,
 		       attempt.error_code,
-		       budget.cost_reserved_micro_usd,
-		       budget.cost_settled_micro_usd
+		       budget.cost_reserved_micro_cny,
+		       budget.cost_settled_micro_cny
 		FROM llm_logical_call logical
 		JOIN llm_provider_attempt attempt
 		  ON attempt.logical_call_pk = logical.logical_call_pk
@@ -111,9 +111,9 @@ func TestStreamStartSendFailureReleasesReservationWithoutProvider(t *testing.T) 
 		       COALESCE(attempt.error_code, ''),
 		       cache.status,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       (SELECT count(*) FROM llm_call_log
 		        WHERE logical_call_id = logical.logical_call_id)
 		FROM llm_logical_call logical
@@ -181,9 +181,9 @@ func TestProductionFailClosedProviderIsDefinitelyUnsent(t *testing.T) {
 		SELECT logical.status,
 		       attempt.status,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       (SELECT count(*) FROM llm_provider_attempt
 		        WHERE logical_call_id = logical.logical_call_id),
 		       (SELECT count(*) FROM llm_call_log

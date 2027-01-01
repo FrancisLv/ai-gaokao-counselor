@@ -104,7 +104,6 @@ class AgentTrajectoryTests(unittest.TestCase):
             summary["constraint_groups"],
             [
                 "SENSITIVE_ELIGIBILITY",
-                "language",
                 "single_subject",
             ],
         )
@@ -125,7 +124,7 @@ class AgentTrajectoryTests(unittest.TestCase):
         )
         self.assertEqual(
             summary["constraint_groups"],
-            ["color_vision", "language", "single_subject"],
+            ["color_vision", "single_subject"],
         )
         self.assertNotIn(
             "北京工业大学",
@@ -234,7 +233,7 @@ class AgentTrajectoryTests(unittest.TestCase):
                 "provider_attempt_count": 2,
                 "input_tokens": 100,
                 "output_tokens": 20,
-                "provider_cost_micro_usd": 50,
+                "provider_cost_micro_cny": 50,
                 "latency_ms": 1000,
             },
         )
@@ -1011,7 +1010,7 @@ class AgentTrajectoryTests(unittest.TestCase):
                 outcomes,
                 execution_mode="REAL_MODEL",
                 cost_authorization={
-                    "cost_limit_micro_usd": 10000,
+                    "cost_limit_micro_cny": 10000,
                     "confirmed_by": "Francis",
                     "confirmed_at": (
                         "2026-12-30T13:00:00+08:00"
@@ -1036,7 +1035,7 @@ class AgentTrajectoryTests(unittest.TestCase):
                 },
                 generated_at="2026-12-30T13:00:00+08:00",
                 cost_authorization={
-                    "cost_limit_micro_usd": 10000,
+                    "cost_limit_micro_cny": 10000,
                     "confirmed_by": "Francis",
                     "confirmed_at": (
                         "2026-12-30T13:00:00+08:00"
@@ -1080,7 +1079,7 @@ class AgentTrajectoryTests(unittest.TestCase):
                 incomplete,
                 execution_mode="REAL_MODEL",
                 cost_authorization={
-                    "cost_limit_micro_usd": 10000,
+                    "cost_limit_micro_cny": 10000,
                     "confirmed_by": "Francis",
                     "confirmed_at": (
                         "2026-12-30T13:00:00+08:00"
@@ -1104,7 +1103,7 @@ class AgentTrajectoryTests(unittest.TestCase):
                 },
                 generated_at="2026-12-30T13:05:00+08:00",
                 cost_authorization={
-                    "cost_limit_micro_usd": 10000,
+                    "cost_limit_micro_cny": 10000,
                     "confirmed_by": "Francis",
                     "confirmed_at": (
                         "2026-12-30T13:00:00+08:00"

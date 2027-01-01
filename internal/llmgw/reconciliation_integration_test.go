@@ -52,9 +52,9 @@ func TestProviderTimeoutPreservesReservationAndReturnsReconciliationIdentity(t *
 		       attempt.attempt_id::text,
 		       call.ledger_entry_id::text,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       attempt.reserved_tokens,
-		       attempt.reserved_cost_micro_usd
+		       attempt.reserved_cost_micro_cny
 		FROM llm_logical_call call
 		JOIN llm_budget_scope budget
 		  ON budget.budget_scope_id = call.budget_scope_id
@@ -122,7 +122,7 @@ func TestUntrustedProviderUsagePreservesReservationAsUnknownCharge(t *testing.T)
 		attemptStatus    string
 		inputTokens      *int64
 		outputTokens     *int64
-		costMicroUSD     *int64
+		costMicroCNY     *int64
 		reservedTokens   int64
 		reservedCost     int64
 		settledTokens    int64
@@ -134,11 +134,11 @@ func TestUntrustedProviderUsagePreservesReservationAsUnknownCharge(t *testing.T)
 		       attempt.status,
 		       attempt.input_tokens,
 		       attempt.output_tokens,
-		       attempt.cost_micro_usd,
+		       attempt.cost_micro_cny,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       attempt.error_code
 		FROM llm_logical_call call
 		JOIN llm_budget_scope budget
@@ -149,7 +149,7 @@ func TestUntrustedProviderUsagePreservesReservationAsUnknownCharge(t *testing.T)
 		req.GetLogicalCallId(),
 	).Scan(
 		&callStatus, &attemptStatus, &inputTokens, &outputTokens,
-		&costMicroUSD, &reservedTokens, &reservedCost, &settledTokens,
+		&costMicroCNY, &reservedTokens, &reservedCost, &settledTokens,
 		&settledCost, &attemptErrorCode,
 	); err != nil {
 		t.Fatalf("读取 usage 不可信账本: %v", err)
@@ -159,7 +159,7 @@ func TestUntrustedProviderUsagePreservesReservationAsUnknownCharge(t *testing.T)
 		attemptErrorCode != llmgw.ReasonReconciliation ||
 		inputTokens != nil ||
 		outputTokens != nil ||
-		costMicroUSD != nil ||
+		costMicroCNY != nil ||
 		reservedTokens <= 0 ||
 		reservedCost <= 0 ||
 		settledTokens != 0 ||
@@ -167,7 +167,7 @@ func TestUntrustedProviderUsagePreservesReservationAsUnknownCharge(t *testing.T)
 		t.Fatalf(
 			"usage 不可信账本 = call %q attempt %q/%q usage %v/%v cost %v reserved %d/%d settled %d/%d",
 			callStatus, attemptStatus, attemptErrorCode, inputTokens, outputTokens,
-			costMicroUSD, reservedTokens, reservedCost, settledTokens, settledCost,
+			costMicroCNY, reservedTokens, reservedCost, settledTokens, settledCost,
 		)
 	}
 }
@@ -207,12 +207,12 @@ func TestMissingProviderUsagePreservesReservationAsUnknownCharge(t *testing.T) {
 		SELECT call.status,
 		       attempt.status,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       attempt.input_tokens,
 		       attempt.output_tokens,
-		       attempt.cost_micro_usd,
+		       attempt.cost_micro_cny,
 		       attempt.error_code,
 		       count(*) OVER ()
 		FROM llm_logical_call call
@@ -272,11 +272,11 @@ func TestReconciliationSettlesKnownUsageOnceAndPreservesAuditBasis(t *testing.T)
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
 		SELECT attempt.reserved_tokens,
-		       attempt.reserved_cost_micro_usd,
+		       attempt.reserved_cost_micro_cny,
 		       call.reserved_input_tokens + call.reserved_output_tokens,
-		       call.reserved_cost_micro_usd,
-		       price.input_micro_usd_per_million_tokens,
-		       price.output_micro_usd_per_million_tokens
+		       call.reserved_cost_micro_cny,
+		       price.input_micro_cny_per_million_tokens,
+		       price.output_micro_cny_per_million_tokens
 		FROM llm_logical_call call
 		JOIN llm_provider_attempt attempt
 		  ON attempt.logical_call_pk = call.logical_call_pk
@@ -316,7 +316,7 @@ func TestReconciliationSettlesKnownUsageOnceAndPreservesAuditBasis(t *testing.T)
 		result.BudgetStatus != "ACTIVE" ||
 		result.InputTokens != 10 ||
 		result.OutputTokens != 5 ||
-		result.CostMicroUSD != 20 {
+		result.CostMicroCNY != 20 {
 		t.Fatalf("明确计费对账结果 = %+v", result)
 	}
 
@@ -341,22 +341,22 @@ func TestReconciliationSettlesKnownUsageOnceAndPreservesAuditBasis(t *testing.T)
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
 		SELECT budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       call.status,
 		       call.error_reason,
 		       call.actual_input_tokens,
 		       call.actual_output_tokens,
-		       call.actual_cost_micro_usd,
+		       call.actual_cost_micro_cny,
 		       attempt.status,
 		       attempt.input_tokens,
 		       attempt.output_tokens,
-		       attempt.cost_micro_usd,
+		       attempt.cost_micro_cny,
 		       attempt.reserved_tokens,
-		       attempt.reserved_cost_micro_usd,
-		       price.input_micro_usd_per_million_tokens,
-		       price.output_micro_usd_per_million_tokens
+		       attempt.reserved_cost_micro_cny,
+		       price.input_micro_cny_per_million_tokens,
+		       price.output_micro_cny_per_million_tokens
 		FROM llm_logical_call call
 		JOIN llm_budget_scope budget
 		  ON budget.budget_scope_id = call.budget_scope_id
@@ -422,7 +422,7 @@ func TestReconciliationSettlesKnownUsageOnceAndPreservesAuditBasis(t *testing.T)
 		       previous_error_code,
 		       evidence_ref,
 		       previous_reserved_tokens,
-		       previous_reserved_cost_micro_usd
+		       previous_reserved_cost_micro_cny
 		FROM llm_attempt_reconciliation
 		WHERE attempt_id = $1`,
 		attemptID,
@@ -469,7 +469,7 @@ func TestReconciliationSettlesKnownUsageOnceAndPreservesAuditBasis(t *testing.T)
 	if err := fixture.pool.QueryRow(context.Background(), `
 		SELECT (SELECT count(*) FROM llm_attempt_reconciliation WHERE attempt_id = $1),
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd
+		       budget.cost_settled_micro_cny
 		FROM llm_logical_call call
 		JOIN llm_budget_scope budget
 		  ON budget.budget_scope_id = call.budget_scope_id
@@ -502,7 +502,7 @@ func TestReconciliationSettlesKnownUsageOnceAndPreservesAuditBasis(t *testing.T)
 	if err := fixture.pool.QueryRow(context.Background(), `
 		SELECT (SELECT count(*) FROM llm_attempt_reconciliation WHERE attempt_id = $1),
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd
+		       budget.cost_settled_micro_cny
 		FROM llm_logical_call call
 		JOIN llm_budget_scope budget
 		  ON budget.budget_scope_id = call.budget_scope_id
@@ -548,7 +548,7 @@ func TestReconciliationReleasesReservationOnceAfterConfirmedNoCharge(t *testing.
 		result.BudgetStatus != "ACTIVE" ||
 		result.InputTokens != 0 ||
 		result.OutputTokens != 0 ||
-		result.CostMicroUSD != 0 {
+		result.CostMicroCNY != 0 {
 		t.Fatalf("明确免计费对账结果 = %+v", result)
 	}
 
@@ -576,11 +576,11 @@ func TestReconciliationReleasesReservationOnceAfterConfirmedNoCharge(t *testing.
 		       attempt.error_code,
 		       attempt.input_tokens,
 		       attempt.output_tokens,
-		       attempt.cost_micro_usd,
+		       attempt.cost_micro_cny,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       audit.outcome,
 		       audit.evidence_ref,
 		       audit.previous_attempt_status,
@@ -675,7 +675,7 @@ func TestReconciliationUsageAboveReservationLocksBudgetAndBlocksNextChat(t *test
 		result.AttemptStatus != "PENDING_RECONCILIATION" ||
 		result.BudgetStatus != "BUDGET_OVERRUN" ||
 		result.InputTokens != 1_000_000 ||
-		result.CostMicroUSD != 1_000_000 {
+		result.CostMicroCNY != 1_000_000 {
 		t.Fatalf("超预留对账结果 = %+v", result)
 	}
 
@@ -701,19 +701,19 @@ func TestReconciliationUsageAboveReservationLocksBudgetAndBlocksNextChat(t *test
 		SELECT budget.budget_status,
 		       budget.overrun_reason,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       call.status,
 		       call.actual_input_tokens,
-		       call.actual_cost_micro_usd,
+		       call.actual_cost_micro_cny,
 		       attempt.status,
 		       attempt.input_tokens,
-		       attempt.cost_micro_usd,
+		       attempt.cost_micro_cny,
 		       audit.outcome,
 		       attempt.error_code,
 		       attempt.reserved_tokens,
-		       attempt.reserved_cost_micro_usd
+		       attempt.reserved_cost_micro_cny
 		FROM llm_logical_call call
 		JOIN llm_budget_scope budget
 		  ON budget.budget_scope_id = call.budget_scope_id
@@ -799,7 +799,7 @@ func TestExplicitProviderRejectionReleasesEntireReservation(t *testing.T) {
 	if _, err := fixture.pool.Exec(context.Background(), `
 		INSERT INTO llm_budget_scope (
 			budget_scope_id, principal_id, session_id, token_limit,
-			cost_limit_micro_usd
+			cost_limit_micro_cny
 		) VALUES (gen_random_uuid(), $1, $2, 5000, 5000)`,
 		fixture.principal, fixture.sessionID,
 	); err != nil {
@@ -829,8 +829,8 @@ func TestExplicitProviderRejectionReleasesEntireReservation(t *testing.T) {
 		SELECT budget.budget_status,
 		       budget.provider_tokens_reserved,
 		       budget.provider_tokens_settled,
-		       budget.cost_reserved_micro_usd,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_reserved_micro_cny,
+		       budget.cost_settled_micro_cny,
 		       attempt.status,
 		       attempt.error_code,
 		       call.status

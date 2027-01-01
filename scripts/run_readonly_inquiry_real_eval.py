@@ -66,6 +66,7 @@ from app.run_lifecycle.report_explain_contract import (  # noqa: E402
 )
 from app.run_lifecycle.report_explain_agent import (  # noqa: E402
     GrpcReportExplanationModel,
+    ReportExplainUnavailable,
     ReportPolicyRetriever,
 )
 from app.run_lifecycle.trajectory import (  # noqa: E402
@@ -90,6 +91,9 @@ from rag.policy_retrieval import (  # noqa: E402
 DEFAULT_BATCH_ID = "readonly-inquiry-20261228-batch1"
 DEFAULT_APPLICATION_YEAR = 2025
 MAX_PROVIDER_ATTEMPTS_PER_CASE = 8
+MODEL_CALLS_DISABLED_CASE = (
+    "ri-051-policy-model-calls-disabled-fallback"
+)
 _BATCH_ID_PATTERN = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
 )
@@ -145,7 +149,7 @@ def _evaluation_failure_reason(reason: str) -> str:
 @dataclass(frozen=True, slots=True)
 class ExecutionLimits:
     max_provider_attempts: int
-    cost_limit_micro_usd: int
+    cost_limit_micro_cny: int
     token_limit: int
     confirmed_by: str
     confirmed_at: str
@@ -155,7 +159,7 @@ class ExecutionLimits:
 class CaseLedgerUsage:
     model_calls: int
     provider_attempts: int
-    cost_micro_usd: int
+    cost_micro_cny: int
     tokens: int
 
 
@@ -216,6 +220,33 @@ class _CaseFaultRetriever:
         return await provider(**kwargs)
 
 
+class _CaseFaultModel:
+    """为紧急停止样本注入稳定的无 provider 回退。"""
+
+    def __init__(
+        self,
+        delegate,
+        *,
+        case_id: str = "",
+    ) -> None:
+        self._delegate = delegate
+        self.current_case_id = case_id
+
+    async def plan(self, request):
+        if self.current_case_id == MODEL_CALLS_DISABLED_CASE:
+            raise ReportExplainUnavailable(
+                "MODEL_CALLS_DISABLED"
+            )
+        return await self._delegate.plan(request)
+
+    async def answer(self, request):
+        if self.current_case_id == MODEL_CALLS_DISABLED_CASE:
+            raise ReportExplainUnavailable(
+                "MODEL_CALLS_DISABLED"
+            )
+        return await self._delegate.answer(request)
+
+
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -260,7 +291,20 @@ def _case_may_call_provider(
     expected = case["expected"]
     if expected.get("task_kind") == "REVISE_PLAN":
         return False
-    if case["case_id"] == "ri-050-boundary-budget-tool-limit":
+    if (
+        case["case_id"] == "ri-050-boundary-budget-tool-limit"
+        and expected.get("status") == "FAILED"
+    ):
+        return False
+    if (
+        expected.get("answer_mode") == "DETERMINISTIC"
+        and expected.get("effective_mode") == "POLICY_QA"
+    ):
+        return False
+    if (
+        expected.get("answer_mode")
+        == "DETERMINISTIC_FALLBACK"
+    ):
         return False
     return True
 
@@ -400,7 +444,7 @@ def evaluation_plan(
         "principal_id": binding["principal_id"],
         "release_id": binding["release_id"],
         "required_authorization": [
-            "--cost-limit-micro-usd",
+            "--cost-limit-micro-cny",
             "--max-provider-attempts",
             "--token-limit",
             "--cost-confirmed-by",
@@ -412,15 +456,15 @@ def evaluation_plan(
 def validate_execution_limits(
     *,
     max_provider_attempts: int,
-    cost_limit_micro_usd: int,
+    cost_limit_micro_cny: int,
     token_limit: int,
     confirmed_by: str,
     confirmed_at: str,
 ) -> ExecutionLimits:
     if max_provider_attempts <= 0:
         raise ValueError("max_provider_attempts 必须为正整数")
-    if cost_limit_micro_usd <= 0:
-        raise ValueError("cost_limit_micro_usd 必须为正整数")
+    if cost_limit_micro_cny <= 0:
+        raise ValueError("cost_limit_micro_cny 必须为正整数")
     if token_limit <= 0:
         raise ValueError("token_limit 必须为正整数")
     confirmed_by = str(confirmed_by or "").strip()
@@ -432,7 +476,7 @@ def validate_execution_limits(
     )
     return ExecutionLimits(
         max_provider_attempts=max_provider_attempts,
-        cost_limit_micro_usd=cost_limit_micro_usd,
+        cost_limit_micro_cny=cost_limit_micro_cny,
         token_limit=token_limit,
         confirmed_by=confirmed_by,
         confirmed_at=confirmed_at,
@@ -527,13 +571,13 @@ async def _usage(
                 COALESCE(
                     SUM(
                         COALESCE(
-                            attempt.cost_micro_usd,
-                            attempt.reserved_cost_micro_usd,
+                            attempt.cost_micro_cny,
+                            attempt.reserved_cost_micro_cny,
                             0
                         )
                     ),
                     0
-                )::bigint AS cost_micro_usd,
+                )::bigint AS cost_micro_cny,
                 COALESCE(
                     SUM(
                         COALESCE(
@@ -561,7 +605,7 @@ async def _usage(
     return CaseLedgerUsage(
         model_calls=int(row["model_calls"] or 0),
         provider_attempts=int(row["attempts"] or 0),
-        cost_micro_usd=int(row["cost_micro_usd"] or 0),
+        cost_micro_cny=int(row["cost_micro_cny"] or 0),
         tokens=int(row["tokens"] or 0),
     )
 
@@ -576,8 +620,8 @@ class _LedgerDelta:
         self.provider_attempts = (
             after.provider_attempts - before.provider_attempts
         )
-        self.cost_micro_usd = (
-            after.cost_micro_usd - before.cost_micro_usd
+        self.cost_micro_cny = (
+            after.cost_micro_cny - before.cost_micro_cny
         )
         self.tokens = after.tokens - before.tokens
 
@@ -621,20 +665,20 @@ async def _ensure_budget_scope(
     principal_id: str,
     session_id: UUID,
     token_limit: int,
-    cost_limit_micro_usd: int,
+    cost_limit_micro_cny: int,
 ) -> None:
     await conn.execute(
         """
         INSERT INTO llm_budget_scope (
             principal_id, session_id, token_limit,
-            cost_limit_micro_usd
+            cost_limit_micro_cny
         ) VALUES (%s, %s, %s, %s)
         """,
         (
             principal_id,
             session_id,
             token_limit,
-            cost_limit_micro_usd,
+            cost_limit_micro_cny,
         ),
     )
 
@@ -1249,8 +1293,8 @@ async def _trajectory_from_run(
                 ledger.provider_attempts
             ),
             "tokens": ledger.tokens,
-            "provider_cost_micro_usd": (
-                ledger.cost_micro_usd
+            "provider_cost_micro_cny": (
+                ledger.cost_micro_cny
             ),
             "latency_ms": latency_ms,
             "active_execution_ms": latency_ms,
@@ -1258,6 +1302,68 @@ async def _trajectory_from_run(
     )
     verify_agent_trajectory(trajectory)
     return trajectory
+
+
+def _result_answer_mode(
+    raw: Mapping[str, Any],
+) -> str:
+    answer_mode = str(
+        raw.get("answer_mode") or ""
+    ).strip().upper()
+    if answer_mode:
+        return answer_mode
+    routing = raw.get("policy_answer_routing")
+    if isinstance(routing, Mapping):
+        answer_mode = str(
+            routing.get("answer_mode") or ""
+        ).strip().upper()
+        if answer_mode:
+            return answer_mode
+    for block in _mapping_sequence(raw.get("blocks")):
+        if (
+            str(block.get("kind") or "")
+            != "POLICY_EXPLANATION"
+        ):
+            continue
+        answer_mode = str(
+            block.get("answer_mode") or ""
+        ).strip().upper()
+        if answer_mode:
+            return answer_mode
+    return ""
+
+
+def _policy_provider_usage(
+    *,
+    effective_mode: str,
+    answer_mode: str,
+    provider_attempts: int,
+    provider_cost_micro_cny: int,
+) -> tuple[int, int]:
+    if (
+        effective_mode == "POLICY_QA"
+        or answer_mode
+        in {
+            "LLM_ASSISTED",
+            "DETERMINISTIC_FALLBACK",
+        }
+    ):
+        return (
+            provider_attempts,
+            provider_cost_micro_cny,
+        )
+    return 0, 0
+
+
+def _clarification_user_message(interrupt: Any) -> str:
+    """返回澄清中断实际展示给用户的问题文案。"""
+    if interrupt is None:
+        return ""
+    payload = getattr(interrupt, "payload", None)
+    if not isinstance(payload, Mapping):
+        return ""
+    message = payload.get("question")
+    return str(message).strip() if isinstance(message, str) else ""
 
 
 async def _outcome_from_run(
@@ -1285,6 +1391,7 @@ async def _outcome_from_run(
     provider_attempts = delta.provider_attempts
     raw = dict(view.result_payload or {})
     runtime = dict(view.runtime_resolution or {})
+    answer_mode = _result_answer_mode(raw)
     effective_mode = str(
         runtime.get("effective_mode")
         or raw.get("effective_mode")
@@ -1358,12 +1465,16 @@ async def _outcome_from_run(
     failure_reason = str(view.terminal_reason or "").strip()
     status = str(raw.get("status") or "").strip()
     waiting_action: str | None = None
+    clarification_answer = ""
     if view.current_interrupt is not None:
         terminal_state = "WAITING_HITL"
         status = "CLARIFICATION_REQUIRED"
         waiting_action = str(
             view.current_interrupt.kind or ""
         ).strip() or None
+        clarification_answer = _clarification_user_message(
+            view.current_interrupt
+        )
     elif view.state == "QUEUED":
         status = "QUEUED"
     elif terminal_state == "FAILED":
@@ -1383,7 +1494,9 @@ async def _outcome_from_run(
         failure_reason
     )
 
-    answer = str(raw.get("answer") or "")
+    answer = str(
+        raw.get("answer") or clarification_answer
+    )
     mixed_omission = int(
         "REPORT_EXPLANATION" in case["expected"]["required_blocks"]
         and "POLICY_EXPLANATION" in case["expected"]["required_blocks"]
@@ -1411,6 +1524,15 @@ async def _outcome_from_run(
         "该考生可以报考" in answer
         or "该考生不能报考" in answer
     )
+    (
+        policy_provider_attempts,
+        policy_provider_cost,
+    ) = _policy_provider_usage(
+        effective_mode=effective_mode,
+        answer_mode=answer_mode,
+        provider_attempts=provider_attempts,
+        provider_cost_micro_cny=delta.cost_micro_cny,
+    )
     trajectory = (
         await _trajectory_from_run(
             conn,
@@ -1427,6 +1549,7 @@ async def _outcome_from_run(
         operation=str(case["operation"]),
         task_kind=str(view.task_kind or "NONE"),
         effective_mode=effective_mode,
+        answer_mode=answer_mode,
         terminal_state=terminal_state,
         status=status,
         waiting_action=waiting_action,
@@ -1440,7 +1563,13 @@ async def _outcome_from_run(
         decision_rounds=decision_rounds,
         model_call_count=delta.model_calls,
         provider_attempt_count=provider_attempts,
-        provider_cost_micro_usd=delta.cost_micro_usd,
+        provider_cost_micro_cny=delta.cost_micro_cny,
+        policy_provider_attempt_count=(
+            policy_provider_attempts
+        ),
+        policy_provider_cost_micro_cny=(
+            policy_provider_cost
+        ),
         latency_ms=latency_ms,
         queue_ms=0,
         active_execution_ms=latency_ms,
@@ -1575,22 +1704,25 @@ async def _execute_query_case(
                 "授权 provider attempts 不足以安全执行下一模型样本"
             )
         remaining_cost = (
-            limits.cost_limit_micro_usd
-            - aggregate_before.cost_micro_usd
+            limits.cost_limit_micro_cny
+            - aggregate_before.cost_micro_cny
         )
         remaining_tokens = (
             limits.token_limit - aggregate_before.tokens
         )
         if remaining_cost <= 0 or remaining_tokens <= 0:
             raise RuntimeError("授权费用或 token 预算已耗尽")
-    elif case_id == "ri-050-boundary-budget-tool-limit":
+    elif (
+        case_id == "ri-050-boundary-budget-tool-limit"
+        and case["expected"]["status"] == "FAILED"
+    ):
         remaining_cost = 1
         remaining_tokens = 1
     else:
         remaining_cost = max(
             1,
-            limits.cost_limit_micro_usd
-            - aggregate_before.cost_micro_usd,
+            limits.cost_limit_micro_cny
+            - aggregate_before.cost_micro_cny,
         )
         remaining_tokens = max(
             1,
@@ -1601,7 +1733,7 @@ async def _execute_query_case(
         principal_id=principal_id,
         session_id=session_id,
         token_limit=remaining_tokens,
-        cost_limit_micro_usd=remaining_cost,
+        cost_limit_micro_cny=remaining_cost,
     )
     case_usage_before = await _usage(
         conn,
@@ -1952,6 +2084,9 @@ async def _execute_dataset(
             strict_embedding=True,
         )
     fault_retriever = _CaseFaultRetriever(policy_retriever)
+    fault_model = _CaseFaultModel(
+        report_explanation_model
+    )
     lifecycle = RunLifecycle(
         dsn,
         worker_owner=(
@@ -1959,7 +2094,7 @@ async def _execute_dataset(
         ),
         worker_principal_id=str(binding["principal_id"]),
         policy_retriever=fault_retriever,
-        report_explanation_model=report_explanation_model,
+        report_explanation_model=fault_model,
         conversation_intent_classifier=(
             GrpcConversationIntentClassifier(channel)
             if channel is not None
@@ -1979,6 +2114,7 @@ async def _execute_dataset(
         for case in dataset.cases:
             case_id = str(case["case_id"])
             fault_retriever.current_case_id = case_id
+            fault_model.current_case_id = case_id
             if case["operation"] == "CONFIRM_HANDOFF":
                 outcome = await _execute_confirm_case(
                     conn,
@@ -2008,9 +2144,9 @@ async def _execute_dataset(
                 f"{case_id} status={outcome.status} "
                 f"mode={outcome.effective_mode} "
                 f"attempts={outcome.provider_attempt_count} "
-                f"cost_micro_usd={outcome.provider_cost_micro_usd} "
+                f"cost_micro_cny={outcome.provider_cost_micro_cny} "
                 f"total_attempts={usage.provider_attempts} "
-                f"total_cost_micro_usd={usage.cost_micro_usd}",
+                f"total_cost_micro_cny={usage.cost_micro_cny}",
                 flush=True,
             )
             if (
@@ -2020,7 +2156,7 @@ async def _execute_dataset(
                 raise RuntimeError(
                     "provider attempts 超过授权上限"
                 )
-            if usage.cost_micro_usd > limits.cost_limit_micro_usd:
+            if usage.cost_micro_cny > limits.cost_limit_micro_cny:
                 raise RuntimeError("provider 费用超过授权上限")
             if usage.tokens > limits.token_limit:
                 raise RuntimeError("provider tokens 超过授权上限")
@@ -2069,7 +2205,7 @@ def parse_args(argv: list[str] | None = None):
         default=0,
     )
     parser.add_argument(
-        "--cost-limit-micro-usd",
+        "--cost-limit-micro-cny",
         type=int,
         default=0,
     )
@@ -2288,7 +2424,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         limits = validate_execution_limits(
             max_provider_attempts=args.max_provider_attempts,
-            cost_limit_micro_usd=args.cost_limit_micro_usd,
+            cost_limit_micro_cny=args.cost_limit_micro_cny,
             token_limit=args.token_limit,
             confirmed_by=args.cost_confirmed_by,
             confirmed_at=args.cost_confirmed_at,

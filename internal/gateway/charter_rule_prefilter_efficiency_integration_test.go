@@ -642,7 +642,7 @@ func seedPrefilterEfficiencyLedger(
 	var budgetScopeID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO llm_budget_scope (
-			principal_id, session_id, token_limit, cost_limit_micro_usd
+			principal_id, session_id, token_limit, cost_limit_micro_cny
 		) VALUES (
 			'rule-extract-service', $1::uuid, 5000000, 50000000
 		)
@@ -657,7 +657,7 @@ func seedPrefilterEfficiencyLedger(
 			price_table_version, currency_unit, effective_at,
 			published_at
 		) VALUES (
-			$1, 'USD_MICRO', NOW() - interval '2 hours', NULL
+			$1, 'CNY_MICRO', NOW() - interval '2 hours', NULL
 		)`,
 		priceTableVersion,
 	); err != nil {
@@ -667,8 +667,8 @@ func seedPrefilterEfficiencyLedger(
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO llm_price_entry (
 				price_table_version, model_id,
-				input_micro_usd_per_million_tokens,
-				output_micro_usd_per_million_tokens
+				input_micro_cny_per_million_tokens,
+				output_micro_cny_per_million_tokens
 			) VALUES ($1, $2, 4000000, 5000000)`,
 			priceTableVersion,
 			mainModel,
@@ -691,7 +691,7 @@ func seedPrefilterEfficiencyLedger(
 				price_table_version, currency_unit, effective_at,
 				published_at
 			) VALUES (
-				$1, 'USD_MICRO', NOW() - interval '2 hours', NULL
+				$1, 'CNY_MICRO', NOW() - interval '2 hours', NULL
 			)`,
 			currentPriceTableVersion,
 		); err != nil {
@@ -700,8 +700,8 @@ func seedPrefilterEfficiencyLedger(
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO llm_price_entry (
 				price_table_version, model_id,
-				input_micro_usd_per_million_tokens,
-				output_micro_usd_per_million_tokens
+				input_micro_cny_per_million_tokens,
+				output_micro_cny_per_million_tokens
 			) VALUES ($1, $2, 1000000, 1000000)`,
 			currentPriceTableVersion,
 			"other-model-"+unique[:8],
@@ -731,8 +731,8 @@ func seedPrefilterEfficiencyLedger(
 				release_id, route_version, price_table_version, model_id,
 				request_hash, budget_scope_id, status,
 				reserved_input_tokens, reserved_output_tokens,
-				reserved_cost_micro_usd, actual_input_tokens,
-				actual_output_tokens, actual_cost_micro_usd
+				reserved_cost_micro_cny, actual_input_tokens,
+				actual_output_tokens, actual_cost_micro_cny
 			) VALUES (
 				$1, 'rule-extract-service', $2::uuid, $3::uuid, $4,
 				$5, 'route-test', $6, $7, $8, $9::uuid, 'SUCCEEDED',
@@ -815,14 +815,14 @@ func TestPostgresCharterRuleReviewDerivesPrefilterEfficiency(
 		*efficiency.BaselineBatchCount != 2 {
 		t.Fatalf("counts = %#v", efficiency)
 	}
-	if efficiency.PrefilterActualCostMicroUSD == nil ||
-		*efficiency.PrefilterActualCostMicroUSD != 3000 ||
-		efficiency.MainModelActualCostMicroUSD == nil ||
-		*efficiency.MainModelActualCostMicroUSD != 25000 ||
-		efficiency.EstimatedNoPrefilterMainCostMicroUSD == nil ||
-		*efficiency.EstimatedNoPrefilterMainCostMicroUSD != 37500 ||
-		efficiency.EstimatedNetSavingMicroUSD == nil ||
-		*efficiency.EstimatedNetSavingMicroUSD != 9500 ||
+	if efficiency.PrefilterActualCostMicroCNY == nil ||
+		*efficiency.PrefilterActualCostMicroCNY != 3000 ||
+		efficiency.MainModelActualCostMicroCNY == nil ||
+		*efficiency.MainModelActualCostMicroCNY != 25000 ||
+		efficiency.EstimatedNoPrefilterMainCostMicroCNY == nil ||
+		*efficiency.EstimatedNoPrefilterMainCostMicroCNY != 37500 ||
+		efficiency.EstimatedNetSavingMicroCNY == nil ||
+		*efficiency.EstimatedNetSavingMicroCNY != 9500 ||
 		efficiency.EstimateStatus != "AVAILABLE" {
 		t.Fatalf("cost estimate = %#v", efficiency)
 	}
@@ -1089,8 +1089,8 @@ func TestPostgresCharterRuleReviewMarksPrefilterEfficiencyUnavailable(
 			if efficiency.EstimateStatus != "UNAVAILABLE" ||
 				efficiency.EstimateUnavailableReason !=
 					testCase.expectedReason ||
-				efficiency.EstimatedNoPrefilterMainCostMicroUSD != nil ||
-				efficiency.EstimatedNetSavingMicroUSD != nil {
+				efficiency.EstimatedNoPrefilterMainCostMicroCNY != nil ||
+				efficiency.EstimatedNetSavingMicroCNY != nil {
 				t.Fatalf("efficiency = %#v", efficiency)
 			}
 		})
@@ -1138,8 +1138,8 @@ func TestPostgresCharterRuleReviewDoesNotStitchPricesAcrossCurrentTables(
 	if efficiency == nil ||
 		efficiency.EstimateStatus != "UNAVAILABLE" ||
 		efficiency.EstimateUnavailableReason != "PRICE_TABLE_MISSING" ||
-		efficiency.EstimatedNoPrefilterMainCostMicroUSD != nil ||
-		efficiency.EstimatedNetSavingMicroUSD != nil {
+		efficiency.EstimatedNoPrefilterMainCostMicroCNY != nil ||
+		efficiency.EstimatedNetSavingMicroCNY != nil {
 		t.Fatalf("efficiency = %#v", efficiency)
 	}
 }

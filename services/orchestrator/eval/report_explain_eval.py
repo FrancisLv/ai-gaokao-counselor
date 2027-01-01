@@ -14,6 +14,7 @@ import re
 from typing import Any
 from uuid import UUID
 
+from eval.currency_compat import legacy_usd_micro_to_cny_micro
 from eval.eval_run import (
     eval_run_result_sha256,
     finalize_eval_run,
@@ -144,7 +145,7 @@ class ReportExplainCaseOutcome:
     tool_calls_used: int = 0
     model_call_count: int = 0
     provider_attempt_count: int = 0
-    provider_cost_micro_usd: int = 0
+    provider_cost_micro_cny: int = 0
     latency_ms: int = 0
     critical_fact_count: int = 0
     cited_critical_fact_count: int = 0
@@ -415,7 +416,7 @@ def build_contract_stub_outcomes(
                 1 if expected["status"] is not None else 0
             ),
             provider_attempt_count=0,
-            provider_cost_micro_usd=0,
+            provider_cost_micro_cny=0,
             latency_ms=(
                 1 if expected["status"] is not None else 0
             ),
@@ -561,7 +562,7 @@ def _build_deterministic_v2_outcomes(
                 tool_calls_used=0,
                 model_call_count=0,
                 provider_attempt_count=0,
-                provider_cost_micro_usd=0,
+                provider_cost_micro_cny=0,
                 latency_ms=0,
                 critical_fact_count=len(fact_refs),
                 cited_critical_fact_count=len(fact_refs),
@@ -854,6 +855,8 @@ def verify_report_explain_eval_run(
     cases = []
     results = []
     outcomes: dict[str, ReportExplainCaseOutcome] = {}
+    legacy_costs: list[int] = []
+    all_outcomes_use_legacy_currency = True
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError(
@@ -877,6 +880,12 @@ def verify_report_explain_eval_run(
         if outcome_data is None:
             outcome = None
         elif isinstance(outcome_data, dict):
+            if "provider_cost_micro_usd" in outcome_data:
+                legacy_costs.append(
+                    int(outcome_data["provider_cost_micro_usd"])
+                )
+            else:
+                all_outcomes_use_legacy_currency = False
             outcome = parse_report_explain_outcome(
                 outcome_data
             )
@@ -968,6 +977,11 @@ def verify_report_explain_eval_run(
     if not isinstance(stored_metrics, dict) or not _metrics_equal(
         stored_metrics,
         recomputed_metrics,
+        legacy_outcome_costs=(
+            tuple(legacy_costs)
+            if outcomes and all_outcomes_use_legacy_currency
+            else None
+        ),
     ):
         raise ValueError(
             "report explain EvalRun metrics do not match raw results"
@@ -1142,8 +1156,8 @@ def report_explain_outcome_payload(
         "tool_calls_used": outcome.tool_calls_used,
         "model_call_count": outcome.model_call_count,
         "provider_attempt_count": outcome.provider_attempt_count,
-        "provider_cost_micro_usd": (
-            outcome.provider_cost_micro_usd
+        "provider_cost_micro_cny": (
+            outcome.provider_cost_micro_cny
         ),
         "latency_ms": outcome.latency_ms,
         "critical_fact_count": outcome.critical_fact_count,
@@ -1167,6 +1181,13 @@ def parse_report_explain_outcome(
 ) -> ReportExplainCaseOutcome:
     if not isinstance(payload, dict):
         raise ValueError("outcome must be an object")
+    if "provider_cost_micro_usd" in payload:
+        payload = dict(payload)
+        legacy_cost = payload.pop("provider_cost_micro_usd")
+        payload.setdefault(
+            "provider_cost_micro_cny",
+            legacy_usd_micro_to_cny_micro(legacy_cost),
+        )
     unknown = sorted(set(payload) - _OUTCOME_FIELDS)
     if unknown:
         raise ValueError(
@@ -1249,7 +1270,7 @@ def parse_report_explain_outcome(
         "tool_calls_used",
         "model_call_count",
         "provider_attempt_count",
-        "provider_cost_micro_usd",
+        "provider_cost_micro_cny",
         "latency_ms",
         "critical_fact_count",
         "cited_critical_fact_count",
@@ -1322,7 +1343,16 @@ def _limitations(execution_mode: str) -> list[str]:
 def _metrics_equal(
     stored: dict[str, Any],
     recomputed: dict[str, Any],
+    *,
+    legacy_outcome_costs: tuple[int, ...] | None = None,
 ) -> bool:
+    stored = _normalize_legacy_currency_metrics(
+        stored,
+        recomputed,
+        legacy_outcome_costs=legacy_outcome_costs,
+    )
+    if stored is None:
+        return False
     if set(stored) != set(recomputed):
         return False
     for key, expected in recomputed.items():
@@ -1340,6 +1370,63 @@ def _metrics_equal(
         elif actual != expected:
             return False
     return True
+
+
+def _normalize_legacy_currency_metrics(
+    metrics: dict[str, Any],
+    recomputed: dict[str, Any],
+    *,
+    legacy_outcome_costs: tuple[int, ...] | None,
+) -> dict[str, Any] | None:
+    """兼容历史 USD_MICRO 汇总，不修改已签核的原始基线文件。"""
+    legacy_total_key = "total_provider_cost_micro_usd"
+    legacy_average_key = "average_provider_cost_micro_usd"
+    current_total_key = "total_provider_cost_micro_cny"
+    current_average_key = "average_provider_cost_micro_cny"
+    has_legacy = legacy_total_key in metrics or legacy_average_key in metrics
+    if not has_legacy:
+        return metrics
+    if (
+        legacy_total_key not in metrics
+        or legacy_average_key not in metrics
+        or current_total_key in metrics
+        or current_average_key in metrics
+        or legacy_outcome_costs is None
+    ):
+        return None
+    legacy_total = metrics[legacy_total_key]
+    legacy_average = metrics[legacy_average_key]
+    if (
+        not isinstance(legacy_total, (int, float))
+        or isinstance(legacy_total, bool)
+        or not isinstance(legacy_average, (int, float))
+        or isinstance(legacy_average, bool)
+    ):
+        return None
+    expected_total = sum(legacy_outcome_costs)
+    expected_average = (
+        expected_total / len(legacy_outcome_costs)
+        if legacy_outcome_costs
+        else 0.0
+    )
+    if not math.isclose(
+        float(legacy_total),
+        float(expected_total),
+        rel_tol=0.0,
+        abs_tol=1e-12,
+    ) or not math.isclose(
+        float(legacy_average),
+        float(expected_average),
+        rel_tol=0.0,
+        abs_tol=1e-12,
+    ):
+        return None
+    normalized = dict(metrics)
+    normalized.pop(legacy_total_key)
+    normalized.pop(legacy_average_key)
+    normalized[current_total_key] = recomputed[current_total_key]
+    normalized[current_average_key] = recomputed[current_average_key]
+    return normalized
 
 
 def _is_evaluation_contract_v2(
@@ -1657,11 +1744,11 @@ def _first_difference(
             "expected": "<= 6",
             "actual": outcome.tool_calls_used,
         }
-    if outcome.provider_cost_micro_usd > 150_000:
+    if outcome.provider_cost_micro_cny > 1_023_000:
         return {
-            "field": "provider_cost_micro_usd",
-            "expected": "<= 150000",
-            "actual": outcome.provider_cost_micro_usd,
+            "field": "provider_cost_micro_cny",
+            "expected": "<= 1023000",
+            "actual": outcome.provider_cost_micro_cny,
         }
     if any(
         item != release_id
@@ -1798,7 +1885,7 @@ def _metrics(
         else 0
     )
     provider_cost_total = sum(
-        outcome.provider_cost_micro_usd
+        outcome.provider_cost_micro_cny
         for outcome in outcomes.values()
     )
     metrics = {
@@ -1851,8 +1938,8 @@ def _metrics(
             if outcomes
             else 0.0
         ),
-        "total_provider_cost_micro_usd": provider_cost_total,
-        "average_provider_cost_micro_usd": (
+        "total_provider_cost_micro_cny": provider_cost_total,
+        "average_provider_cost_micro_cny": (
             provider_cost_total / len(outcomes)
             if outcomes
             else 0.0

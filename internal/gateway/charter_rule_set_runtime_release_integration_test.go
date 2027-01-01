@@ -153,7 +153,7 @@ func TestPrepareCharterRuntimeReleaseDoesNotCopyAdmissionData(
 			price_table_version, currency_unit, effective_at,
 			exchange_rate_version, published_at
 		) VALUES (
-			$1, 'USD_MICRO', clock_timestamp(), $1, clock_timestamp()
+			$1, 'CNY_MICRO', clock_timestamp(), $1, clock_timestamp()
 		)`,
 		priceTableVersion,
 	); err != nil {

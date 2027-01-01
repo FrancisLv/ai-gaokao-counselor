@@ -121,8 +121,8 @@ def _snapshot(
             "prefilter_call_count": 0,
             "main_model_call_count": 1,
             "elapsed_seconds": 1.5,
-            "actual_cost_micro_usd": 100,
-            "estimated_no_prefilter_main_cost_micro_usd": 120,
+            "actual_cost_micro_cny": 100,
+            "estimated_no_prefilter_main_cost_micro_cny": 120,
         },
     }
 
@@ -174,8 +174,8 @@ class CharterClauseContextShadowTests(unittest.TestCase):
                 "prefilter_call_count": 1,
                 "main_model_call_count": 2,
                 "elapsed_seconds": 2.0,
-                "actual_cost_micro_usd": 140,
-                "estimated_no_prefilter_main_cost_micro_usd": 180,
+                "actual_cost_micro_cny": 140,
+                "estimated_no_prefilter_main_cost_micro_cny": 180,
             }
         )
         baseline["metrics"]["prefilter_call_count"] = 1
@@ -203,8 +203,8 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         self.assertEqual(metrics["failure_rate"], 0.0)
         self.assertEqual(metrics["elapsed_seconds"], 2.0)
         self.assertEqual(metrics["size_fallback_count"], 0)
-        self.assertEqual(metrics["actual_cost_micro_usd"], 140)
-        self.assertEqual(metrics["estimated_net_saving_micro_usd"], 40)
+        self.assertEqual(metrics["actual_cost_micro_cny"], 140)
+        self.assertEqual(metrics["estimated_net_saving_micro_cny"], 40)
         self.assertEqual(len(report["diff_sha256"]), 64)
         self.assertEqual(report["baseline_config_release_id"], "rel-test")
         self.assertEqual(report["shadow_config_release_id"], "rel-test")
@@ -1174,7 +1174,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
                     "input_tokens": 500,
                     "output_tokens": 100,
                     "missing_token_count": 0,
-                    "actual_cost_micro_usd": 100,
+                    "actual_cost_micro_cny": 100,
                     "missing_cost_count": 0,
                 },
                 {
@@ -1185,7 +1185,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
                     "input_tokens": 1000,
                     "output_tokens": 500,
                     "missing_token_count": 0,
-                    "actual_cost_micro_usd": 1500,
+                    "actual_cost_micro_cny": 1500,
                     "missing_cost_count": 0,
                 },
             ],
@@ -1194,8 +1194,8 @@ class CharterClauseContextShadowTests(unittest.TestCase):
                     "role": "rule_extract",
                     "model_id": "deepseek-flash",
                     "price_table_version": "price-v1",
-                    "input_micro_usd_per_million_tokens": 1_000_000,
-                    "output_micro_usd_per_million_tokens": 1_000_000,
+                    "input_micro_cny_per_million_tokens": 1_000_000,
+                    "output_micro_cny_per_million_tokens": 1_000_000,
                 }
             ],
             revision_text_rows=[
@@ -1210,11 +1210,11 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         self.assertEqual(metrics["prefilter_call_count"], 2)
         self.assertEqual(metrics["main_model_call_count"], 1)
         self.assertEqual(
-            metrics["estimated_no_prefilter_main_cost_micro_usd"],
+            metrics["estimated_no_prefilter_main_cost_micro_cny"],
             3000,
         )
         self.assertEqual(
-            metrics["estimated_net_saving_micro_usd"],
+            metrics["estimated_net_saving_micro_cny"],
             1400,
         )
         self.assertEqual(metrics["cost_estimate_status"], "AVAILABLE")
@@ -1254,7 +1254,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
 
         self.assertIsNone(
             snapshot["metrics"][
-                "estimated_no_prefilter_main_cost_micro_usd"
+                "estimated_no_prefilter_main_cost_micro_cny"
             ]
         )
         self.assertEqual(

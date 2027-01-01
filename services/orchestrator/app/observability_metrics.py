@@ -25,8 +25,8 @@ AGENT_RECOVERY_SERIES_START_TIME_SECONDS = (
 )
 AGENT_DEGRADED_TOTAL = "agent_degraded_total"
 LLM_PROVIDER_ATTEMPTS_TOTAL = "llm_provider_attempts_total"
-LLM_PROVIDER_COST_MICRO_USD_TOTAL = (
-    "llm_provider_cost_micro_usd_total"
+LLM_PROVIDER_COST_MICRO_CNY_TOTAL = (
+    "llm_provider_cost_micro_cny_total"
 )
 LLM_PROVIDER_TOKENS_TOTAL = "llm_provider_tokens_total"
 LLM_BUDGET_REJECTIONS_TOTAL = "llm_budget_rejections_total"
@@ -35,6 +35,7 @@ LLM_BUDGET_REJECTIONS_SERIES_START_TIME_SECONDS = (
 )
 LLM_RECONCILIATION_PENDING = "llm_reconciliation_pending"
 ELIGIBILITY_GATE_RESULTS_TOTAL = "eligibility_gate_results_total"
+POLICY_ANSWER_TOTAL = "policy_answer_total"
 RUN_QUEUE_WAIT_SERIES_START_TIME_SECONDS = (
     "run_queue_wait_series_start_time_seconds"
 )
@@ -175,6 +176,22 @@ _ELIGIBILITY_STATUSES = frozenset({
     "ERROR",
     "UNKNOWN",
 })
+_POLICY_ANSWER_MODES = frozenset({
+    "DETERMINISTIC",
+    "LLM_ASSISTED",
+    "DETERMINISTIC_FALLBACK",
+})
+_POLICY_ANSWER_STATUSES = frozenset({
+    "ANSWERED",
+    "PARTIAL_ANSWERED",
+    "INSUFFICIENT_EVIDENCE",
+    "CLARIFICATION_REQUIRED",
+    "DECLINED",
+    "HANDOFF_REQUIRED",
+    "OUT_OF_SCOPE",
+    "REFUSED",
+    "FAILED",
+})
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 _METER = metrics.get_meter("ai-gaokao-counselor")
@@ -249,8 +266,8 @@ _LLM_PROVIDER_ATTEMPTS = _METER.create_counter(
     description="LLM provider attempts",
 )
 _LLM_PROVIDER_COST = _METER.create_counter(
-    LLM_PROVIDER_COST_MICRO_USD_TOTAL,
-    description="settled provider cost in micro USD",
+    LLM_PROVIDER_COST_MICRO_CNY_TOTAL,
+    description="settled provider cost in micro CNY",
 )
 _LLM_PROVIDER_TOKENS = _METER.create_counter(
     LLM_PROVIDER_TOKENS_TOTAL,
@@ -272,6 +289,10 @@ _LLM_RECONCILIATION_PENDING_GAUGE = _METER.create_gauge(
 _ELIGIBILITY_GATE_RESULTS = _METER.create_counter(
     ELIGIBILITY_GATE_RESULTS_TOTAL,
     description="eligibility gate results",
+)
+_POLICY_ANSWER = _METER.create_counter(
+    POLICY_ANSWER_TOTAL,
+    description="policy answers by generation mode and status",
 )
 
 _RECONCILIATION_LOCK = threading.Lock()
@@ -589,6 +610,27 @@ def record_agent_degraded(
     )
 
 
+def record_policy_answer(
+    answer_mode: str,
+    status: str,
+) -> None:
+    _POLICY_ANSWER.add(
+        1,
+        {
+            "answer_mode": _normalize_known(
+                answer_mode,
+                _POLICY_ANSWER_MODES,
+                upper=True,
+            ),
+            "status": _normalize_known(
+                status,
+                _POLICY_ANSWER_STATUSES,
+                upper=True,
+            ),
+        },
+    )
+
+
 def record_llm_provider_attempt(
     role: str,
     model_id: str,
@@ -620,12 +662,12 @@ def record_llm_provider_cost(
     role: str,
     model_id: str,
     provider: str,
-    cost_micro_usd: int,
+    cost_micro_cny: int,
 ) -> None:
-    if cost_micro_usd <= 0:
+    if cost_micro_cny <= 0:
         return
     _LLM_PROVIDER_COST.add(
-        int(cost_micro_usd),
+        int(cost_micro_cny),
         {
             "model_role": _normalize_known(role, _MODEL_ROLES),
             "model_id": _normalize_known(

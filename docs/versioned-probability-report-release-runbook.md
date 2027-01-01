@@ -83,7 +83,8 @@
 1. 已签核算法 golden；
 2. 与目标 release 参数一致、PASS 且工作树干净的分布门禁；
 3. 绑定目标 release、当前 Prompt/Schema 契约和对应数据集的
-   `readonly-inquiry-eval-run-v1`；
+   `readonly-inquiry-eval-run-v1` 或回答模式契约
+   `readonly-inquiry-eval-run-v2`；
 4. `versioned-readonly-inquiry-release-signoff-v1` 人工签核。
 
 只读查询 EvalRun 必须满足：
@@ -94,6 +95,140 @@
 - 全部可人工判定样本均已审阅且人工有用率不低于 90%；
 - 已持久化到 `eval_run_record`，数据库列与 payload 身份一致；
 - 与分布门禁使用相同、非全零的 `git_sha`，且 `worktree_dirty=false`。
+
+新的确定性优先政策问答使用 v2：Francis 已签核数据集
+`readonly-inquiry-hunan-2025-v0.3.1` 并将其绑定到目标 STAGING，EvalRun 必须声明
+`evaluation_contract_version=readonly-inquiry-eval-v2`、
+`answer_mode_contract_version=policy-answer-routing-v1`，并分别通过
+`DETERMINISTIC / LLM_ASSISTED / DETERMINISTIC_FALLBACK` 门禁。v1 证据继续
+只读兼容，但不能用来冒充 v2 的新策略质量结论。
+
+#### 2.1.1 回答模式基线与发布签核入口
+
+已准备独立 STAGING release：
+
+- 基础 active release：`rel_vp_235c2554254305a01f673ece`（保持不变）；
+- 目标 STAGING release：`rel_vp_aa13c51be91f812b4687276f`；
+- 历史确定性基线：
+  `data/eval/readonly-inquiry-v020-deterministic-20270101/eval-run.json`
+  （`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`）；v0.2.0 的
+  46 条签核与绑定证据原样保留。
+- 正式数据集：`readonly-inquiry-hunan-2025-v0.3.1`，`SIGNED_OFF`，
+  `signed_off_at=2027-01-01T17:10:26+08:00`，54 条，11 条政策
+  `LLM_ASSISTED`；
+- `dataset_sha256=29873e95ba754277b81cfefae0fba1e5795332d8330099644874bde4dc5e3f4b`；
+- 当前离线契约基线：
+  `data/eval/readonly-inquiry-v031-contract-20270101/eval-run.json`
+  （`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`）；
+- 目标绑定副本：
+  `readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f`，
+  `dataset_sha256=7be0c4ebc05552b48eb9a9990eee9e18a419d0b991bdc41d1688b8de552bce44`，
+  `policy_evidence_mismatches=[]`；
+- 无费用执行计划显示 38 条可能调用模型、attempts 上限 304。
+
+v0.3.1 已完成自然化措辞审阅、签核和绑定；v0.3.0 作为措辞修订前的已签核版本
+保留。v0.3.1 的真实模型 r4 已执行但硬门禁失败，不能直接复用或人工改写结果。
+r4 后的代码修复已经生成新的 r4 契约修订草稿：
+
+- `readonly-inquiry-hunan-2025-v0.3.2`，54 条，仅修订
+  `ri-048 / ri-050 / ri-054`，Francis 已于
+  `2027-01-01T19:53:06+08:00` 签核；
+- `dataset_sha256=2b9511bef020df733bba562bb15a5be01f457b798d7cc60185565aca0a999b16`；
+- 目标绑定副本 `readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f`：
+  `dataset_sha256=f378ee0b5591764dfad24a531611a773db57af428206ca1a505efffd2897bec2`，
+  `policy_evidence_mismatches=[]`；
+- 离线契约基线：
+  `data/eval/readonly-inquiry-v032-contract-20270101/eval-run.json`
+  （`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`）；
+- 真实模型 r1：
+  `data/eval/readonly-inquiry-20270101-v032-real-r1/eval-run.json`，
+  54/54 产出、81 attempts、费用 `1,598,553 CNY_MICRO`，41/54 通过，
+  `hard_gate=FAIL`、`release_gate=FAIL`；仍不得用于激活。
+- 真实模型 r2：
+  `data/eval/readonly-inquiry-20270101-v032-real-r2/eval-run.json`，
+  54/54 通过、65 attempts、费用 `1,116,450 CNY_MICRO`，
+  `hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+  必须完成人工逐条审阅与发布签核后才能启用。
+
+下方第 1~4 步记录 v0.3.1 的已完成历史及 r4 失败结果；第 5~7 步记录 v0.3.2
+的签核、绑定、r1 失败与 r2 复验结果：
+
+1. （已完成）审阅 `v0.3.1-draft/review-questions-zh.md` 后，将草稿机械固化为正式目录：
+
+   ```bash
+   PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3
+   "$PY" scripts/build_readonly_inquiry_v031_dataset.py \
+     --materialize-signed \
+     --signed-off-at '<ISO-8601 含时区>' \
+     --signed-by Francis
+   ```
+
+2. （已完成）将正式 v0.3.1 数据集绑定到目标 STAGING release：
+
+   ```bash
+   "$PY" scripts/bind_readonly_inquiry_eval_release.py \
+     --dataset data/golden/readonly-inquiry-hunan-2025-v0.3.1 \
+     --output data/golden/readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f \
+     --release-id rel_vp_aa13c51be91f812b4687276f \
+     --dsn "$DSN" \
+     --confirmed-by Francis \
+     --confirmed-at '<ISO-8601 含时区>'
+   ```
+
+3. 仅在 Francis 明确费用上限、attempts 和 token 上限后运行真实模型：
+
+   ```bash
+   "$PY" scripts/run_readonly_inquiry_real_eval.py \
+     --dataset data/golden/readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f \
+     --batch-id '<new-batch-id>' \
+     --dsn "$DSN" \
+     --llm-gateway '<llm-gateway-address>' \
+     --max-provider-attempts '<授权值>' \
+     --cost-limit-micro-cny '<授权 CNY_MICRO>' \
+     --token-limit '<授权值>' \
+     --cost-confirmed-by Francis \
+     --cost-confirmed-at '<ISO-8601 含时区>' \
+     --output '<outcomes.jsonl>'
+   ```
+
+4. （已执行但未通过）r4 已完成真实模型执行并生成
+   `data/eval/readonly-inquiry-20270101-v031-real-r4/eval-run.json`：
+   54/54 产出、85 attempts、费用 `1,676,952 CNY_MICRO`，
+   `hard_gate=FAIL`、35/54 通过。必须修复失败项并重新执行，不得人工把它改为通过。
+   对通过后的 outcomes 逐条填写人工审阅结果，再生成并持久化 v2 EvalRun；随后使用
+   `versioned-readonly-inquiry-release-signoff-v1` 签核，
+   通过 `versioned_release_cli.py activate-readonly-inquiry --dry-run` 校验，
+   确认无阻断后才能正式发布。未完成这些证据前不得激活
+   `rel_vp_aa13c51be91f812b4687276f`。
+5. （已完成）Francis 审阅通过并机械固化正式 `v0.3.2`；使用
+   `scripts/build_readonly_inquiry_v032_dataset.py --materialize-signed`
+   生成正式目录，并绑定到目标 STAGING，证据不匹配数为 0。v0.3.1、r4 与草稿
+   均未改写。
+6. （已执行但未通过）用新批次
+   `readonly-inquiry-20270101-v032-r1` 完成真实模型 r1：54/54 产出、
+   81 attempts、`1,598,553 CNY_MICRO`、`147,095` tokens；41/54 通过、
+   13 条失败，`hard_gate=FAIL`、`release_gate=FAIL`。执行时临时解除紧急停止，
+   完成后已立即恢复；隔离 `127.0.0.1:19001` 网关已停止。
+7. （机械硬门禁已通过，待人工审阅）修复 r1 的 13 条失败后，以新批次
+   `readonly-inquiry-20270101-v032-r2` 完成复验：54/54 通过、65 attempts、
+   `1,116,450 CNY_MICRO`、`104,382` tokens，EvalRun
+   `eval_8fa88f1d3708b628922d517b9253b5ed4ebe4b527e874adb295ad90c82f56844`
+   当前为 `hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`。
+   执行完成后紧急停止已恢复，临时网关已停止。下一步由 Francis 审阅
+   `real-model-review-zh.md`，完成人工逐条审阅与发布签核；不得修改 r1。
+   三次真实执行累计剩余最高额度为
+   `608,045 CNY_MICRO / 73 attempts / 4,593,907 tokens`。
+8. （代码修复已完成，待新真实批次）r2 人工审阅发现 `ri-009` 多出第一章总则
+   的学院背景且同一句重复。现已过滤具体政策问题传给模型的无关背景事实，并在
+   同一 `FACT` 块重复原文与事实占位符时只保留一次引用；离线与 durable 回归
+   通过。继续审阅还确认：`rex-210` 的回答符合“旧报告缺少分档依据”边界，无需
+   修改；`ri-052 / ri-056` 的聚焦回答被整条政策事实回填，`ri-053` 摘要与依据
+   重复。现已用内部隐藏事实引用保留聚焦短答、覆盖 `SUMMARY` 显式占位符、合并
+   空依据块并收敛重复机构名。r2 保持不可变，下一步须以新批次验证全部修复后再
+   继续人工审阅和发布签核。随后复核 54 条又统一修复了单科与语种群混淆、
+   具名专业/多主题政策范围、可见省略号、内部模板标签、全校规则先后顺序，
+   以及在真实评测审阅稿中展示澄清 interrupt 文案的问题；历史报告解释契约保留
+   原分类标签，仍须新真实批次验证。
 
 人工签核格式：
 
@@ -314,8 +449,9 @@ go run ./cmd/llm-gateway \
   -evaluation-max-provider-attempts 36
 ```
 
-当前授权验收执行器另设 `1,300,000 USD_MICRO` 的保守费用上限（按 `1 USD = 7.69
-CNY` 仍低于 10 元人民币），并拒绝通过参数提高该上限或 36 次 attempts 上限：
+当前授权验收执行器另设 `8,866,000 CNY_MICRO`（`¥8.866`）的保守费用上限，
+对应原 `$1.30` 按迁移口径 `6.82 CNY/USD` 换算后的金额，不扩大授权预算；
+脚本拒绝通过参数提高该上限或 36 次 attempts 上限：
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
@@ -454,6 +590,9 @@ release：
 - 人工签核缺失、驳回或任一证据文件哈希不匹配；
 - 目标 release 缺少/篡改契约 Prompt、Schema 或模型路由；
 - release manifest 与内容哈希 `release_id` 不一致。
+
+> 下文历史 release 基线中的 `USD_MICRO` 是当时已签核证据的原始币种，按历史
+> 事实保留；当前运行账本和模型价格统一使用 `CNY_MICRO`。
 
 当前专用验收库的 `rel_vp_d5061c4067507029d069c417` 已完成五类证据校验、真实模型
 基线、人工逐条审阅、operation 2 `ACTIVATE` 与 9 项浏览器端到端验收；验收最后通过

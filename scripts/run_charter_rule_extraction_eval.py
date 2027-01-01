@@ -13,7 +13,6 @@ from charter_rule_extraction_eval import (
     load_dataset,
 )
 from charter_rule_extraction_real_eval import (
-    DEFAULT_CNY_PER_USD,
     DEFAULT_CONFIG_RELEASE_ID,
     DEFAULT_COST_LIMIT_CNY,
     DEFAULT_PROVIDER_ATTEMPT_LIMIT,
@@ -72,11 +71,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--cost-limit-cny",
         type=float,
         default=DEFAULT_COST_LIMIT_CNY,
-    )
-    parser.add_argument(
-        "--cny-per-usd",
-        type=float,
-        default=DEFAULT_CNY_PER_USD,
     )
     parser.add_argument(
         "--token-limit",
@@ -195,7 +189,6 @@ def main(argv: list[str] | None = None) -> int:
             limits = RealEvalLimits(
                 provider_attempt_limit=args.provider_attempt_limit,
                 cost_limit_cny=args.cost_limit_cny,
-                cny_per_usd=args.cny_per_usd,
                 token_limit=args.token_limit,
             )
             limits.validate()

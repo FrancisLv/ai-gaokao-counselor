@@ -1213,6 +1213,10 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
             completed.formal_result.report["generation_mode"],
             "DETERMINISTIC_FALLBACK",
         )
+        self.assertEqual(
+            completed.formal_result.report["degradation_reason"],
+            "PROVIDER_TIMEOUT",
+        )
         risk = next(
             section
             for section in completed.formal_result.report["sections"]

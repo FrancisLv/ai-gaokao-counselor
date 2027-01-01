@@ -222,9 +222,9 @@ func TestChatSchemaFailureSettlesActualUsageWithoutSuccessOutput(t *testing.T) {
 	if err := fixture.pool.QueryRow(context.Background(), `
 		SELECT logical.status,
 		       budget.provider_tokens_settled,
-		       budget.cost_settled_micro_usd,
+		       budget.cost_settled_micro_cny,
 		       budget.provider_tokens_reserved,
-		       budget.cost_reserved_micro_usd,
+		       budget.cost_reserved_micro_cny,
 		       attempt.status,
 		       COALESCE(attempt.error_detail, '')
 		FROM llm_logical_call logical
@@ -257,7 +257,7 @@ func TestChatSchemaFailureSettlesActualUsageWithoutSuccessOutput(t *testing.T) {
 		projectionCost   int64
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT status, error_message, cost_micro_usd
+		SELECT status, error_message, cost_micro_cny
 		FROM llm_call_log
 		WHERE logical_call_id = 'logical-schema-failure'`,
 	).Scan(&projectionStatus, &projectionError, &projectionCost); err != nil {

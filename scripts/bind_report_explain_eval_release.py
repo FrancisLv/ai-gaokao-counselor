@@ -509,6 +509,7 @@ def _baseline_status_payload(
         "human_review",
         "total_provider_attempts",
         "total_provider_cost_micro_usd",
+        "total_provider_cost_micro_cny",
     ):
         payload.pop(field, None)
     payload.update({

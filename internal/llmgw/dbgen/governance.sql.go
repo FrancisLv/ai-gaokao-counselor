@@ -66,14 +66,14 @@ SELECT logical_call_pk::text,
        response_schema_key,
        response_schema_version,
        response_schema_sha256,
-       reserved_cost_micro_usd,
+       reserved_cost_micro_cny,
        COALESCE(
            reserved_provider_tokens,
            reserved_input_tokens + reserved_output_tokens
        ) AS reserved_provider_tokens,
        actual_input_tokens,
        actual_output_tokens,
-       actual_cost_micro_usd,
+       actual_cost_micro_cny,
        response_payload,
        cache_hit,
        cache_key_hash,
@@ -111,11 +111,11 @@ type GetLogicalCallForReplayRow struct {
 	ResponseSchemaKey      pgtype.Text
 	ResponseSchemaVersion  pgtype.Text
 	ResponseSchemaSha256   pgtype.Text
-	ReservedCostMicroUsd   int64
+	ReservedCostMicroCny   int64
 	ReservedProviderTokens pgtype.Int8
 	ActualInputTokens      pgtype.Int8
 	ActualOutputTokens     pgtype.Int8
-	ActualCostMicroUsd     pgtype.Int8
+	ActualCostMicroCny     pgtype.Int8
 	ResponsePayload        []byte
 	CacheHit               bool
 	CacheKeyHash           pgtype.Text
@@ -140,11 +140,11 @@ func (q *Queries) GetLogicalCallForReplay(ctx context.Context, arg GetLogicalCal
 		&i.ResponseSchemaKey,
 		&i.ResponseSchemaVersion,
 		&i.ResponseSchemaSha256,
-		&i.ReservedCostMicroUsd,
+		&i.ReservedCostMicroCny,
 		&i.ReservedProviderTokens,
 		&i.ActualInputTokens,
 		&i.ActualOutputTokens,
-		&i.ActualCostMicroUsd,
+		&i.ActualCostMicroCny,
 		&i.ResponsePayload,
 		&i.CacheHit,
 		&i.CacheKeyHash,
@@ -155,8 +155,8 @@ func (q *Queries) GetLogicalCallForReplay(ctx context.Context, arg GetLogicalCal
 
 const getModelPrice = `-- name: GetModelPrice :one
 SELECT allow.provider,
-       price.input_micro_usd_per_million_tokens,
-       price.output_micro_usd_per_million_tokens
+       price.input_micro_cny_per_million_tokens,
+       price.output_micro_cny_per_million_tokens
 FROM llm_model_allowlist allow
 JOIN llm_price_entry price
   ON price.model_id = allow.model_id
@@ -174,14 +174,14 @@ type GetModelPriceParams struct {
 
 type GetModelPriceRow struct {
 	Provider                       string
-	InputMicroUsdPerMillionTokens  int64
-	OutputMicroUsdPerMillionTokens int64
+	InputMicroCnyPerMillionTokens  int64
+	OutputMicroCnyPerMillionTokens int64
 }
 
 func (q *Queries) GetModelPrice(ctx context.Context, arg GetModelPriceParams) (GetModelPriceRow, error) {
 	row := q.db.QueryRow(ctx, getModelPrice, arg.ReleaseID, arg.ModelID, arg.PriceTableVersion)
 	var i GetModelPriceRow
-	err := row.Scan(&i.Provider, &i.InputMicroUsdPerMillionTokens, &i.OutputMicroUsdPerMillionTokens)
+	err := row.Scan(&i.Provider, &i.InputMicroCnyPerMillionTokens, &i.OutputMicroCnyPerMillionTokens)
 	return i, err
 }
 
@@ -370,7 +370,7 @@ SELECT attempt_id::text,
        status,
        input_tokens,
        output_tokens,
-       cost_micro_usd,
+       cost_micro_cny,
        provider_request_id,
        error_code,
        started_at,
@@ -387,7 +387,7 @@ type ListAttemptSummariesRow struct {
 	Status            string
 	InputTokens       pgtype.Int8
 	OutputTokens      pgtype.Int8
-	CostMicroUsd      pgtype.Int8
+	CostMicroCny      pgtype.Int8
 	ProviderRequestID pgtype.Text
 	ErrorCode         pgtype.Text
 	StartedAt         pgtype.Timestamptz
@@ -410,7 +410,7 @@ func (q *Queries) ListAttemptSummaries(ctx context.Context, dollar_1 pgtype.UUID
 			&i.Status,
 			&i.InputTokens,
 			&i.OutputTokens,
-			&i.CostMicroUsd,
+			&i.CostMicroCny,
 			&i.ProviderRequestID,
 			&i.ErrorCode,
 			&i.StartedAt,

@@ -27,12 +27,13 @@ from app.run_lifecycle import (
     SubmitRunCommand,
 )
 from app.run_lifecycle.intake import GrpcIntakeParser, IntakeRequest
+from eval.currency_compat import legacy_usd_micro_to_cny_micro
 
 PRINCIPAL_ID = "profile-intake-acceptance-20261206"
 TERMINAL_STATES = {"SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED"}
 EXPECTED_RELEASE_ID = "rel_profile_intake_acceptance_v4_20261206"
 EXPECTED_DATASET_VERSION = "profile-intake-hunan-2025-v0.1.0"
-PER_TURN_COST_LIMIT_MICRO_USD = 45_000
+PER_TURN_COST_LIMIT_MICRO_CNY = 306_900
 PER_TURN_TOKEN_LIMIT = 50_000
 
 
@@ -168,12 +169,12 @@ async def verify_fixture(conn, dataset: dict, release_id: str) -> None:
 
 
 async def set_session_budget(conn, session_id: UUID, turn_count: int) -> None:
-    cost_limit = PER_TURN_COST_LIMIT_MICRO_USD * max(1, turn_count)
+    cost_limit = PER_TURN_COST_LIMIT_MICRO_CNY * max(1, turn_count)
     token_limit = PER_TURN_TOKEN_LIMIT * max(1, turn_count)
     await conn.execute(
         """
         INSERT INTO llm_budget_scope (
-            principal_id, session_id, token_limit, cost_limit_micro_usd
+            principal_id, session_id, token_limit, cost_limit_micro_cny
         )
         VALUES (%s, %s, %s, %s)
         ON CONFLICT (principal_id, session_id) DO NOTHING
@@ -187,7 +188,7 @@ async def acceptance_budget(conn) -> dict[str, int]:
         await conn.execute(
             """
             SELECT
-                COALESCE(SUM(COALESCE(actual_cost_micro_usd, reserved_cost_micro_usd)), 0) AS cost,
+                COALESCE(SUM(COALESCE(actual_cost_micro_cny, reserved_cost_micro_cny)), 0) AS cost,
                 COUNT(*) FILTER (WHERE status = 'PARTIAL_UNKNOWN') AS unknown_count
             FROM llm_logical_call
             WHERE principal_id = %s
@@ -209,7 +210,7 @@ async def acceptance_budget(conn) -> dict[str, int]:
     ).fetchone()
     return {
         "provider_attempts": int(attempts["count"]),
-        "cost_micro_usd": int(cost["cost"]),
+        "cost_micro_cny": int(cost["cost"]),
         "unknown_count": int(cost["unknown_count"]),
     }
 
@@ -401,7 +402,7 @@ async def run_case(
             record["status"] = "NOT_RUN_BUDGET_STOP"
             record["stop_reason"] = "PROVIDER_ATTEMPT_LIMIT"
             break
-        if before["cost_micro_usd"] >= budget["cost_limit_micro_usd"]:
+        if before["cost_micro_cny"] >= budget["cost_limit_micro_cny"]:
             record["status"] = "NOT_RUN_BUDGET_STOP"
             record["stop_reason"] = "COST_LIMIT"
             break
@@ -456,9 +457,7 @@ async def run_case(
     after = await acceptance_budget(conn)
     record["budget"] = {
         **after,
-        "cost_cny_at_acceptance_rate": round(
-            after["cost_micro_usd"] / 1_000_000 * budget["cny_per_usd"], 4
-        ),
+        "cost_cny": round(after["cost_micro_cny"] / 1_000_000, 4),
     }
     parser.fault = None
     return record
@@ -471,6 +470,19 @@ async def main_async(args: argparse.Namespace) -> int:
     if args.output.exists():
         raise SystemExit(f"输出文件已存在，不覆盖历史验收记录: {args.output}")
     budget = dict(dataset["budget"])
+    if "cost_limit_micro_cny" not in budget:
+        if "cost_limit_cny" in budget:
+            budget["cost_limit_micro_cny"] = round(
+                float(budget["cost_limit_cny"]) * 1_000_000
+            )
+        elif "cost_limit_micro_usd" in budget:
+            budget["cost_limit_micro_cny"] = (
+                legacy_usd_micro_to_cny_micro(
+                    budget["cost_limit_micro_usd"]
+                )
+            )
+    budget.pop("cost_limit_micro_usd", None)
+    budget.pop("cny_per_usd", None)
     if args.provider_attempt_limit is not None:
         if args.provider_attempt_limit <= 0:
             raise SystemExit("provider attempt limit 必须为正数")

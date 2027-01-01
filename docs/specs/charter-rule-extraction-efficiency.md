@@ -378,11 +378,11 @@ Gateway Schema 校验失败时 MUST 在调用审计的 `error_detail` 中保留�
     启用或影子模式但缺少观察记录，或缺少检查点宽度时返回 `null`，不得冒充主模型
     批次数；
 - 实际费用来自与批次抽取 `run` 关联的 `llm_logical_call`，分别汇总
-  `rule_prefilter` 与 `rule_extract` 的 `actual_cost_micro_usd`。
+  `rule_prefilter` 与 `rule_extract` 的 `actual_cost_micro_cny`。
 - 估算无预筛主模型费用时，取同一批次主模型调用账本的真实输入/输出 token，按
   `prefilter_stage_count / main_model_processed_count` 缩放，再套用唯一当前价格表
   （已发布、已生效，按生效时间、发布时间、创建时间和版本号全序确定）中每个主模型的
-  价格项，金额向上取整到 micro USD。不得从多个价格表分别拼接模型价格；当前价格表
+  价格项，金额向上取整到 `CNY_MICRO`。不得从多个价格表分别拼接模型价格；当前价格表
   缺少任一所需主模型价格时返回 `PRICE_TABLE_MISSING`。估算净节省等于估算无预筛
   主模型费用减去主模型实际费用与预筛实际费用。
 - 缺少调用账本、token、实际费用或当前价格项，或批次仍处于抽取中/失败时，

@@ -117,7 +117,7 @@ class ReadonlyInquiryRealExecutorIntegrationTests(
                 llm_gateway="unused",
                 limits=RUNNER.ExecutionLimits(
                     max_provider_attempts=100,
-                    cost_limit_micro_usd=1_000_000,
+                    cost_limit_micro_cny=1_000_000,
                     token_limit=1_000_000,
                     confirmed_by="test",
                     confirmed_at="2026-12-28T22:00:00+08:00",
@@ -262,7 +262,7 @@ class ReadonlyInquiryRealExecutorIntegrationTests(
                 llm_gateway="unused",
                 limits=RUNNER.ExecutionLimits(
                     max_provider_attempts=100,
-                    cost_limit_micro_usd=1_000_000,
+                    cost_limit_micro_cny=1_000_000,
                     token_limit=1_000_000,
                     confirmed_by="test",
                     confirmed_at="2026-12-28T22:00:00+08:00",

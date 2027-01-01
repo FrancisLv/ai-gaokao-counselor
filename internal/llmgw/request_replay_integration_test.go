@@ -71,7 +71,7 @@ func TestCompletionReplayReturnsStoredTypedResultAndSameAttempt(t *testing.T) {
 	}
 	if second.GetContent() != "可重放结果" ||
 		second.GetUsage().GetInputTokens() != 10 ||
-		second.GetCostDetail().GetActualMicroUsd() != 20 {
+		second.GetCostDetail().GetActualMicroCny() != 20 {
 		t.Fatalf("重放未返回原类型化结果: %+v", second)
 	}
 }

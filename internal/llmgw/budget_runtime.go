@@ -38,13 +38,13 @@ func (s *Service) EnsurePrincipalBudget(
 	`, principalID); err != nil {
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "初始化账号额度失败")
 	}
-	if s.budget.DefaultFreeAccountMicroUSD > 0 {
+	if s.budget.DefaultFreeAccountMicroCNY > 0 {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO llm_principal_budget_grant (
-				principal_id, amount_micro_usd, source, idempotency_key
+				principal_id, amount_micro_cny, source, idempotency_key
 			) VALUES ($1, $2, 'INITIAL_FREE', $3)
 			ON CONFLICT (principal_id, idempotency_key) DO NOTHING
-		`, principalID, s.budget.DefaultFreeAccountMicroUSD,
+		`, principalID, s.budget.DefaultFreeAccountMicroCNY,
 			"initial-free:"+principalID); err != nil {
 			return nil, newStableError(codes.Internal, 500, "INTERNAL", "初始化免费额度失败")
 		}
@@ -82,7 +82,7 @@ func (s *Service) GrantPrincipalBudget(
 	reason := strings.TrimSpace(req.GetReason())
 	actor := strings.TrimSpace(req.GetActorEmployeeId())
 	if principalID == "" || idempotencyKey == "" || reason == "" ||
-		req.GetAmountMicroUsd() <= 0 {
+		req.GetAmountMicroCny() <= 0 {
 		return nil, invalidBudgetRequest("增额参数不完整")
 	}
 	if _, err := uuid.Parse(actor); err != nil {
@@ -118,11 +118,11 @@ func (s *Service) GrantPrincipalBudget(
 
 	inserted, err := tx.Exec(ctx, `
 		INSERT INTO llm_principal_budget_grant (
-			principal_id, amount_micro_usd, source, idempotency_key,
+			principal_id, amount_micro_cny, source, idempotency_key,
 			expires_at, actor_employee_id, reason
 		) VALUES ($1, $2, 'ADMIN_GRANT', $3, $4, $5::uuid, $6)
 		ON CONFLICT (principal_id, idempotency_key) DO NOTHING
-	`, principalID, req.GetAmountMicroUsd(), idempotencyKey,
+	`, principalID, req.GetAmountMicroCny(), idempotencyKey,
 		expiresAt, actor, reason)
 	if err != nil {
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "写入管理员增额失败")
@@ -136,7 +136,7 @@ func (s *Service) GrantPrincipalBudget(
 		existingExpiry *time.Time
 	)
 	if err := tx.QueryRow(ctx, `
-		SELECT amount_micro_usd, source, reason,
+		SELECT amount_micro_cny, source, reason,
 		       actor_employee_id::text, expires_at
 		FROM llm_principal_budget_grant
 		WHERE principal_id = $1 AND idempotency_key = $2
@@ -148,7 +148,7 @@ func (s *Service) GrantPrincipalBudget(
 	}
 	sameExpiry := (expiresAt == nil && existingExpiry == nil) ||
 		(expiresAt != nil && existingExpiry != nil && expiresAt.Equal(*existingExpiry))
-	if existingAmount != req.GetAmountMicroUsd() ||
+	if existingAmount != req.GetAmountMicroCny() ||
 		existingSource != "ADMIN_GRANT" ||
 		valueOrEmpty(existingReason) != reason ||
 		valueOrEmpty(existingActor) != actor ||
@@ -180,24 +180,24 @@ func (s *Service) GetPlatformBudget(
 	location := s.budgetLocation()
 	start, end := platformBudgetPeriod(now, location)
 	reply := &llmgwv1.PlatformBudgetReply{
-		CurrencyUnit: "USD_MICRO",
+		CurrencyUnit: "CNY_MICRO",
 		Timezone:     s.budget.BillingTimezone,
 		PeriodStart:  timestamppb.New(start),
 		PeriodEnd:    timestamppb.New(end),
 		Status:       "ACTIVE",
 		UnlimitedLocal: s.budget.UnlimitedLocal ||
-			s.budget.GlobalDailyLimitMicroUSD <= 0,
+			s.budget.GlobalDailyLimitMicroCNY <= 0,
 	}
 	if reply.UnlimitedLocal {
 		return reply, nil
 	}
-	reply.LimitMicroUsd = s.effectivePlatformLimit(ctx)
+	reply.LimitMicroCny = s.effectivePlatformLimit(ctx)
 	var (
 		limit, reserved, settled int64
 		status                   string
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT limit_micro_usd, reserved_micro_usd, settled_micro_usd, status
+		SELECT limit_micro_cny, reserved_micro_cny, settled_micro_cny, status
 		FROM llm_platform_budget_period
 		WHERE period_start = $1
 	`, start).Scan(&limit, &reserved, &settled, &status)
@@ -205,9 +205,9 @@ func (s *Service) GetPlatformBudget(
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "读取全站预算失败")
 	}
 	if err == nil {
-		reply.LimitMicroUsd = limit
-		reply.ReservedMicroUsd = reserved
-		reply.SettledMicroUsd = settled
+		reply.LimitMicroCny = limit
+		reply.ReservedMicroCny = reserved
+		reply.SettledMicroCny = settled
 		reply.Status = status
 		if status == "ACTIVE" && reserved+settled >= limit {
 			reply.Status = "HARD_LIMIT_REACHED"
@@ -225,9 +225,9 @@ func (s *Service) GetPlatformBudget(
 		)
 	}
 	reply.StopNewModelCalls = stopNewModelCalls
-	used := reply.ReservedMicroUsd + reply.SettledMicroUsd
-	if used < reply.LimitMicroUsd {
-		reply.RemainingMicroUsd = reply.LimitMicroUsd - used
+	used := reply.ReservedMicroCny + reply.SettledMicroCny
+	if used < reply.LimitMicroCny {
+		reply.RemainingMicroCny = reply.LimitMicroCny - used
 	}
 	return reply, nil
 }
@@ -362,7 +362,7 @@ func (s *Service) loadPrincipalBudget(
 	var status string
 	var overrunReason *string
 	err := s.pool.QueryRow(ctx, `
-		SELECT reserved_micro_usd, settled_micro_usd, status, overrun_reason
+		SELECT reserved_micro_cny, settled_micro_cny, status, overrun_reason
 		FROM llm_principal_budget_account
 		WHERE principal_id = $1
 	`, principalID).Scan(&reserved, &settled, &status, &overrunReason)
@@ -376,7 +376,7 @@ func (s *Service) loadPrincipalBudget(
 	}
 	var eligible int64
 	if err := s.pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(amount_micro_usd), 0)
+		SELECT COALESCE(SUM(amount_micro_cny), 0)
 		FROM llm_principal_budget_grant
 		WHERE principal_id = $1
 		  AND (expires_at IS NULL OR expires_at > $2)
@@ -385,7 +385,7 @@ func (s *Service) loadPrincipalBudget(
 	}
 	var pendingReconciliation int64
 	if err := s.pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(logical.reserved_cost_micro_usd), 0)
+		SELECT COALESCE(SUM(logical.reserved_cost_micro_cny), 0)
 		FROM llm_logical_call logical
 		WHERE logical.principal_id = $1
 		  AND logical.account_budget_applied = TRUE
@@ -406,13 +406,13 @@ func (s *Service) loadPrincipalBudget(
 	}
 	reply := &llmgwv1.PrincipalBudgetReply{
 		PrincipalId:                   principalID,
-		CurrencyUnit:                  "USD_MICRO",
-		EligibleGrantedMicroUsd:       eligible,
-		ReservedMicroUsd:              reserved,
-		SettledMicroUsd:               settled,
-		AvailableMicroUsd:             available,
+		CurrencyUnit:                  "CNY_MICRO",
+		EligibleGrantedMicroCny:       eligible,
+		ReservedMicroCny:              reserved,
+		SettledMicroCny:               settled,
+		AvailableMicroCny:             available,
 		Status:                        status,
-		PendingReconciliationMicroUsd: pendingReconciliation,
+		PendingReconciliationMicroCny: pendingReconciliation,
 	}
 	if overrunReason != nil {
 		reply.OverrunReason = *overrunReason
@@ -423,14 +423,14 @@ func (s *Service) loadPrincipalBudget(
 func (s *Service) effectivePlatformLimit(ctx context.Context) int64 {
 	var limit int64
 	err := s.pool.QueryRow(ctx, `
-		SELECT limit_micro_usd
+		SELECT limit_micro_cny
 		FROM llm_platform_budget_setting
 		WHERE setting_id = 1
 	`).Scan(&limit)
 	if err == nil && limit > 0 {
 		return limit
 	}
-	return s.budget.GlobalDailyLimitMicroUSD
+	return s.budget.GlobalDailyLimitMicroCNY
 }
 
 func (s *Service) reservePrincipalBudgetTx(
@@ -445,7 +445,7 @@ func (s *Service) reservePrincipalBudgetTx(
 		status   string
 	)
 	err := tx.QueryRow(ctx, `
-		SELECT reserved_micro_usd, settled_micro_usd, status
+		SELECT reserved_micro_cny, settled_micro_cny, status
 		FROM llm_principal_budget_account
 		WHERE principal_id = $1
 		FOR UPDATE
@@ -464,7 +464,7 @@ func (s *Service) reservePrincipalBudgetTx(
 	}
 	var eligible int64
 	if err := tx.QueryRow(ctx, `
-		SELECT COALESCE(SUM(amount_micro_usd), 0)
+		SELECT COALESCE(SUM(amount_micro_cny), 0)
 		FROM llm_principal_budget_grant
 		WHERE principal_id = $1
 		  AND (expires_at IS NULL OR expires_at > $2)
@@ -479,7 +479,7 @@ func (s *Service) reservePrincipalBudgetTx(
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE llm_principal_budget_account
-		SET reserved_micro_usd = reserved_micro_usd + $2,
+		SET reserved_micro_cny = reserved_micro_cny + $2,
 		    updated_at = $3
 		WHERE principal_id = $1
 	`, principalID, amount, s.now()); err != nil {
@@ -493,7 +493,7 @@ func (s *Service) reservePlatformBudgetTx(
 	tx pgx.Tx,
 	amount int64,
 ) (*time.Time, error) {
-	if s.budget.UnlimitedLocal || s.budget.GlobalDailyLimitMicroUSD <= 0 {
+	if s.budget.UnlimitedLocal || s.budget.GlobalDailyLimitMicroCNY <= 0 {
 		return nil, nil
 	}
 	if _, err := tx.Exec(ctx,
@@ -506,10 +506,10 @@ func (s *Service) reservePlatformBudgetTx(
 	now := s.now()
 	location := s.budgetLocation()
 	start, end := platformBudgetPeriod(now, location)
-	limit := s.budget.GlobalDailyLimitMicroUSD
+	limit := s.budget.GlobalDailyLimitMicroCNY
 	var configuredLimit int64
 	err := tx.QueryRow(ctx, `
-		SELECT limit_micro_usd
+		SELECT limit_micro_cny
 		FROM llm_platform_budget_setting
 		WHERE setting_id = 1
 	`).Scan(&configuredLimit)
@@ -523,21 +523,21 @@ func (s *Service) reservePlatformBudgetTx(
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO llm_platform_budget_period (
-			period_start, period_end, timezone, limit_micro_usd
+			period_start, period_end, timezone, limit_micro_cny
 		) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (period_start) DO UPDATE
 		SET period_end = EXCLUDED.period_end,
-		    limit_micro_usd = EXCLUDED.limit_micro_usd
+		    limit_micro_cny = EXCLUDED.limit_micro_cny
 	`, start, end, s.budget.BillingTimezone, limit); err != nil {
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "初始化全站日预算失败")
 	}
 	result, err := tx.Exec(ctx, `
 		UPDATE llm_platform_budget_period
-		SET reserved_micro_usd = reserved_micro_usd + $2,
+		SET reserved_micro_cny = reserved_micro_cny + $2,
 		    updated_at = $3
 		WHERE period_start = $1
 		  AND status <> 'BUDGET_OVERRUN'
-		  AND reserved_micro_usd + settled_micro_usd + $2 <= limit_micro_usd
+		  AND reserved_micro_cny + settled_micro_cny + $2 <= limit_micro_cny
 	`, start, amount, now)
 	if err != nil {
 		return nil, newStableError(codes.Internal, 500, "INTERNAL", "预占全站日预算失败")
@@ -572,11 +572,11 @@ func settleAccountPlatformBudgetTx(
 	if accountApplied {
 		result, err := tx.Exec(ctx, `
 			UPDATE llm_principal_budget_account
-			SET reserved_micro_usd = reserved_micro_usd - $2,
-			    settled_micro_usd = settled_micro_usd + $3,
+			SET reserved_micro_cny = reserved_micro_cny - $2,
+			    settled_micro_cny = settled_micro_cny + $3,
 			    updated_at = $4
 			WHERE principal_id = $1
-			  AND reserved_micro_usd >= $2
+			  AND reserved_micro_cny >= $2
 		`, principalID, reservedCost, actualCost, at)
 		if err != nil {
 			return newStableError(codes.Internal, 500, "INTERNAL", "结算账号额度失败")
@@ -588,11 +588,11 @@ func settleAccountPlatformBudgetTx(
 	if periodStart != nil {
 		result, err := tx.Exec(ctx, `
 			UPDATE llm_platform_budget_period
-			SET reserved_micro_usd = reserved_micro_usd - $2,
-			    settled_micro_usd = settled_micro_usd + $3,
+			SET reserved_micro_cny = reserved_micro_cny - $2,
+			    settled_micro_cny = settled_micro_cny + $3,
 			    updated_at = $4
 			WHERE period_start = $1
-			  AND reserved_micro_usd >= $2
+			  AND reserved_micro_cny >= $2
 		`, *periodStart, reservedCost, actualCost, at)
 		if err != nil {
 			return newStableError(codes.Internal, 500, "INTERNAL", "结算全站日预算失败")
@@ -665,7 +665,7 @@ func (s *Service) assertRuntimeBudgetsAllowCacheTx(
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return newStableError(codes.Internal, 500, "INTERNAL", "读取账号额度状态失败")
 	}
-	if s.budget.UnlimitedLocal || s.budget.GlobalDailyLimitMicroUSD <= 0 {
+	if s.budget.UnlimitedLocal || s.budget.GlobalDailyLimitMicroCNY <= 0 {
 		return nil
 	}
 	start, _ := platformBudgetPeriod(s.now(), s.budgetLocation())

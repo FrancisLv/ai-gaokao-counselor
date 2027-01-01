@@ -5,6 +5,8 @@ from typing import Any
 
 import grpc
 from google.protobuf.json_format import MessageToDict
+from google.protobuf.message import DecodeError
+from google.rpc import error_details_pb2, status_pb2
 
 from api.common.v1 import common_pb2
 from api.llmgw.v1 import llmgw_pb2, llmgw_pb2_grpc
@@ -86,7 +88,10 @@ class GrpcReportNarrativeWriter:
                 metadata=metadata,
             )
         except grpc.aio.AioRpcError as exc:
-            if exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+            stable_reason = _grpc_error_reason(exc)
+            if stable_reason:
+                reason = stable_reason
+            elif exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
                 reason = "PROVIDER_TIMEOUT"
             elif exc.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
                 reason = "PROVIDER_RATE_LIMITED"
@@ -96,6 +101,30 @@ class GrpcReportNarrativeWriter:
                 reason = "REPORT_MODEL_REJECTED"
             raise ReportNarrativeUnavailable(reason) from exc
         return _parse_narrative_response(response)
+
+
+def _grpc_error_reason(exc: grpc.aio.AioRpcError) -> str | None:
+    """提取 LLM Gateway 的结构化稳定原因，避免被粗粒度状态码覆盖。"""
+    try:
+        metadata = dict(exc.trailing_metadata() or ())
+    except (AttributeError, TypeError, ValueError):
+        return None
+    raw = metadata.get("grpc-status-details-bin")
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        return None
+    try:
+        rpc_status = status_pb2.Status.FromString(bytes(raw))
+    except (DecodeError, TypeError, ValueError):
+        return None
+    for detail in rpc_status.details:
+        info = error_details_pb2.ErrorInfo()
+        try:
+            unpacked = detail.Unpack(info)
+        except (DecodeError, TypeError, ValueError):
+            continue
+        if unpacked and info.reason.strip():
+            return info.reason.strip()
+    return None
 
 
 def _parse_narrative_response(response: Any) -> ReportNarrative:

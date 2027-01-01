@@ -41,7 +41,7 @@ class RuntimeResilienceLoadReportTests(unittest.TestCase):
                                 "p95_ms": 20,
                                 "p99_ms": 30,
                             },
-                            "metrics": {"settled_micro_usd": 20000},
+                            "metrics": {"settled_micro_cny": 20000},
                             "passed": True,
                         }
                     ],
@@ -74,7 +74,7 @@ class RuntimeResilienceLoadReportTests(unittest.TestCase):
             self.assertTrue(payload["passed"])
             self.assertEqual(payload["findings"], ["修复一个问题"])
             self.assertIn("运行时韧性完整压测报告", markdown)
-            self.assertIn("$0.0200", markdown)
+            self.assertIn("¥0.0200", markdown)
             self.assertIn("峰值 8", markdown)
             self.assertIn("修复一个问题", markdown)
 

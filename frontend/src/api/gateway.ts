@@ -166,11 +166,11 @@ export type AdminAccountQuota = {
   username?: string;
   nickname?: string;
   currency_unit: string;
-  eligible_granted_micro_usd: number;
-  reserved_micro_usd: number;
-  settled_micro_usd: number;
-  pending_reconciliation_micro_usd: number;
-  available_micro_usd: number;
+  eligible_granted_micro_cny: number;
+  reserved_micro_cny: number;
+  settled_micro_cny: number;
+  pending_reconciliation_micro_cny: number;
+  available_micro_cny: number;
   status: string;
   overrun_reason?: string;
 };
@@ -180,10 +180,10 @@ export type AdminPlatformBudget = {
   timezone: string;
   period_start: string;
   period_end: string;
-  limit_micro_usd: number;
-  reserved_micro_usd: number;
-  settled_micro_usd: number;
-  remaining_micro_usd: number;
+  limit_micro_cny: number;
+  reserved_micro_cny: number;
+  settled_micro_cny: number;
+  remaining_micro_cny: number;
   status: string;
   unlimited_local: boolean;
   stop_new_model_calls: boolean;
@@ -201,7 +201,7 @@ export type AdminRuntimeControl = {
 export type AdminPrincipalBudgetGrant = {
   grant_id: string;
   principal_id: string;
-  amount_micro_usd: number;
+  amount_micro_cny: number;
   source: string;
   idempotency_key: string;
   expires_at?: string;
@@ -214,8 +214,8 @@ export type AdminPlatformBudgetLimitAudit = {
   audit_id: string;
   idempotency_key: string;
   period_start: string;
-  previous_limit_micro_usd: number;
-  new_limit_micro_usd: number;
+  previous_limit_micro_cny: number;
+  new_limit_micro_cny: number;
   actor_employee_id: string;
   reason: string;
   created_at: string;
@@ -386,7 +386,7 @@ export async function getAdminAccountQuota(
 export async function grantAdminAccountQuota(
   accountId: string,
   input: {
-    amountMicroUsd: number;
+    amountMicroCny: number;
     reason: string;
     idempotencyKey: string;
     expiresAt?: string;
@@ -398,7 +398,7 @@ export async function grantAdminAccountQuota(
       method: "POST",
       headers: headers(true, true),
       body: JSON.stringify({
-        amount_micro_usd: input.amountMicroUsd,
+        amount_micro_cny: input.amountMicroCny,
         reason: input.reason,
         idempotency_key: input.idempotencyKey,
         expires_at: input.expiresAt || undefined,
@@ -426,7 +426,7 @@ export async function getAdminPlatformBudget(): Promise<AdminPlatformBudget> {
 }
 
 export async function updateAdminPlatformBudgetLimit(input: {
-  limitMicroUsd: number;
+  limitMicroCny: number;
   reason: string;
   idempotencyKey: string;
 }): Promise<AdminPlatformBudget> {
@@ -434,7 +434,7 @@ export async function updateAdminPlatformBudgetLimit(input: {
     method: "POST",
     headers: headers(true, true),
     body: JSON.stringify({
-      limit_micro_usd: input.limitMicroUsd,
+      limit_micro_cny: input.limitMicroCny,
       reason: input.reason,
       idempotency_key: input.idempotencyKey,
     }),

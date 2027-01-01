@@ -32,7 +32,7 @@ class EndToEndCaseOutcome:
     result_kind: str | None
     result_version: str | None
     run_id: str | None
-    provider_cost_micro_usd: int
+    provider_cost_micro_cny: int
     report_text: str
     candidate_keys: tuple[str, ...]
     claims: tuple[EndToEndClaim, ...]
@@ -57,7 +57,7 @@ class EndToEndCaseResult:
     result_kind: str | None
     result_version: str | None
     run_id: str | None
-    provider_cost_micro_usd: int
+    provider_cost_micro_cny: int
     first_diff: dict | None
     claims: tuple[EndToEndClaim, ...] = ()
     candidate_keys: tuple[str, ...] = ()
@@ -98,7 +98,7 @@ def evaluate_end_to_end(
                     result_kind=None,
                     result_version=None,
                     run_id=None,
-                    provider_cost_micro_usd=0,
+                    provider_cost_micro_cny=0,
                     first_diff={
                         "field": "outcome",
                         "expected": "RunLifecycle result",
@@ -128,7 +128,7 @@ def evaluate_end_to_end(
                 result_kind=outcome.result_kind,
                 result_version=outcome.result_version,
                 run_id=outcome.run_id,
-                provider_cost_micro_usd=outcome.provider_cost_micro_usd,
+                provider_cost_micro_cny=outcome.provider_cost_micro_cny,
                 first_diff=first_diff,
                 claims=outcome.claims,
                 candidate_keys=outcome.candidate_keys,
@@ -482,13 +482,13 @@ def _first_difference(
                 "actual": forbidden,
             }
     if (
-        outcome.provider_cost_micro_usd
-        > expected["max_provider_cost_micro_usd"]
+        outcome.provider_cost_micro_cny
+        > expected["max_provider_cost_micro_cny"]
     ):
         return {
-            "field": "provider_cost_micro_usd",
-            "expected_max": expected["max_provider_cost_micro_usd"],
-            "actual": outcome.provider_cost_micro_usd,
+            "field": "provider_cost_micro_cny",
+            "expected_max": expected["max_provider_cost_micro_cny"],
+            "actual": outcome.provider_cost_micro_cny,
         }
     if expected["terminal_status"] in {
         "SUCCEEDED",

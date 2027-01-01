@@ -413,9 +413,9 @@ func TestChatDoesNotPersistUnsafeProviderOutput(t *testing.T) {
 				       attempt.status,
 				       attempt.error_code,
 				       budget.provider_tokens_settled,
-				       budget.cost_settled_micro_usd,
+				       budget.cost_settled_micro_cny,
 				       budget.provider_tokens_reserved,
-				       budget.cost_reserved_micro_usd
+				       budget.cost_reserved_micro_cny
 				FROM llm_logical_call logical
 				JOIN llm_provider_attempt attempt
 				  ON attempt.logical_call_pk = logical.logical_call_pk

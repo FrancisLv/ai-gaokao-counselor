@@ -12,7 +12,7 @@ class RunSloSample:
     release_id: str
     active_execution_ms: int
     provider_token_count: int
-    provider_cost_micro_usd: int
+    provider_cost_micro_cny: int
     budget_violation_count: int
     reconciliation_pending: bool
     reproducible: bool

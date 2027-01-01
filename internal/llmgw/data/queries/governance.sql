@@ -31,8 +31,8 @@ WHERE route.release_id = $1
 
 -- name: GetModelPrice :one
 SELECT allow.provider,
-       price.input_micro_usd_per_million_tokens,
-       price.output_micro_usd_per_million_tokens
+       price.input_micro_cny_per_million_tokens,
+       price.output_micro_cny_per_million_tokens
 FROM llm_model_allowlist allow
 JOIN llm_price_entry price
   ON price.model_id = allow.model_id
@@ -102,14 +102,14 @@ SELECT logical_call_pk::text,
        response_schema_key,
        response_schema_version,
        response_schema_sha256,
-       reserved_cost_micro_usd,
+       reserved_cost_micro_cny,
        COALESCE(
            reserved_provider_tokens,
            reserved_input_tokens + reserved_output_tokens
        ) AS reserved_provider_tokens,
        actual_input_tokens,
        actual_output_tokens,
-       actual_cost_micro_usd,
+       actual_cost_micro_cny,
        response_payload,
        cache_hit,
        cache_key_hash,
@@ -132,7 +132,7 @@ SELECT attempt_id::text,
        status,
        input_tokens,
        output_tokens,
-       cost_micro_usd,
+       cost_micro_cny,
        provider_request_id,
        error_code,
        started_at,

@@ -253,7 +253,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -326,7 +328,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -399,7 +403,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -913,7 +919,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -1145,7 +1153,7 @@ class ReportExplanationContractTests(unittest.TestCase):
             "因此暂时无法确认相关资格限制，请稍后再试。",
             answer,
         )
-        self.assertIn("部分招生章程暂时无法核对。", answer)
+        self.assertNotIn("部分招生章程暂时无法核对。", answer)
         for internal_term in (
             "当前绑定版本",
             "父报告",
@@ -1896,7 +1904,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -1909,8 +1919,15 @@ class ReportExplanationContractTests(unittest.TestCase):
         output = outcome.payload
 
         self.assertEqual(output["status"], "ANSWERED")
-        self.assertFalse(output["degraded"])
-        self.assertEqual(output["degradation_reason"], "")
+        self.assertTrue(output["degraded"])
+        self.assertEqual(
+            output["degradation_reason"],
+            "POLICY_ANSWER_STATUS_INVALID",
+        )
+        self.assertEqual(
+            output["policy_answer_routing"]["answer_mode"],
+            "DETERMINISTIC_FALLBACK",
+        )
         self.assertIn(
             "北京-都柏林国际学院只录取有该学院专业志愿的考生",
             output["answer"],
@@ -2154,7 +2171,10 @@ class ReportExplanationContractTests(unittest.TestCase):
                     outcome.payload["status"],
                     "ANSWERED",
                 )
-                self.assertIn("同时包含硬性资格要求和资格风险提醒", answer)
+                self.assertIn(
+                    "同时包含硬性资格要求和资格风险提醒",
+                    answer,
+                )
                 self.assertIn(
                     "其余专业均不接收色盲色弱考生就读",
                     answer,
@@ -2393,7 +2413,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
                 parent_payload=payload,
                 eligibility_artifact=(
                     _load_v025_eligibility_artifact()
@@ -2409,8 +2431,15 @@ class ReportExplanationContractTests(unittest.TestCase):
         output = outcome.payload
 
         self.assertEqual(output["status"], "ANSWERED")
-        self.assertFalse(output["degraded"])
-        self.assertEqual(output["degradation_reason"], "")
+        self.assertTrue(output["degraded"])
+        self.assertEqual(
+            output["degradation_reason"],
+            "CANDIDATE_BUNDLE_REQUIRED",
+        )
+        self.assertEqual(
+            output["policy_answer_routing"]["answer_mode"],
+            "DETERMINISTIC_FALLBACK",
+        )
         self.assertIn("北京工业大学 203专业组", output["answer"])
         self.assertIn("北京-都柏林国际学院", output["answer"])
         self.assertIn("不得低于110分（满分150分）", output["answer"])
@@ -2535,7 +2564,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组对色盲有哪些限制？",
+                question=(
+                    "请解释北京工业大学 203专业组对色盲有哪些限制？"
+                ),
                 parent_payload=payload,
                 eligibility_artifact=(
                     _load_v025_eligibility_artifact()
@@ -2553,6 +2584,10 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertEqual(output["status"], "ANSWERED")
         self.assertFalse(output["degraded"])
         self.assertEqual(output["degradation_reason"], "")
+        self.assertEqual(
+            output["policy_answer_routing"]["answer_mode"],
+            "LLM_ASSISTED",
+        )
         self.assertIn(
             "1.不招色盲的专业：美术学、环境设计、建筑学、城乡规划",
             output["answer"],
@@ -2634,7 +2669,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -2660,6 +2697,374 @@ class ReportExplanationContractTests(unittest.TestCase):
         )
         self.assertEqual(len(model.answer_requests), 1)
         self.assertEqual(model.answer_requests[0].answer_attempt, 1)
+
+    def test_report_policy_answer_accepts_fact_only_model_blocks(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportExplanationAgent,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-fact-only",
+                            release_id=release_id,
+                            school_id="30",
+                            title="北京工业大学2025年本科招生章程",
+                            section_path="第四章 录取 > 第十五条",
+                            excerpt=(
+                                "该学院录取考生的外语单科高考成绩"
+                                "不得低于110分（满分150分）。"
+                            ),
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(action="READY_TO_ANSWER"),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "[[fact:candidate.5001.203.identity]]；"
+                                "[[fact:policy.evidence."
+                                "evidence-fact-only.source]]"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertFalse(outcome.payload["degraded"], outcome.payload)
+        self.assertIn("110", outcome.payload["answer"])
+        self.assertEqual(len(model.answer_requests), 1)
+
+    def test_mixed_deterministic_policy_skips_answer_model(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+            ReportToolCall,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id="evidence-mixed-policy",
+                            release_id=release_id,
+                            school_id="30",
+                            title="北京工业大学2025年本科招生章程",
+                            section_path="第四章 录取 > 第十五条",
+                            excerpt=_BJU_ARTICLE_15_EXCERPT,
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        class PlanOnlyModel:
+            def __init__(self):
+                self.plan_requests = []
+                self.answer_requests = []
+
+            async def plan(self, request):
+                self.plan_requests.append(request)
+                if len(self.plan_requests) == 1:
+                    return ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name=(
+                                    "get_candidate_explanation_bundle"
+                                ),
+                                arguments={
+                                    "candidate_ref": (
+                                        "candidate:5001|（203）"
+                                    ),
+                                },
+                            ),
+                        ),
+                    )
+                return ReportToolPlan(
+                    action="READY_TO_ANSWER"
+                )
+
+            async def answer(self, request):
+                self.answer_requests.append(request)
+                raise AssertionError("answer model must not be called")
+
+        model = PlanOnlyModel()
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question=(
+                    "为什么北京工业大学 203 专业组属于稳档，"
+                    "同时有哪些资格限制？"
+                ),
+                parent_payload=payload,
+                effective_mode="MIXED_READONLY",
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        output = outcome.payload
+
+        self.assertEqual(output["status"], "ANSWERED")
+        self.assertFalse(output["degraded"], output)
+        self.assertEqual(
+            output["policy_answer_routing"]["answer_mode"],
+            "DETERMINISTIC",
+        )
+        self.assertEqual(len(model.answer_requests), 0)
+        self.assertIn("策略分档：稳", output["answer"])
+        self.assertIn("外语单科", output["answer"])
+        self.assertIn(
+            "REPORT_EXPLANATION",
+            [block["kind"] for block in output["blocks"]],
+        )
+        self.assertIn(
+            "POLICY_EXPLANATION",
+            [block["kind"] for block in output["blocks"]],
+        )
+
+    def test_mixed_complex_policy_uses_policy_only_answer_model(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportExplanationAgent,
+            ReportToolCall,
+            ReportToolPlan,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        payload = _load_v025_parent_payload()
+        release_id = payload["release_id"]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id=(
+                                "evidence-complex-background"
+                            ),
+                            release_id=release_id,
+                            school_id="30",
+                            title="北京工业大学2025年本科招生章程",
+                            section_path=(
+                                "第一章 总则 > 第五条~第八条"
+                            ),
+                            excerpt=(
+                                "北京工业大学北京-都柏林国际学院"
+                                "是教育部批准的中外合作办学机构。"
+                            ),
+                        ),
+                        policy_evidence(
+                            evidence_id="evidence-complex-policy",
+                            release_id=release_id,
+                            school_id="30",
+                            title="北京工业大学2025年本科招生章程",
+                            section_path="第四章 录取 > 第十五条",
+                            excerpt=_BJU_ARTICLE_15_EXCERPT,
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        class PlanAndPolicyAnswerModel:
+            def __init__(self):
+                self.plan_requests = []
+                self.answer_requests = []
+
+            async def plan(self, request):
+                self.plan_requests.append(request)
+                if len(self.plan_requests) == 1:
+                    return ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name=(
+                                    "get_candidate_explanation_bundle"
+                                ),
+                                arguments={
+                                    "candidate_ref": (
+                                        "candidate:5001|（203）"
+                                    ),
+                                },
+                            ),
+                        ),
+                    )
+                return ReportToolPlan(
+                    action="READY_TO_ANSWER"
+                )
+
+            async def answer(self, request):
+                self.answer_requests.append(request)
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "北京工业大学北京-都柏林国际学院"
+                                "录取考生的外语单科高考成绩不得低于"
+                                "110分（满分150分）。根据专业（类）"
+                                "特点，土木工程、土木类、智能建造、"
+                                "建筑环境与能源应用工程、材料类、"
+                                "交通运输类、生物医学工程、生物技术、"
+                                "计算机科学与技术、信息安全、"
+                                "物联网工程等专业色盲考生限报；"
+                                "建筑学、城乡规划、工业设计、"
+                                "环境科学与工程类、新能源科学与工程、"
+                                "应用化学、化学生物学、生物医学工程、"
+                                "设计学类、美术学类等专业色盲、色弱"
+                                "考生限报。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        model = PlanAndPolicyAnswerModel()
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question=(
+                    "北京工业大学 203 专业组为什么是稳档？"
+                    "顺便说说招生章程里外语单科和色觉限制"
+                    "分别有什么要求。"
+                ),
+                parent_payload=payload,
+                effective_mode="MIXED_READONLY",
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        output = outcome.payload
+
+        self.assertEqual(output["status"], "ANSWERED")
+        self.assertFalse(output["degraded"], output)
+        self.assertEqual(
+            output["policy_answer_routing"]["answer_mode"],
+            "LLM_ASSISTED",
+        )
+        self.assertEqual(len(model.answer_requests), 1)
+        self.assertNotIn(
+            "candidate.5001.203",
+            model.answer_requests[0].facts_json,
+        )
+        self.assertNotIn(
+            "report.risk_notice",
+            model.answer_requests[0].facts_json,
+        )
+        self.assertNotIn(
+            "evidence-complex-background",
+            model.answer_requests[0].facts_json,
+        )
+        self.assertIn(
+            "evidence-complex-policy",
+            model.answer_requests[0].facts_json,
+        )
+        self.assertIn("策略分档：稳", output["answer"])
+        self.assertIn("外语单科", output["answer"])
+        self.assertIn("色盲", output["answer"])
+        self.assertIn(
+            "REPORT_EXPLANATION",
+            [block["kind"] for block in output["blocks"]],
+        )
+        self.assertIn(
+            "POLICY_EXPLANATION",
+            [block["kind"] for block in output["blocks"]],
+        )
 
     def test_policy_answer_falls_back_after_single_digit_retry(self):
         from app.run_lifecycle.report_explain_agent import (
@@ -3056,7 +3461,10 @@ class ReportExplanationContractTests(unittest.TestCase):
                         session_id=uuid4(),
                         run_id=uuid4(),
                         release_id=release_id,
-                        question="北京工业大学 203专业组有哪些资格限制？",
+                        question=(
+                            "请解释北京工业大学 203专业组"
+                            "有哪些资格限制？"
+                        ),
                         parent_payload=payload,
                         scope={
                             "province": "湖南",
@@ -3165,7 +3573,9 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=(
+                    "请解释北京工业大学 203专业组有哪些资格限制？"
+                ),
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -4480,6 +4890,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                     {
                         "kind": "POLICY_EXPLANATION",
                         "text": "招生章程没有找到直接相关条款。",
+                        "answer_mode": "LLM_ASSISTED",
                     },
                     {
                         "kind": "BOUNDARY_NOTICE",
@@ -4504,6 +4915,33 @@ class ReportExplanationContractTests(unittest.TestCase):
                 "BOUNDARY_NOTICE",
             ],
         )
+        self.assertEqual(
+            view.blocks[1].answer_mode,
+            "LLM_ASSISTED",
+        )
+
+    def test_unknown_block_answer_mode_is_not_exposed(self):
+        from app.run_lifecycle.report_explanation import (
+            normalize_report_explanation_view,
+        )
+
+        view = normalize_report_explanation_view(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            payload={
+                "status": "ANSWERED",
+                "blocks": [
+                    {
+                        "kind": "POLICY_EXPLANATION",
+                        "text": "招生章程要求。",
+                        "answer_mode": "PRIVATE_VALUE",
+                    },
+                ],
+                "answer": "招生章程要求。",
+            },
+        )
+
+        self.assertEqual(view.blocks[0].answer_mode, "")
 
 
 if __name__ == "__main__":

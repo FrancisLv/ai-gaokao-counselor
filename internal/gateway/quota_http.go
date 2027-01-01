@@ -20,11 +20,11 @@ type accountQuotaHTTPView struct {
 	Username                      string `json:"username"`
 	Nickname                      string `json:"nickname"`
 	CurrencyUnit                  string `json:"currency_unit"`
-	EligibleGrantedMicroUSD       int64  `json:"eligible_granted_micro_usd"`
-	ReservedMicroUSD              int64  `json:"reserved_micro_usd"`
-	SettledMicroUSD               int64  `json:"settled_micro_usd"`
-	PendingReconciliationMicroUSD int64  `json:"pending_reconciliation_micro_usd"`
-	AvailableMicroUSD             int64  `json:"available_micro_usd"`
+	EligibleGrantedMicroCNY       int64  `json:"eligible_granted_micro_cny"`
+	ReservedMicroCNY              int64  `json:"reserved_micro_cny"`
+	SettledMicroCNY               int64  `json:"settled_micro_cny"`
+	PendingReconciliationMicroCNY int64  `json:"pending_reconciliation_micro_cny"`
+	AvailableMicroCNY             int64  `json:"available_micro_cny"`
 	Status                        string `json:"status"`
 	OverrunReason                 string `json:"overrun_reason,omitempty"`
 }
@@ -41,7 +41,7 @@ type userQuotaHTTPView struct {
 }
 
 type accountQuotaGrantHTTPRequest struct {
-	AmountMicroUSD int64  `json:"amount_micro_usd"`
+	AmountMicroCNY int64  `json:"amount_micro_cny"`
 	Reason         string `json:"reason"`
 	IdempotencyKey string `json:"idempotency_key"`
 	ExpiresAt      string `json:"expires_at,omitempty"`
@@ -54,7 +54,7 @@ type runtimeControlHTTPRequest struct {
 }
 
 type platformBudgetLimitHTTPRequest struct {
-	LimitMicroUSD  int64  `json:"limit_micro_usd"`
+	LimitMicroCNY  int64  `json:"limit_micro_cny"`
 	Reason         string `json:"reason"`
 	IdempotencyKey string `json:"idempotency_key"`
 }
@@ -126,7 +126,7 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 			items = append(items, map[string]any{
 				"grant_id":          grant.GetGrantId(),
 				"principal_id":      grant.GetPrincipalId(),
-				"amount_micro_usd":  grant.GetAmountMicroUsd(),
+				"amount_micro_cny":  grant.GetAmountMicroCny(),
 				"source":            grant.GetSource(),
 				"idempotency_key":   grant.GetIdempotencyKey(),
 				"expires_at":        timestampString(grant.GetExpiresAt()),
@@ -172,7 +172,7 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 		if err := decodeJSONBody(ctx.Request(), &request); err != nil {
 			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
 		}
-		if request.AmountMicroUSD <= 0 ||
+		if request.AmountMicroCNY <= 0 ||
 			strings.TrimSpace(request.Reason) == "" ||
 			strings.TrimSpace(request.IdempotencyKey) == "" {
 			return status.Error(codes.InvalidArgument, "QUOTA_GRANT_FIELDS_REQUIRED")
@@ -188,7 +188,7 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 		reply, err := service.grantPrincipalBudget(
 			ctx,
 			accountID,
-			request.AmountMicroUSD,
+			request.AmountMicroCNY,
 			strings.TrimSpace(request.Reason),
 			strings.TrimSpace(request.IdempotencyKey),
 			expiresAt,
@@ -227,7 +227,7 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 		if err := decodeJSONBody(ctx.Request(), &request); err != nil {
 			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
 		}
-		if request.LimitMicroUSD <= 0 ||
+		if request.LimitMicroCNY <= 0 ||
 			strings.TrimSpace(request.Reason) == "" ||
 			strings.TrimSpace(request.IdempotencyKey) == "" {
 			return status.Error(
@@ -238,7 +238,7 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 		reply, err := service.updatePlatformBudgetLimit(
 			ctx,
 			employeeID,
-			request.LimitMicroUSD,
+			request.LimitMicroCNY,
 			strings.TrimSpace(request.Reason),
 			strings.TrimSpace(request.IdempotencyKey),
 		)
@@ -267,8 +267,8 @@ func RegisterQuotaRoutes(server *khttp.Server, service *Service) {
 				"audit_id":                 audit.GetAuditId(),
 				"idempotency_key":          audit.GetIdempotencyKey(),
 				"period_start":             timestampString(audit.GetPeriodStart()),
-				"previous_limit_micro_usd": audit.GetPreviousLimitMicroUsd(),
-				"new_limit_micro_usd":      audit.GetNewLimitMicroUsd(),
+				"previous_limit_micro_cny": audit.GetPreviousLimitMicroCny(),
+				"new_limit_micro_cny":      audit.GetNewLimitMicroCny(),
 				"actor_employee_id":        audit.GetActorEmployeeId(),
 				"reason":                   audit.GetReason(),
 				"created_at":               timestampString(audit.GetCreatedAt()),
@@ -389,47 +389,47 @@ func (s *Service) requireQuotaAdmin(ctx context.Context) (string, error) {
 }
 
 func userQuotaView(reply *llmgwv1.PrincipalBudgetReply) userQuotaHTTPView {
-	availableMicroUSD := reply.GetAvailableMicroUsd()
-	if availableMicroUSD < 0 {
-		availableMicroUSD = 0
+	availableMicroCNY := reply.GetAvailableMicroCny()
+	if availableMicroCNY < 0 {
+		availableMicroCNY = 0
 	}
-	totalMicroUSD := reply.GetEligibleGrantedMicroUsd()
-	if totalMicroUSD < 0 {
-		totalMicroUSD = 0
+	totalMicroCNY := reply.GetEligibleGrantedMicroCny()
+	if totalMicroCNY < 0 {
+		totalMicroCNY = 0
 	}
-	usedMicroUSD := totalMicroUSD - availableMicroUSD
-	if usedMicroUSD < 0 {
-		usedMicroUSD = 0
+	usedMicroCNY := totalMicroCNY - availableMicroCNY
+	if usedMicroCNY < 0 {
+		usedMicroCNY = 0
 	}
-	if usedMicroUSD > totalMicroUSD {
-		usedMicroUSD = totalMicroUSD
+	if usedMicroCNY > totalMicroCNY {
+		usedMicroCNY = totalMicroCNY
 	}
 	view := userQuotaHTTPView{
-		Available: availableMicroUSD > 0 &&
+		Available: availableMicroCNY > 0 &&
 			reply.GetStatus() != "BUDGET_OVERRUN",
 		State:           "AVAILABLE",
-		Currency:        "USD",
-		TotalAmount:     formatUSDMicroAmount(totalMicroUSD),
-		UsedAmount:      formatUSDMicroAmount(usedMicroUSD),
-		RemainingAmount: formatUSDMicroAmount(availableMicroUSD),
+		Currency:        "CNY",
+		TotalAmount:     formatCNYMicroAmount(totalMicroCNY),
+		UsedAmount:      formatCNYMicroAmount(usedMicroCNY),
+		RemainingAmount: formatCNYMicroAmount(availableMicroCNY),
 		Message:         "AI 服务额度可用",
 	}
 	if reply.GetStatus() == "BUDGET_OVERRUN" {
 		view.State = "BLOCKED"
 		view.Message = "AI 服务额度暂时不可用，请联系管理员处理。"
-	} else if reply.GetAvailableMicroUsd() <= 0 {
+	} else if reply.GetAvailableMicroCny() <= 0 {
 		view.State = "EXHAUSTED"
 		view.Message = "AI 服务额度已用完。当前不能发起新的智能问答，请联系管理员增加额度后继续使用；历史报告仍可查看。"
 	}
-	if totalMicroUSD > 0 {
-		view.UsedPercent = int(usedMicroUSD * 100 / totalMicroUSD)
+	if totalMicroCNY > 0 {
+		view.UsedPercent = int(usedMicroCNY * 100 / totalMicroCNY)
 	}
 	return view
 }
 
-func formatUSDMicroAmount(microUSD int64) string {
-	whole := microUSD / 1_000_000
-	fraction := microUSD % 1_000_000
+func formatCNYMicroAmount(microCNY int64) string {
+	whole := microCNY / 1_000_000
+	fraction := microCNY % 1_000_000
 	fractional := strings.TrimRight(fmt.Sprintf("%06d", fraction), "0")
 	if len(fractional) < 2 {
 		fractional += strings.Repeat("0", 2-len(fractional))
@@ -446,11 +446,11 @@ func accountQuotaView(
 		Username:                      account.Username,
 		Nickname:                      account.Nickname,
 		CurrencyUnit:                  reply.GetCurrencyUnit(),
-		EligibleGrantedMicroUSD:       reply.GetEligibleGrantedMicroUsd(),
-		ReservedMicroUSD:              reply.GetReservedMicroUsd(),
-		SettledMicroUSD:               reply.GetSettledMicroUsd(),
-		PendingReconciliationMicroUSD: reply.GetPendingReconciliationMicroUsd(),
-		AvailableMicroUSD:             reply.GetAvailableMicroUsd(),
+		EligibleGrantedMicroCNY:       reply.GetEligibleGrantedMicroCny(),
+		ReservedMicroCNY:              reply.GetReservedMicroCny(),
+		SettledMicroCNY:               reply.GetSettledMicroCny(),
+		PendingReconciliationMicroCNY: reply.GetPendingReconciliationMicroCny(),
+		AvailableMicroCNY:             reply.GetAvailableMicroCny(),
 		Status:                        reply.GetStatus(),
 		OverrunReason:                 reply.GetOverrunReason(),
 	}
@@ -462,10 +462,10 @@ func platformBudgetView(reply *llmgwv1.PlatformBudgetReply) map[string]any {
 		"timezone":             reply.GetTimezone(),
 		"period_start":         timestampString(reply.GetPeriodStart()),
 		"period_end":           timestampString(reply.GetPeriodEnd()),
-		"limit_micro_usd":      reply.GetLimitMicroUsd(),
-		"reserved_micro_usd":   reply.GetReservedMicroUsd(),
-		"settled_micro_usd":    reply.GetSettledMicroUsd(),
-		"remaining_micro_usd":  reply.GetRemainingMicroUsd(),
+		"limit_micro_cny":      reply.GetLimitMicroCny(),
+		"reserved_micro_cny":   reply.GetReservedMicroCny(),
+		"settled_micro_cny":    reply.GetSettledMicroCny(),
+		"remaining_micro_cny":  reply.GetRemainingMicroCny(),
 		"status":               reply.GetStatus(),
 		"unlimited_local":      reply.GetUnlimitedLocal(),
 		"stop_new_model_calls": reply.GetStopNewModelCalls(),

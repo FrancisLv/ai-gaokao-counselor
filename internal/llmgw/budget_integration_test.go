@@ -76,7 +76,7 @@ func TestConcurrentChatsEnforceAccountBudgetBeforeProvider(t *testing.T) {
 		attempts     int
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT reserved_micro_usd, settled_micro_usd
+		SELECT reserved_micro_cny, settled_micro_cny
 		FROM llm_principal_budget_account
 		WHERE principal_id = $1`,
 		fixture.principal,
@@ -112,7 +112,7 @@ func TestConcurrentChatsEnforceGlobalBudgetBeforeProvider(t *testing.T) {
 		t,
 		provider,
 		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
-			GlobalDailyLimitMicroUSD: 5000,
+			GlobalDailyLimitMicroCNY: 5000,
 			BillingTimezone:          "Asia/Shanghai",
 		}),
 	)
@@ -161,8 +161,8 @@ func TestConcurrentChatsEnforceGlobalBudgetBeforeProvider(t *testing.T) {
 		attempts     int
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT COALESCE(SUM(reserved_micro_usd), 0),
-		       COALESCE(SUM(settled_micro_usd), 0)
+		SELECT COALESCE(SUM(reserved_micro_cny), 0),
+		       COALESCE(SUM(settled_micro_cny), 0)
 		FROM llm_platform_budget_period`,
 	).Scan(&reservedCost, &settledCost); err != nil {
 		t.Fatalf("读取并发全站预算: %v", err)
@@ -257,11 +257,11 @@ func TestBudgetScopeAccumulatesAcrossRunsAndIsolatesSessions(t *testing.T) {
 	rows, err := fixture.pool.Query(context.Background(), `
 		SELECT session_id::text,
 		       token_limit,
-		       cost_limit_micro_usd,
+		       cost_limit_micro_cny,
 		       provider_tokens_settled,
 		       provider_tokens_reserved,
-		       cost_settled_micro_usd,
-		       cost_reserved_micro_usd
+		       cost_settled_micro_cny,
+		       cost_reserved_micro_cny
 		FROM llm_budget_scope
 		WHERE principal_id = $1
 		ORDER BY session_id`,
@@ -299,10 +299,10 @@ func TestBudgetScopeAccumulatesAcrossRunsAndIsolatesSessions(t *testing.T) {
 	if !ok {
 		t.Fatal("缺少第二 session 的预算作用域")
 	}
-	if firstScope != [6]int64{50000, 150000, 3000, 0, 4000, 0} {
+	if firstScope != [6]int64{50000, 1023000, 3000, 0, 4000, 0} {
 		t.Fatalf("首 session 预算 = %v", firstScope)
 	}
-	if secondScope != [6]int64{50000, 150000, 1500, 0, 2000, 0} {
+	if secondScope != [6]int64{50000, 1023000, 1500, 0, 2000, 0} {
 		t.Fatalf("第二 session 预算 = %v", secondScope)
 	}
 }
@@ -332,7 +332,7 @@ func TestMissingCallLogProjectionCannotChangeAuthoritativeBudget(t *testing.T) {
 	}
 	var settledTokens, settledCost int64
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT provider_tokens_settled, cost_settled_micro_usd
+		SELECT provider_tokens_settled, cost_settled_micro_cny
 		FROM llm_budget_scope
 		WHERE principal_id = $1 AND session_id = $2`,
 		fixture.principal, fixture.sessionID,

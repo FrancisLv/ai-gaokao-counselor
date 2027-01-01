@@ -33,14 +33,20 @@ POLICY_RELEVANCE_ANCHOR_GATE_VERSION = "m4a-relevance-v2-anchors"
 # 不激活，以免把广域政策询问误判为无证据。同一语义组共享别名，允许多个候选分别
 # 覆盖不同维度，但候选并集必须覆盖用户显式提出的全部维度。
 _POLICY_CONSTRAINT_GROUPS = (
-    ("color_vision", ("色盲", "色弱", "色觉", "辨色", "颜色")),
+    (
+        "color_vision",
+        ("色盲", "色弱", "色觉", "辨色", "颜色", "单色"),
+    ),
     (
         "physical_health",
         ("体检", "身体健康", "身体状况", "健康状况", "健康状态"),
     ),
     ("height", ("身高", "体高")),
     ("bmi", ("BMI", "体质指数")),
-    ("language", ("语种", "外语", "英语")),
+    (
+        "language",
+        ("语种", "外语语种", "英语语种", "英文语种"),
+    ),
     ("single_subject", ("单科", "单科成绩")),
     ("subject_selection", ("选科", "选考科目", "再选科目")),
     ("eyesight", ("视力", "矫正视力")),
@@ -60,11 +66,17 @@ _POLICY_RELEASE_SWITCH_QUERY_PATTERN = re.compile(
 
 def policy_constraint_groups(text: str) -> frozenset[str]:
     folded = str(text or "").casefold()
-    return frozenset(
+    groups = {
         group
         for group, aliases in _POLICY_CONSTRAINT_GROUPS
         if any(alias.casefold() in folded for alias in aliases)
-    )
+    }
+    if re.search(
+        r"(?:外语|英语)(?!单科|成绩|分数)",
+        folded,
+    ):
+        groups.add("language")
+    return frozenset(groups)
 
 
 def sanitize_policy_search_query(question: str) -> str:

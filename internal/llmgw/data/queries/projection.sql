@@ -17,7 +17,7 @@ INSERT INTO llm_call_log (
     attempt_id,
     route_version,
     price_table_version,
-    cost_micro_usd,
+    cost_micro_cny,
     settlement_status,
     cache_hit,
     cache_key_hash
@@ -65,7 +65,7 @@ INSERT INTO llm_call_log (
     attempt_id,
     route_version,
     price_table_version,
-    cost_micro_usd,
+    cost_micro_cny,
     settlement_status
 )
 VALUES (

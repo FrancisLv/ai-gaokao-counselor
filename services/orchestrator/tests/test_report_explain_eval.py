@@ -825,6 +825,7 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             load_report_explain_eval_dataset,
             verify_report_explain_eval_run,
         )
+        from eval.eval_run import finalize_eval_run
 
         dataset = load_report_explain_eval_dataset(DATASET_DIR)
         baseline = json.loads(
@@ -859,10 +860,39 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             generated_at=baseline["generated_at"],
         )
 
-        self.assertEqual(
-            rebuilt["eval_run_id"],
-            baseline["eval_run_id"],
-        )
+        # 历史签字基线保留原样；验证其可按 6.82 汇率升级为 CNY 字段后，
+        # 与当前代码重建出的确定性结果逐字段一致。
+        upgraded_baseline = json.loads(json.dumps(baseline))
+        upgraded_baseline.pop("result_sha256")
+        upgraded_baseline.pop("eval_run_id")
+        for legacy, current in (
+            (
+                "total_provider_cost_micro_usd",
+                "total_provider_cost_micro_cny",
+            ),
+            (
+                "average_provider_cost_micro_usd",
+                "average_provider_cost_micro_cny",
+            ),
+        ):
+            value = upgraded_baseline["metrics"].pop(legacy)
+            upgraded_baseline["metrics"][current] = (
+                round(int(value) * 6.82)
+                if isinstance(value, int)
+                else float(value) * 6.82
+            )
+        for row in upgraded_baseline["case_results"]:
+            outcome = row.get("outcome")
+            if outcome is not None:
+                legacy_cost = outcome.pop(
+                    "provider_cost_micro_usd"
+                )
+                outcome["provider_cost_micro_cny"] = round(
+                    int(legacy_cost) * 6.82
+                )
+        upgraded_baseline = finalize_eval_run(upgraded_baseline)
+
+        self.assertEqual(rebuilt, upgraded_baseline)
         self.assertFalse(
             baseline["authoritative_quality"]
         )
@@ -870,6 +900,40 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             baseline["release_gate_status"],
             "BLOCKED_CONTRACT_ONLY",
         )
+
+    def test_legacy_usd_metrics_are_verified_from_per_case_costs(self):
+        import json
+
+        from eval.eval_run import finalize_eval_run
+        from eval.report_explain_eval import (
+            verify_report_explain_eval_run,
+        )
+
+        baseline = json.loads(
+            (
+                DATASET_DIR
+                / "baselines"
+                / "contract-stub.json"
+            ).read_text(encoding="utf-8")
+        )
+        baseline.pop("result_sha256")
+        baseline.pop("eval_run_id")
+        outcomes = [
+            row["outcome"]
+            for row in baseline["case_results"]
+            if row.get("outcome") is not None
+        ]
+        # 3 + 5 USD_MICRO 逐例换算为 20 + 34 CNY_MICRO；
+        # 直接对旧汇总 8 乘 6.82 会得到 55，不能作为兼容校验依据。
+        outcomes[0]["provider_cost_micro_usd"] = 3
+        outcomes[1]["provider_cost_micro_usd"] = 5
+        baseline["metrics"]["total_provider_cost_micro_usd"] = 8
+        baseline["metrics"]["average_provider_cost_micro_usd"] = (
+            8 / len(outcomes)
+        )
+        baseline = finalize_eval_run(baseline)
+
+        verify_report_explain_eval_run(baseline)
 
 
 class ReportExplainEvaluationGateTests(unittest.TestCase):

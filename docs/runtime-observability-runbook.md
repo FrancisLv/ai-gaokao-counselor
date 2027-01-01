@@ -184,7 +184,47 @@ worker 接管：
    ```
 
 费用只在 LLM Gateway 完成结算时累加一次；缓存命中与同逻辑调用重放不能重复增加
-`llm_provider_cost_micro_usd_total`。
+`llm_provider_cost_micro_cny_total`（单位 `CNY_MICRO`）。
+该指标从币种迁移起替代旧 `llm_provider_cost_micro_usd_total` 序列，旧序列停止
+新增，Dashboard 已统一查询 CNY 指标。
+
+### 5.4 迁移后 PostgreSQL 面板仍报字段不存在
+
+数据库列名切换后，如果 Grafana 页面仍显示旧标题或旧字段（例如 Provider 费用
+趋势仍为 USD），说明 Grafana 进程尚未重新加载 provisioning 文件：
+
+1. 重启 Grafana 容器：
+
+   ```bash
+   docker restart ai-gaokao-counselor-grafana-1
+   ```
+
+2. 等待 `/api/health` 正常后刷新 Dashboard。
+3. Provider 费用趋势应显示“CNY”，查询 `llm_provider_attempt.cost_micro_cny`；
+   全站日预算使用率应查询 `llm_platform_budget_period.*_micro_cny`。
+4. 如果标题已更新而查询仍失败，再检查 Grafana PostgreSQL 数据源连接的数据库是否
+   已执行对应迁移。
+
+### 5.5 区分确定性政策直答、模型增强和真实回退
+
+1. 在 Grafana 查看“政策回答模式（近 1 小时）”：每条序列为
+   `answer_mode / status`。
+   - `DETERMINISTIC`：正常确定性直答，不需要为政策块调用模型；
+   - `LLM_ASSISTED`：政策问题经过模型增强且通过校验；
+   - `DETERMINISTIC_FALLBACK`：本应使用模型但发生真实失败，已回退到确定性证据。
+2. 在 Jaeger 搜索 operation `policy.answer`，只检查安全路由属性：
+   `routing_version`、`answer_mode`、`policy_scope_kind`、`reason_code`。
+   Span 不应包含用户问题、学校名、专业组、principal、session、run 或政策正文。
+3. 若要实时查询 Prometheus counter：
+
+   ```promql
+   sum by (answer_mode, status) (increase(policy_answer_total[15m]))
+   ```
+
+4. 确定性直答不应产生为该政策块服务的 provider attempt；混合查询仍可能因报告
+   事实块产生模型调用，这是正常现象。回退必须同时保留
+   `answer_mode=DETERMINISTIC_FALLBACK`、`degraded=true` 和真实
+   `degradation_reason`。
 
 ## 6. Collector 故障与恢复演练
 

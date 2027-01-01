@@ -87,7 +87,7 @@ class _DeterministicLlmGateway(
                     mark_span_success(attempt)
                 logical.set_attribute("input_tokens", 120)
                 logical.set_attribute("output_tokens", 30)
-                logical.set_attribute("cost_micro_usd", 120)
+                logical.set_attribute("cost_micro_cny", 120)
                 logical.set_attribute("cache_hit", False)
                 mark_span_success(logical)
 
@@ -101,8 +101,8 @@ class _DeterministicLlmGateway(
                 output_tokens=30,
             ),
             cost_detail=llmgw_pb2.Cost(
-                currency_unit="USD_MICRO",
-                actual_micro_usd=120,
+                currency_unit="CNY_MICRO",
+                actual_micro_cny=120,
                 settlement_status="SETTLED",
             ),
             logical_call_id=request.logical_call_id,
@@ -156,6 +156,123 @@ class _DeterministicLlmGateway(
 
 
 class ObservabilityEndToEndTests(RunLifecyclePostgresTest):
+    async def test_policy_answer_trace_exposes_only_safe_routing_metadata(
+        self,
+    ):
+        from app.run_lifecycle import PolicyQaInput
+        from rag.policy_retrieval import PolicyRetrievalResult
+
+        release_id = await self.seed_release()
+        evidence = conversation_tests.policy_evidence(
+            evidence_id="evidence-observability-policy",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            excerpt="外语单科高考成绩不得低于110分。",
+        )
+        retriever = (
+            conversation_tests.ScriptedPolicyRetriever(
+                result=PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+            )
+        )
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(
+            SimpleSpanProcessor(exporter)
+        )
+        tracer = provider.get_tracer(
+            "policy-answer-observability"
+        )
+        self.addCleanup(provider.shutdown)
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            worker_owner="policy-observability-worker",
+            policy_retriever=retriever,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+
+        with (
+            patch(
+                "app.observability.trace.get_tracer",
+                return_value=tracer,
+            ),
+            patch(
+                "app.run_lifecycle.service."
+                "runtime_metrics.record_policy_answer"
+            ) as record_metric,
+        ):
+            receipt = await lifecycle.SubmitRun(
+                SubmitRunCommand(
+                    principal_id=(
+                        "principal-policy-observability"
+                    ),
+                    session_id=None,
+                    task_kind="POLICY_QA",
+                    input=PolicyQaInput(
+                        query_text=(
+                            "北京工业大学 102专业组"
+                            "有哪些资格限制？"
+                        ),
+                        province="湖南",
+                        application_year=2025,
+                        category="物理类",
+                        batch="本科批",
+                        school_ids=("30",),
+                    ),
+                    idempotency_key=(
+                        "policy-observability"
+                    ),
+                )
+            )
+
+        view = await lifecycle.GetRun(
+            principal_id=(
+                "principal-policy-observability"
+            ),
+            run_id=receipt.run_id,
+        )
+        self.assertEqual(view.state, "SUCCEEDED")
+        record_metric.assert_called_once_with(
+            "DETERMINISTIC",
+            "ANSWERED",
+        )
+        spans = [
+            span
+            for span in exporter.get_finished_spans()
+            if span.name == "policy.answer"
+        ]
+        self.assertEqual(len(spans), 1)
+        attributes = dict(spans[0].attributes)
+        self.assertEqual(
+            attributes["routing_version"],
+            "policy-answer-routing-v1",
+        )
+        self.assertEqual(
+            attributes["answer_mode"],
+            "DETERMINISTIC",
+        )
+        self.assertEqual(
+            attributes["policy_scope_kind"],
+            "MAJOR_GROUP",
+        )
+        self.assertEqual(
+            attributes["reason_code"],
+            "DIRECT_SINGLE_POLICY_FACT",
+        )
+        forbidden = {
+            "principal_id",
+            "session_id",
+            "run_id",
+            "question",
+            "policy_text",
+        }
+        self.assertFalse(forbidden & set(attributes))
+
     async def test_explain_result_trace_reaches_publish_without_real_model(
         self,
     ):

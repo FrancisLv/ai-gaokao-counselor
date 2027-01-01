@@ -47,17 +47,17 @@ func effectiveAttemptLimit(route routeConfig) int32 {
 	return route.maxAttempts
 }
 
-func costForTokens(tokens, microUSDPerMillion int64) (int64, error) {
-	if tokens < 0 || microUSDPerMillion < 0 {
+func costForTokens(tokens, microCNYPerMillion int64) (int64, error) {
+	if tokens < 0 || microCNYPerMillion < 0 {
 		return 0, errors.New("negative token or rate")
 	}
-	if tokens == 0 || microUSDPerMillion == 0 {
+	if tokens == 0 || microCNYPerMillion == 0 {
 		return 0, nil
 	}
-	if tokens > (math.MaxInt64-999_999)/microUSDPerMillion {
+	if tokens > (math.MaxInt64-999_999)/microCNYPerMillion {
 		return 0, errors.New("token cost overflow")
 	}
-	return (tokens*microUSDPerMillion + 999_999) / 1_000_000, nil
+	return (tokens*microCNYPerMillion + 999_999) / 1_000_000, nil
 }
 
 func checkedAdd(left, right int64) (int64, error) {
@@ -113,7 +113,7 @@ func databaseInt4(value int32) pgtype.Int4 {
 	return pgtype.Int4{Int32: value, Valid: true}
 }
 
-func databaseNumericMicroUSD(value int64) pgtype.Numeric {
+func databaseNumericMicroCNY(value int64) pgtype.Numeric {
 	return pgtype.Numeric{Int: big.NewInt(value), Exp: -6, Valid: true}
 }
 

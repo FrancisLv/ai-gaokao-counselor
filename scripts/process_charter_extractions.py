@@ -2868,7 +2868,7 @@ def create_reextraction_runtime(
         conn.execute(
             """
             INSERT INTO llm_budget_scope (
-                principal_id, session_id, token_limit, cost_limit_micro_usd
+                principal_id, session_id, token_limit, cost_limit_micro_cny
             ) VALUES ('rule-extract-service', %s, 1000000, 10000000)
             ON CONFLICT DO NOTHING
             """,
@@ -2941,7 +2941,7 @@ def create_projection_runtime(
         conn.execute(
             """
             INSERT INTO llm_budget_scope (
-                principal_id, session_id, token_limit, cost_limit_micro_usd
+                principal_id, session_id, token_limit, cost_limit_micro_cny
             ) VALUES ('rule-extract-service', %s, 1000000, 10000000)
             ON CONFLICT DO NOTHING
             """,

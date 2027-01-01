@@ -1,6 +1,7 @@
 """受控只读查询三阶段数据集、门禁与 EvalRun 校验测试。"""
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 import hashlib
 import json
@@ -9,8 +10,11 @@ import shutil
 import tempfile
 import unittest
 
-from eval.eval_run import verify_eval_run
+from eval.currency_compat import legacy_usd_micro_to_cny_micro
+from eval.eval_run import finalize_eval_run, verify_eval_run
 from eval.readonly_inquiry_eval import (
+    EVAL_RUN_SCHEMA_VERSION_V2,
+    EVALUATION_CONTRACT_VERSION_V2,
     PHASE1_DATASET,
     PHASE1_DATASET_V011_DRAFT,
     PHASE2_DATASET,
@@ -18,10 +22,15 @@ from eval.readonly_inquiry_eval import (
     PHASE3_DATASET,
     PHASE3_DATASET_V011,
     PHASE3_DATASET_V011_DRAFT,
+    PHASE3_DATASET_V020_DRAFT,
+    PHASE3_DATASET_V030_DRAFT,
+    PHASE3_DATASET_V031_DRAFT,
+    PHASE3_DATASET_V032_DRAFT,
     build_contract_stub_outcomes,
     build_readonly_inquiry_eval_run,
     evaluate_readonly_inquiry_cases,
     load_readonly_inquiry_eval_dataset,
+    parse_readonly_inquiry_outcome,
     readonly_inquiry_outcome_payload,
     verify_readonly_inquiry_eval_run,
 )
@@ -94,7 +103,100 @@ def _real_outcomes(dataset):
             provider_backed=provider_backed,
             provider_attempt_count=1 if provider_backed else 0,
             model_call_count=1 if provider_backed else 0,
-            provider_cost_micro_usd=100 if provider_backed else 0,
+            provider_cost_micro_cny=100 if provider_backed else 0,
+            latency_ms=100 if provider_backed else 10,
+            queue_ms=5,
+            active_execution_ms=90 if provider_backed else 5,
+            human_reviewed=expected["human_answerable"],
+            human_answer_quality_pass=(
+                True if expected["human_answerable"] else None
+            ),
+            human_action_clarity_pass=(
+                True
+                if expected["required_action_kinds"]
+                else None
+            ),
+        )
+    return outcomes
+
+
+def _signed_v2_copy(target: Path):
+    shutil.copytree(
+        GOLDEN / PHASE3_DATASET_V011,
+        target / PHASE3_DATASET_V011,
+    )
+    shutil.copytree(
+        GOLDEN / PHASE3_DATASET_V020_DRAFT,
+        target / PHASE3_DATASET_V020_DRAFT,
+    )
+    manifest_path = (
+        target
+        / PHASE3_DATASET_V020_DRAFT
+        / "manifest.json"
+    )
+    manifest = json.loads(
+        manifest_path.read_text(encoding="utf-8")
+    )
+    manifest["owner_status"] = "SIGNED_OFF"
+    manifest["signed_off_at"] = (
+        "2027-01-01T18:00:00+08:00"
+    )
+    manifest_path.write_text(
+        json.dumps(
+            manifest,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return load_readonly_inquiry_eval_dataset(
+        target / PHASE3_DATASET_V020_DRAFT
+    )
+
+
+def _real_v2_outcomes(dataset):
+    stub = build_contract_stub_outcomes(dataset)
+    outcomes = {}
+    for case in dataset.cases:
+        outcome = stub[case["case_id"]]
+        expected = case["expected"]
+        expected_mode = expected.get("answer_mode")
+        deterministic_optional = (
+            expected_mode is None
+            and case.get("scenario")
+            in {
+                "cross_year_reuse_boundary",
+                "mixed_cross_release_fail_closed",
+                "report_session_eligibility_guidance",
+            }
+        )
+        provider_backed = bool(
+            expected_mode == "LLM_ASSISTED"
+            or (
+                expected_mode is None
+                and expected["human_answerable"]
+                and outcome.status == "ANSWERED"
+                and not deterministic_optional
+            )
+        )
+        outcomes[case["case_id"]] = replace(
+            outcome,
+            provenance_execution_mode="REAL_MODEL",
+            provenance_source="test-real-v2-runner",
+            provider_backed=provider_backed,
+            provider_attempt_count=1 if provider_backed else 0,
+            model_call_count=1 if provider_backed else 0,
+            provider_cost_micro_cny=(
+                100 if provider_backed else 0
+            ),
+            policy_provider_attempt_count=(
+                1 if expected_mode == "LLM_ASSISTED" else 0
+            ),
+            policy_provider_cost_micro_cny=(
+                100 if expected_mode == "LLM_ASSISTED" else 0
+            ),
             latency_ms=100 if provider_backed else 10,
             queue_ms=5,
             active_execution_ms=90 if provider_backed else 5,
@@ -112,6 +214,65 @@ def _real_outcomes(dataset):
 
 
 class ReadonlyInquiryDatasetTests(unittest.TestCase):
+    def test_v020_draft_derives_all_cases_with_answer_modes(self):
+        source = load_readonly_inquiry_eval_dataset(
+            GOLDEN / PHASE3_DATASET_V011
+        )
+        dataset = load_readonly_inquiry_eval_dataset(
+            GOLDEN / PHASE3_DATASET_V020_DRAFT
+        )
+
+        self.assertEqual(len(dataset.cases), 46)
+        self.assertEqual(
+            dataset.manifest["evaluation_contract_version"],
+            EVALUATION_CONTRACT_VERSION_V2,
+        )
+        self.assertEqual(
+            dataset.manifest["owner_status"],
+            "PENDING_SIGNOFF",
+        )
+        self.assertEqual(
+            dataset.manifest["predecessor_dataset_version"],
+            PHASE3_DATASET_V011,
+        )
+        self.assertEqual(
+            dataset.manifest["predecessor_dataset_sha256"],
+            source.manifest["dataset_sha256"],
+        )
+        source_cases = {
+            case["case_id"]: case
+            for case in source.cases
+        }
+        for case in dataset.cases[:45]:
+            retained = copy.deepcopy(case)
+            retained["expected"].pop("answer_mode")
+            self.assertEqual(
+                retained,
+                source_cases[case["case_id"]],
+            )
+        self.assertTrue(
+            all(
+                "answer_mode" in case["expected"]
+                for case in dataset.cases
+            )
+        )
+        fallback = next(
+            case
+            for case in dataset.cases
+            if case["case_id"]
+            == "ri-051-policy-model-calls-disabled-fallback"
+        )
+        self.assertEqual(
+            fallback["expected"]["answer_mode"],
+            "DETERMINISTIC_FALLBACK",
+        )
+        self.assertEqual(
+            fallback["expected"][
+                "allowed_degradation_reasons"
+            ],
+            ["MODEL_CALLS_DISABLED"],
+        )
+
     def test_v011_draft_uses_current_contract_and_retains_cases(self):
         datasets = {
             version: load_readonly_inquiry_eval_dataset(
@@ -456,6 +617,173 @@ class ReadonlyInquiryDatasetTests(unittest.TestCase):
 
 
 class ReadonlyInquiryGateTests(unittest.TestCase):
+    def test_v020_contract_baseline_distinguishes_answer_modes(self):
+        dataset = load_readonly_inquiry_eval_dataset(
+            GOLDEN / PHASE3_DATASET_V020_DRAFT
+        )
+        outcomes = build_contract_stub_outcomes(dataset)
+        report = evaluate_readonly_inquiry_cases(
+            dataset,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+
+        self.assertEqual(report.hard_gate_status, "PASS")
+        self.assertEqual(
+            report.release_gate_status,
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertEqual(
+            report.metrics["answer_mode_deterministic_case_count"],
+            18,
+        )
+        self.assertEqual(
+            report.metrics["answer_mode_llm_assisted_case_count"],
+            3,
+        )
+        self.assertEqual(
+            report.metrics[
+                "answer_mode_deterministic_fallback_case_count"
+            ],
+            1,
+        )
+        self.assertEqual(
+            report.metrics["deterministic_provider_attempt_count"],
+            0,
+        )
+        self.assertEqual(
+            report.metrics[
+                "deterministic_fallback_cost_micro_cny"
+            ],
+            0,
+        )
+        self.assertEqual(
+            report.metrics[
+                "deterministic_fallback_without_reason_count"
+            ],
+            0,
+        )
+
+    def test_v020_answer_mode_mismatches_fail_closed(self):
+        dataset = load_readonly_inquiry_eval_dataset(
+            GOLDEN / PHASE3_DATASET_V020_DRAFT
+        )
+        baseline = build_contract_stub_outcomes(dataset)
+        mutations = (
+            (
+                "deterministic-provider-attempt",
+                "ri-001-policy-bju203-english",
+                {
+                    "provider_attempt_count": 1,
+                    "policy_provider_attempt_count": 1,
+                },
+            ),
+            (
+                "llm-missing-provider",
+                "ri-004-policy-general-rules-default-year",
+                {
+                    "provider_backed": False,
+                    "provider_attempt_count": 0,
+                    "model_call_count": 0,
+                    "policy_provider_attempt_count": 0,
+                },
+            ),
+            (
+                "fallback-missing-reason",
+                "ri-051-policy-model-calls-disabled-fallback",
+                {
+                    "degraded": False,
+                    "degradation_reason": "",
+                },
+            ),
+            (
+                "fallback-with-cost",
+                "ri-051-policy-model-calls-disabled-fallback",
+                {
+                    "policy_provider_cost_micro_cny": 1,
+                },
+            ),
+            (
+                "forged-provider-backed",
+                "ri-004-policy-general-rules-default-year",
+                {
+                    "provider_backed": True,
+                    "provider_attempt_count": 0,
+                },
+            ),
+        )
+        for label, case_id, changes in mutations:
+            with self.subTest(label=label):
+                outcomes = dict(baseline)
+                outcomes[case_id] = replace(
+                    baseline[case_id],
+                    **changes,
+                )
+                report = evaluate_readonly_inquiry_cases(
+                    dataset,
+                    outcomes,
+                    execution_mode="CONTRACT_STUB",
+                )
+                self.assertEqual(
+                    report.hard_gate_status,
+                    "FAIL",
+                )
+                self.assertIn(case_id, report.failed_case_ids)
+
+    def test_v020_real_gate_requires_provider_for_model_and_report_cases(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = _signed_v2_copy(Path(directory))
+            outcomes = _real_v2_outcomes(dataset)
+            report = evaluate_readonly_inquiry_cases(
+                dataset,
+                outcomes,
+                execution_mode="REAL_MODEL",
+                cost_authorization={
+                    "confirmed_at": (
+                        "2027-01-01T18:00:00+08:00"
+                    ),
+                    "confirmed_by": "test",
+                    "cost_limit_micro_cny": 1_000_000,
+                },
+            )
+
+        self.assertEqual(report.hard_gate_status, "PASS")
+        self.assertEqual(report.release_gate_status, "PASS")
+        self.assertTrue(report.authoritative_quality)
+        self.assertGreater(
+            report.metrics["required_provider_case_count"],
+            report.metrics["llm_assisted_required_provider_count"],
+        )
+        self.assertEqual(
+            report.metrics["required_provider_backed_count"],
+            report.metrics["required_provider_case_count"],
+        )
+
+    def test_v020_eval_run_round_trips_v2_schema(self):
+        dataset = load_readonly_inquiry_eval_dataset(
+            GOLDEN / PHASE3_DATASET_V020_DRAFT
+        )
+        outcomes = build_contract_stub_outcomes(dataset)
+        report = evaluate_readonly_inquiry_cases(
+            dataset,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+        payload = build_readonly_inquiry_eval_run(
+            dataset,
+            report,
+            run_identity=_identity(dataset),
+            generated_at="2027-01-01T18:00:00+08:00",
+        )
+
+        self.assertEqual(
+            payload["schema_version"],
+            EVAL_RUN_SCHEMA_VERSION_V2,
+        )
+        verify_readonly_inquiry_eval_run(payload)
+
     def test_real_mode_on_unsigned_dataset_is_blocked(self):
         dataset = load_readonly_inquiry_eval_dataset(
             GOLDEN / PHASE1_DATASET
@@ -468,7 +796,7 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
             cost_authorization={
                 "confirmed_at": "2026-12-28T18:00:00+08:00",
                 "confirmed_by": "test",
-                "cost_limit_micro_usd": 100_000,
+                "cost_limit_micro_cny": 100_000,
             },
         )
 
@@ -505,7 +833,7 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
             authorization = {
                 "confirmed_at": "2026-12-28T18:00:00+08:00",
                 "confirmed_by": "Francis",
-                "cost_limit_micro_usd": 100_000,
+                "cost_limit_micro_cny": 100_000,
             }
             no_cost = evaluate_readonly_inquiry_cases(
                 dataset,
@@ -573,7 +901,7 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
                     provider_backed=False,
                     provider_attempt_count=0,
                     model_call_count=0,
-                    provider_cost_micro_usd=0,
+                    provider_cost_micro_cny=0,
                 )
 
             report = evaluate_readonly_inquiry_cases(
@@ -585,7 +913,7 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
                         "2026-12-29T17:55:45+08:00"
                     ),
                     "confirmed_by": "Francis",
-                    "cost_limit_micro_usd": 2_000_000,
+                    "cost_limit_micro_cny": 2_000_000,
                 },
             )
 
@@ -612,7 +940,7 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
                         "2026-12-28T18:00:00+08:00"
                     ),
                     "confirmed_by": "Francis",
-                    "cost_limit_micro_usd": 1,
+                    "cost_limit_micro_cny": 1,
                 },
             )
             self.assertEqual(over_budget.release_gate_status, "FAIL")
@@ -640,7 +968,7 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
                             "2026-12-28T18:00:00+08:00"
                         ),
                         "confirmed_by": "Francis",
-                        "cost_limit_micro_usd": 100_000,
+                        "cost_limit_micro_cny": 100_000,
                     },
                 )
             )
@@ -730,6 +1058,165 @@ class ReadonlyInquiryGateTests(unittest.TestCase):
 
 
 class ReadonlyInquiryEvalRunTests(unittest.TestCase):
+    def test_committed_v020_deterministic_baseline_is_verifiable(
+        self,
+    ):
+        payload = json.loads(
+            (
+                ROOT
+                / "data"
+                / "eval"
+                / (
+                    "readonly-inquiry-v020-"
+                    "deterministic-20270101"
+                )
+                / "eval-run.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        verify_readonly_inquiry_eval_run(payload)
+        self.assertEqual(
+            payload["schema_version"],
+            EVAL_RUN_SCHEMA_VERSION_V2,
+        )
+        self.assertEqual(
+            payload["dataset"]["version"],
+            PHASE3_DATASET_V020_DRAFT,
+        )
+        self.assertEqual(payload["hard_gate_status"], "PASS")
+        self.assertEqual(
+            payload["release_gate_status"],
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertEqual(
+            payload["answer_mode_contract_version"],
+            "policy-answer-routing-v1",
+        )
+        self.assertEqual(
+            payload["metrics"][
+                "deterministic_provider_attempt_count"
+            ],
+            0,
+        )
+
+    def test_committed_v030_contract_baseline_is_verifiable(
+        self,
+    ):
+        payload = json.loads(
+            (
+                ROOT
+                / "data"
+                / "eval"
+                / "readonly-inquiry-v030-contract-20270101"
+                / "eval-run.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        verify_readonly_inquiry_eval_run(payload)
+        self.assertEqual(
+            payload["schema_version"],
+            EVAL_RUN_SCHEMA_VERSION_V2,
+        )
+        self.assertEqual(
+            payload["dataset"]["version"],
+            PHASE3_DATASET_V030_DRAFT,
+        )
+        self.assertEqual(payload["hard_gate_status"], "PASS")
+        self.assertEqual(
+            payload["release_gate_status"],
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertEqual(
+            payload["metrics"][
+                "answer_mode_llm_assisted_case_count"
+            ],
+            11,
+        )
+        self.assertEqual(
+            payload["metrics"][
+                "llm_assisted_provider_backed_count"
+            ],
+            11,
+        )
+        self.assertEqual(
+            payload["metrics"][
+                "deterministic_provider_attempt_count"
+            ],
+            0,
+        )
+
+    def test_committed_v031_contract_baseline_is_verifiable(
+        self,
+    ):
+        payload = json.loads(
+            (
+                ROOT
+                / "data"
+                / "eval"
+                / "readonly-inquiry-v031-contract-20270101"
+                / "eval-run.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        verify_readonly_inquiry_eval_run(payload)
+        self.assertEqual(
+            payload["dataset"]["version"],
+            PHASE3_DATASET_V031_DRAFT,
+        )
+        self.assertEqual(payload["hard_gate_status"], "PASS")
+        self.assertEqual(
+            payload["release_gate_status"],
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertEqual(
+            payload["metrics"][
+                "answer_mode_llm_assisted_case_count"
+            ],
+            11,
+        )
+        self.assertEqual(
+            payload["metrics"][
+                "deterministic_provider_attempt_count"
+            ],
+            0,
+        )
+
+    def test_committed_v032_contract_baseline_is_verifiable(
+        self,
+    ):
+        payload = json.loads(
+            (
+                ROOT
+                / "data"
+                / "eval"
+                / "readonly-inquiry-v032-contract-20270101"
+                / "eval-run.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        verify_readonly_inquiry_eval_run(payload)
+        self.assertEqual(
+            payload["dataset"]["version"],
+            PHASE3_DATASET_V032_DRAFT,
+        )
+        self.assertEqual(payload["hard_gate_status"], "PASS")
+        self.assertEqual(
+            payload["release_gate_status"],
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertEqual(
+            payload["metrics"][
+                "answer_mode_llm_assisted_case_count"
+            ],
+            11,
+        )
+        self.assertEqual(
+            payload["metrics"][
+                "deterministic_provider_attempt_count"
+            ],
+            0,
+        )
+
     def test_eval_run_is_immutable_verifiable_and_contains_no_prompt(self):
         dataset = load_readonly_inquiry_eval_dataset(
             GOLDEN / PHASE3_DATASET
@@ -831,7 +1318,7 @@ class ReadonlyInquiryEvalRunTests(unittest.TestCase):
             authorization = {
                 "confirmed_at": "2026-12-28T18:00:00+08:00",
                 "confirmed_by": "Francis",
-                "cost_limit_micro_usd": 100_000,
+                "cost_limit_micro_cny": 100_000,
             }
             report = evaluate_readonly_inquiry_cases(
                 dataset,
@@ -851,6 +1338,93 @@ class ReadonlyInquiryEvalRunTests(unittest.TestCase):
         self.assertEqual(payload["gate_status"], "PASS")
         self.assertEqual(payload["hard_gate_status"], "PASS")
         self.assertTrue(payload["authoritative_quality"])
+
+    def test_legacy_usd_eval_run_verifies_without_rewriting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = _signed_copy(Path(directory))
+            outcomes = _real_outcomes(dataset)
+            answerable_ids = [
+                case["case_id"]
+                for case in dataset.cases
+                if case["expected"]["human_answerable"]
+            ]
+            legacy_costs = {
+                answerable_ids[0]: 25,
+                answerable_ids[1]: 3,
+            }
+            outcomes = {
+                case_id: replace(
+                    outcome,
+                    provider_cost_micro_cny=(
+                        legacy_usd_micro_to_cny_micro(
+                            legacy_costs.get(case_id, 0)
+                        )
+                    ),
+                )
+                for case_id, outcome in outcomes.items()
+            }
+            authorization = {
+                "confirmed_at": "2026-12-28T18:00:00+08:00",
+                "confirmed_by": "Francis",
+                "cost_limit_micro_cny": (
+                    legacy_usd_micro_to_cny_micro(20_000)
+                ),
+            }
+            report = evaluate_readonly_inquiry_cases(
+                dataset,
+                outcomes,
+                execution_mode="REAL_MODEL",
+                cost_authorization=authorization,
+            )
+            payload = build_readonly_inquiry_eval_run(
+                dataset,
+                report,
+                run_identity=_identity(dataset),
+                generated_at="2026-12-28T18:00:00+08:00",
+                cost_authorization=authorization,
+            )
+
+        legacy_payload = json.loads(json.dumps(payload))
+        legacy_payload.pop("result_sha256")
+        legacy_payload.pop("eval_run_id")
+        for row in legacy_payload["case_results"]:
+            outcome = row["outcome"]
+            outcome["provider_cost_micro_usd"] = legacy_costs.get(
+                row["case_id"], 0
+            )
+            outcome.pop("provider_cost_micro_cny")
+        legacy_payload["metrics"]["average_provider_cost_micro_usd"] = (
+            sum(legacy_costs.values())
+            / len(legacy_payload["case_results"])
+        )
+        legacy_payload["metrics"]["max_provider_cost_micro_usd"] = max(
+            legacy_costs.values()
+        )
+        legacy_payload["metrics"]["provider_cost_total_micro_usd"] = sum(
+            legacy_costs.values()
+        )
+        for key in (
+            "average_provider_cost_micro_cny",
+            "max_provider_cost_micro_cny",
+            "provider_cost_total_micro_cny",
+        ):
+            legacy_payload["metrics"].pop(key)
+        legacy_payload["cost_authorization"] = {
+            "confirmed_at": authorization["confirmed_at"],
+            "confirmed_by": authorization["confirmed_by"],
+            "cost_limit_micro_usd": 20_000,
+        }
+        legacy_payload = finalize_eval_run(legacy_payload)
+
+        verify_eval_run(legacy_payload)
+        # 25 × 6.82 = 170.5，按迁移 SQL 的 ROUND_HALF_UP 应为 171。
+        legacy_outcome = next(
+            row["outcome"]
+            for row in legacy_payload["case_results"]
+            if row["case_id"] == answerable_ids[0]
+        )
+        parsed = parse_readonly_inquiry_outcome(legacy_outcome)
+        self.assertEqual(parsed.provider_cost_micro_cny, 171)
 
     def test_tampered_metrics_or_gate_are_rejected(self):
         dataset = load_readonly_inquiry_eval_dataset(

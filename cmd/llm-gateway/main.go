@@ -307,23 +307,23 @@ func loadBudgetPolicy() llmgw.BudgetPolicy {
 		timezone != "Asia/Shanghai" {
 		log.Fatalf("BUDGET_TIMEZONE 无效: %v", err)
 	}
-	defaultFree := int64(300000)
+	defaultFree := int64(3_000_000)
 	if raw := strings.TrimSpace(
-		os.Getenv("DEFAULT_FREE_ACCOUNT_BUDGET_MICRO_USD"),
+		os.Getenv("DEFAULT_FREE_ACCOUNT_BUDGET_MICRO_CNY"),
 	); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || parsed < 0 {
-			log.Fatal("DEFAULT_FREE_ACCOUNT_BUDGET_MICRO_USD 必须是非负整数")
+			log.Fatal("DEFAULT_FREE_ACCOUNT_BUDGET_MICRO_CNY 必须是非负整数")
 		}
 		defaultFree = parsed
 	}
 	var globalLimit int64
 	if raw := strings.TrimSpace(
-		os.Getenv("GLOBAL_DAILY_BUDGET_MICRO_USD"),
+		os.Getenv("GLOBAL_DAILY_BUDGET_MICRO_CNY"),
 	); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || parsed <= 0 {
-			log.Fatal("GLOBAL_DAILY_BUDGET_MICRO_USD 必须是正整数")
+			log.Fatal("GLOBAL_DAILY_BUDGET_MICRO_CNY 必须是正整数")
 		}
 		globalLimit = parsed
 	}
@@ -334,7 +334,7 @@ func loadBudgetPolicy() llmgw.BudgetPolicy {
 	)
 	if appEnv == "production" || appEnv == "staging" {
 		if globalLimit <= 0 {
-			log.Fatal("正式和预发环境必须配置 GLOBAL_DAILY_BUDGET_MICRO_USD")
+			log.Fatal("正式和预发环境必须配置 GLOBAL_DAILY_BUDGET_MICRO_CNY")
 		}
 		if unlimitedLocal {
 			log.Fatal("正式和预发环境禁止 GLOBAL_BUDGET_UNLIMITED_LOCAL")
@@ -344,9 +344,9 @@ func loadBudgetPolicy() llmgw.BudgetPolicy {
 		unlimitedLocal = true
 	}
 	return llmgw.BudgetPolicy{
-		GlobalDailyLimitMicroUSD:   globalLimit,
+		GlobalDailyLimitMicroCNY:   globalLimit,
 		BillingTimezone:            timezone,
-		DefaultFreeAccountMicroUSD: defaultFree,
+		DefaultFreeAccountMicroCNY: defaultFree,
 		UnlimitedLocal:             unlimitedLocal,
 	}
 }

@@ -598,7 +598,8 @@ func TestGetRunReturnsPolicyAnswerThroughHTTP(t *testing.T) {
 				Limitations: []string{
 					"以上仅说明招生章程要求，不代表判断个人是否符合报考条件。",
 				},
-				Answer: "色弱考生不得报考医学类专业。",
+				Answer:     "色弱考生不得报考医学类专业。",
+				AnswerMode: "DETERMINISTIC",
 			},
 		},
 	}
@@ -630,7 +631,8 @@ func TestGetRunReturnsPolicyAnswerThroughHTTP(t *testing.T) {
 		t.Fatalf("policyAnswer = %#v", got["policyAnswer"])
 	}
 	if answer["status"] != "ANSWERED" ||
-		answer["effectiveMode"] != "POLICY_QA" {
+		answer["effectiveMode"] != "POLICY_QA" ||
+		answer["answerMode"] != "DETERMINISTIC" {
 		t.Fatalf("policyAnswer = %#v", answer)
 	}
 	blocks, _ := answer["blocks"].([]any)
@@ -766,8 +768,9 @@ func TestGetRunReturnsMixedReportExplanationThroughHTTP(t *testing.T) {
 						Text: "当前报告显示该专业组属于冲档。",
 					},
 					{
-						Kind: "POLICY_EXPLANATION",
-						Text: "招生章程暂未找到直接相关条款。",
+						Kind:       "POLICY_EXPLANATION",
+						Text:       "招生章程暂未找到直接相关条款。",
+						AnswerMode: "DETERMINISTIC",
 					},
 				},
 				Answer: "当前报告显示该专业组属于冲档。",
@@ -813,7 +816,8 @@ func TestGetRunReturnsMixedReportExplanationThroughHTTP(t *testing.T) {
 	first, _ := blocks[0].(map[string]any)
 	second, _ := blocks[1].(map[string]any)
 	if first["kind"] != "REPORT_EXPLANATION" ||
-		second["kind"] != "POLICY_EXPLANATION" {
+		second["kind"] != "POLICY_EXPLANATION" ||
+		second["answerMode"] != "DETERMINISTIC" {
 		t.Fatalf("blocks = %#v", blocks)
 	}
 }

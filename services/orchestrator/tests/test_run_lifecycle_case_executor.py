@@ -333,6 +333,7 @@ class RunLifecycleCaseExecutorTests(RunLifecyclePostgresTest):
             self.dsn,
             auto_profile=False,
             worker_owner=worker_owner,
+            worker_principal_id=f"eval:{case['case_id']}",
             algo_client=algo_client,
             report_narrative_writer=ScriptedReportNarrativeWriter(
                 case["scripted_model_responses"]
@@ -413,6 +414,7 @@ class RunLifecycleCaseExecutorTests(RunLifecyclePostgresTest):
             self.dsn,
             auto_profile=False,
             worker_owner="worker-e2e-eval",
+            worker_principal_id=f"eval:{case['case_id']}",
             algo_client=FakeAlgoClient(),
             report_narrative_writer=ScriptedReportNarrativeWriter(
                 case["scripted_model_responses"]

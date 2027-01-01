@@ -2,9 +2,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v0.1 |
+| 版本 | v0.2 |
 | 状态 | 已实施；自动验证与完整压测通过，待最终人工验收 |
-| 上游 | [PRD v1.3 FR-20/FR-21/FR-22](../prd.md)、[上线与求职路线图 R04](../production-and-agent-career-roadmap.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0127](../adr/0127-hide-internal-degradation-state-from-users.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md)、[ADR-0138](../adr/0138-layered-budgets-and-runtime-resilience.md) |
+| 上游 | [PRD v1.3 FR-20/FR-21/FR-22](../prd.md)、[上线与求职路线图 R04](../production-and-agent-career-roadmap.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0127](../adr/0127-hide-internal-degradation-state-from-users.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md)、[ADR-0138](../adr/0138-layered-budgets-and-runtime-resilience.md)、[ADR-0139](../adr/0139-cny-micro-as-llm-accounting-unit.md) |
 | 关联 | GitHub issue #174、实现票 #175–#178、[LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Runtime Observability Contract](./runtime-observability.md)、[Security and Retention Contract](./security-retention-contract.md) |
 
 ## 1. 目标与边界
@@ -82,6 +82,20 @@
 11. **用户界面不暴露内部实现。** 用户看到可理解的额度状态和恢复方式；不展示
     provider、模型价格、预算作用域、内部原因码或路由细节。
 
+### 2.3 费用与价格口径
+
+- 全系统唯一费用记账单位为 `CNY_MICRO`，`1 CNY = 1,000,000 CNY_MICRO`；
+  账本、账号额度、全站日预算、API 和管理后台都不再混用美元金额。
+- DeepSeek 国内 API 按人民币报价，当前价格表采用官方高峰时段、缓存未命中价格：
+  `deepseek-v4-pro` 输入 `¥9/百万 tokens`、输出 `¥27/百万 tokens`；
+  `deepseek-flash` 输入 `¥2/百万 tokens`、输出 `¥8/百万 tokens`。
+- 迁移 `165_llm_accounting_currency_cny.sql` 对切换前的本地账本按
+  `6.82 CNY/USD`、`ROUND_HALF_UP` 一次性换算，并在
+  `llm_currency_migration_audit` 保留审计记录。这是历史数据迁移口径，不是实时
+  汇率换算机制。
+- 已签核的历史 golden、基线和开发日志保持原样；读取端口只在内存中兼容旧
+  `*_micro_usd` 字段并映射为 CNY，不改写历史证据。新生成数据统一写 CNY。
+
 ## 3. 用户账号额度
 
 ### 3.1 初始免费额度和商业化形态
@@ -89,19 +103,19 @@
 ```text
 AccountQuota
   principal_id
-  currency_unit: USD_MICRO
-  eligible_granted_micro_usd: int64
-  reserved_micro_usd: int64
-  settled_micro_usd: int64
-  pending_reconciliation_micro_usd: int64
-  available_micro_usd =
-    eligible_granted_micro_usd - reserved_micro_usd - settled_micro_usd
+  currency_unit: CNY_MICRO
+  eligible_granted_micro_cny: int64
+  reserved_micro_cny: int64
+  settled_micro_cny: int64
+  pending_reconciliation_micro_cny: int64
+  available_micro_cny =
+    eligible_granted_micro_cny - reserved_micro_cny - settled_micro_cny
   status: ACTIVE | BUDGET_OVERRUN
 ```
 
-- 用户额度统一使用整数 `USD_MICRO`，不接受浮点金额；
+- 用户额度统一使用整数 `CNY_MICRO`，不接受浮点金额；
 - 默认赠送金额由部署配置提供。本版本初始示例为
-  `DEFAULT_FREE_ACCOUNT_BUDGET_MICRO_USD=300000`，即 `$0.30`，实施后应按真实
+  `DEFAULT_FREE_ACCOUNT_BUDGET_MICRO_CNY=3000000`，即 `¥3.00`；实施后应按真实
   使用成本校准，不作为永久商业定价；
 - 初始免费额度是一次性授予，不按日或按月自动重置；
 - 后续套餐周期额度、预付余额和支付回调继续使用同一授予账本与预算预留接口，
@@ -116,7 +130,7 @@ AccountQuota
 AccountQuotaGrant
   grant_id
   principal_id
-  amount_micro_usd: int64             # 必须 > 0
+  amount_micro_cny: int64             # 必须 > 0
   source: INITIAL_FREE | ADMIN_GRANT
   idempotency_key
   expires_at: timestamp | null
@@ -135,7 +149,7 @@ AccountQuotaGrant
   设计带审计的负向调整；
 - 授予可以带可选 `expires_at`。新预留按最早过期优先分配可用授予，并记录该次
   预占归属的授予；已在有效期内预占的调用在授予过期后仍可完成结算和对账。
-  `eligible_granted_micro_usd` 只统计尚未过期的授予，`reserved_micro_usd` 包含
+  `eligible_granted_micro_cny` 只统计尚未过期的授予，`reserved_micro_cny` 包含
   有效预留和待对账预留；
 - 新账号注册完成后，通过幂等命令初始化额度；命令失败时账号仍可登录，但在额度
   成功初始化前不能调用模型。部署功能时对现有 `ACTIVE` 用户执行一次可重入的
@@ -172,10 +186,10 @@ LLM Gateway 独占预算账本写入，不形成环。Orchestrator 不新增额�
 
 每次新的模型 logical call 使用同一份保守逻辑预占金额同时占用：
 
-1. 用户账号的 `available_micro_usd`；
-2. 全站当前计费周期的 `remaining_micro_usd`。
+1. 用户账号的 `available_micro_cny`；
+2. 全站当前计费周期的 `remaining_micro_cny`。
 
-账号和全站只按 `USD_MICRO` 记账；token 继续作为 usage 计量和排障字段，不再形成
+账号和全站只按 `CNY_MICRO` 记账；token 继续作为 usage 计量和排障字段，不再形成
 独立 session token 上限。逻辑预占沿用现有公式，包含主模型、全部允许备用模型和
 最大 provider attempt 数；因此备用模型与重试不会突破任何一层预留。每次 logical
 call 仍保存 session、run、实际 token 和费用，用于使用量聚合与审计。
@@ -218,19 +232,20 @@ PlatformDailyBudget
   budget_period_start: timestamp with time zone
   budget_period_end: timestamp with time zone
   timezone: string
-  limit_micro_usd: int64
-  reserved_micro_usd: int64
-  settled_micro_usd: int64
+  limit_micro_cny: int64
+  reserved_micro_cny: int64
+  settled_micro_cny: int64
   status: ACTIVE | HARD_LIMIT_REACHED | BUDGET_OVERRUN
 ```
 
 - 默认计费时区为 `Asia/Shanghai`，周期为当地自然日；
 - 每次预占在 logical call 上固化 `budget_period_start`。跨日结算和迟到对账仍
   写入原周期，不能把费用移动到新的一天；
-- `reserved_micro_usd + settled_micro_usd` 不得超过 `limit_micro_usd`；达到上限
+- `reserved_micro_cny + settled_micro_cny` 不得超过 `limit_micro_cny`；达到上限
   后所有新 provider attempt 返回 `GLOBAL_BUDGET_EXCEEDED`；
 - 已在途调用可以完成结算，新上限调整不追溯撤销已发生的预占或结算；
-- 部署配置必须显式给出正数 `GLOBAL_DAILY_BUDGET_MICRO_USD`；正式和预发环境
+- 部署配置必须显式给出正数 `GLOBAL_DAILY_BUDGET_MICRO_CNY`（当前示例为
+  `10000000`，即 `¥10.00`）；正式和预发环境
   缺少该配置时启动失败。只有 `APP_ENV=local/test` 可以在显式设置
   `GLOBAL_BUDGET_UNLIMITED_LOCAL=true` 时关闭本地上限，不能通过默认值静默关闭，
   正式和预发环境必须拒绝该开关；
@@ -371,7 +386,7 @@ GET /v1/account/quota
 - 是否已耗尽；
 - 下次可恢复方式；本版本只有管理员增额，不宣称自动重置。
 
-前端在账号页展示“AI 服务额度”，不在用户页面展示 `USD_MICRO`、provider、
+前端在账号页展示“AI 服务额度”，不在用户页面展示 `CNY_MICRO`、provider、
 模型费用、预算锁或内部原因码。额度耗尽时使用清晰、可执行的提示，例如：
 
 > AI 服务额度已用完。当前不能发起新的智能问答，请联系管理员增加额度后继续使用；历史报告仍可查看。
@@ -405,7 +420,7 @@ GET  /v1/admin/provider-circuits
 - 当前全站日上限、紧急停止状态及最近修改审计；
 - 熔断器状态和最近恢复事件摘要。
 
-额度增额请求至少包含 `amount_micro_usd`、`reason`、`idempotency_key` 和可选
+额度增额请求至少包含 `amount_micro_cny`、`reason`、`idempotency_key` 和可选
 `expires_at`。金额必须为正整数；原因不能为空；请求必须有稳定幂等语义。
 
 ## 9. 可观测性
@@ -501,7 +516,7 @@ GET  /v1/admin/provider-circuits
 - [ ] 新账号只获得一次配置化初始免费额度；重复初始化、登录、创建 session 和服务
   重启均不重复赠送；
 - [ ] 同一用户创建多个 session 共享账号额度；不同用户额度隔离；账号仍有可用
-  额度时，同一 session 的后续合法调用不受旧 50K token／$0.15 硬上限阻断；
+  额度时，同一 session 的后续合法调用不受旧 50K token／session 成本记录阻断；
 - [ ] 管理后台可以按账号查询额度、增额并查看流水；重复幂等键不重复增额，同键异体
   返回冲突；
 - [ ] 管理员增额记录操作人、原因、金额、有效期和审计身份；普通员工无权操作；

@@ -74,8 +74,8 @@ func (s *Service) finishLogicalCallSpan(
 		if cost := response.GetCostDetail(); cost != nil {
 			span.SetAttributes(
 				attribute.Int64(
-					"cost_micro_usd",
-					cost.GetActualMicroUsd(),
+					"cost_micro_cny",
+					cost.GetActualMicroCny(),
 				),
 			)
 		}
@@ -251,9 +251,9 @@ func (s *Service) recordProviderCost(
 	role string,
 	modelID string,
 	provider string,
-	costMicroUSD int64,
+	costMicroCNY int64,
 ) {
-	if s.metrics == nil || costMicroUSD <= 0 {
+	if s.metrics == nil || costMicroCNY <= 0 {
 		return
 	}
 	s.metrics.LLMProviderCost(
@@ -261,7 +261,7 @@ func (s *Service) recordProviderCost(
 		role,
 		modelID,
 		provider,
-		costMicroUSD,
+		costMicroCNY,
 	)
 }
 

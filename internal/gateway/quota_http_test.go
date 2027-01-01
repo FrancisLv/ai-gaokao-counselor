@@ -34,12 +34,12 @@ func (f *fakeBudgetControl) EnsurePrincipalBudget(
 	f.selectedPrincipal = req.GetPrincipalId()
 	return &llmgwv1.PrincipalBudgetReply{
 		PrincipalId:             req.GetPrincipalId(),
-		CurrencyUnit:            "USD_MICRO",
-		EligibleGrantedMicroUsd: 300000,
-		AvailableMicroUsd:       299000,
-		SettledMicroUsd:         1000,
+		CurrencyUnit:            "CNY_MICRO",
+		EligibleGrantedMicroCny: 300000,
+		AvailableMicroCny:       299000,
+		SettledMicroCny:         1000,
 		Status:                  "ACTIVE",
-		ReservedMicroUsd:        0,
+		ReservedMicroCny:        0,
 	}, nil
 }
 
@@ -53,7 +53,7 @@ func (f *fakeBudgetControl) ListPrincipalBudgetGrants(
 			{
 				GrantId:         "grant-1",
 				PrincipalId:     req.GetPrincipalId(),
-				AmountMicroUsd:  300000,
+				AmountMicroCny:  300000,
 				Source:          "ADMIN_GRANT",
 				IdempotencyKey:  "grant-key",
 				ActorEmployeeId: "employee-1",
@@ -80,14 +80,14 @@ func (f *fakeBudgetControl) GrantPrincipalBudget(
 	_ ...grpc.CallOption,
 ) (*llmgwv1.PrincipalBudgetReply, error) {
 	f.selectedPrincipal = req.GetPrincipalId()
-	f.grantAmount = req.GetAmountMicroUsd()
+	f.grantAmount = req.GetAmountMicroCny()
 	f.grantEmployee = req.GetActorEmployeeId()
 	return &llmgwv1.PrincipalBudgetReply{
 		PrincipalId:             req.GetPrincipalId(),
-		CurrencyUnit:            "USD_MICRO",
-		EligibleGrantedMicroUsd: 350000,
-		AvailableMicroUsd:       349000,
-		SettledMicroUsd:         1000,
+		CurrencyUnit:            "CNY_MICRO",
+		EligibleGrantedMicroCny: 350000,
+		AvailableMicroCny:       349000,
+		SettledMicroCny:         1000,
 		Status:                  "ACTIVE",
 		Replayed:                false,
 	}, nil
@@ -99,12 +99,12 @@ func (f *fakeBudgetControl) GetPlatformBudget(
 	_ ...grpc.CallOption,
 ) (*llmgwv1.PlatformBudgetReply, error) {
 	return &llmgwv1.PlatformBudgetReply{
-		CurrencyUnit:      "USD_MICRO",
+		CurrencyUnit:      "CNY_MICRO",
 		Timezone:          "Asia/Shanghai",
 		PeriodStart:       timestamppb.New(time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)),
 		PeriodEnd:         timestamppb.New(time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)),
-		LimitMicroUsd:     1000000,
-		RemainingMicroUsd: 900000,
+		LimitMicroCny:     1000000,
+		RemainingMicroCny: 900000,
 		Status:            "ACTIVE",
 	}, nil
 }
@@ -114,15 +114,15 @@ func (f *fakeBudgetControl) UpdatePlatformBudgetLimit(
 	req *llmgwv1.UpdatePlatformBudgetLimitRequest,
 	_ ...grpc.CallOption,
 ) (*llmgwv1.PlatformBudgetReply, error) {
-	f.platformLimit = req.GetLimitMicroUsd()
+	f.platformLimit = req.GetLimitMicroCny()
 	f.platformReason = req.GetReason()
 	return &llmgwv1.PlatformBudgetReply{
-		CurrencyUnit:      "USD_MICRO",
+		CurrencyUnit:      "CNY_MICRO",
 		Timezone:          "Asia/Shanghai",
 		PeriodStart:       timestamppb.New(time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)),
 		PeriodEnd:         timestamppb.New(time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)),
-		LimitMicroUsd:     req.GetLimitMicroUsd(),
-		RemainingMicroUsd: req.GetLimitMicroUsd(),
+		LimitMicroCny:     req.GetLimitMicroCny(),
+		RemainingMicroCny: req.GetLimitMicroCny(),
 		Status:            "ACTIVE",
 	}, nil
 }
@@ -138,8 +138,8 @@ func (f *fakeBudgetControl) ListPlatformBudgetLimitAudits(
 				AuditId:               "platform-audit-1",
 				IdempotencyKey:        "platform-key",
 				PeriodStart:           timestamppb.New(time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)),
-				PreviousLimitMicroUsd: 900000,
-				NewLimitMicroUsd:      1000000,
+				PreviousLimitMicroCny: 900000,
+				NewLimitMicroCny:      1000000,
 				ActorEmployeeId:       "employee-1",
 				Reason:                "活动容量调整",
 				CreatedAt:             timestamppb.New(time.Date(2027, 1, 1, 2, 0, 0, 0, time.UTC)),
@@ -284,7 +284,7 @@ func TestUserQuotaHTTPUsesAuthenticatedAccountAndHidesInternalCost(t *testing.T)
 	if budget.selectedPrincipal != "account-1" {
 		t.Fatalf("budget principal = %q", budget.selectedPrincipal)
 	}
-	if strings.Contains(string(payload), "micro_usd") ||
+	if strings.Contains(string(payload), "micro_cny") ||
 		strings.Contains(string(payload), "300000") {
 		t.Fatalf("用户额度接口泄漏内部成本: %s", payload)
 	}
@@ -292,7 +292,7 @@ func TestUserQuotaHTTPUsesAuthenticatedAccountAndHidesInternalCost(t *testing.T)
 	if err := json.Unmarshal(payload, &view); err != nil {
 		t.Fatal(err)
 	}
-	if view["currency"] != "USD" ||
+	if view["currency"] != "CNY" ||
 		view["total_amount"] != "0.30" ||
 		view["used_amount"] != "0.001" ||
 		view["remaining_amount"] != "0.299" {
@@ -300,7 +300,7 @@ func TestUserQuotaHTTPUsesAuthenticatedAccountAndHidesInternalCost(t *testing.T)
 	}
 }
 
-func TestFormatUSDMicroAmount(t *testing.T) {
+func TestFormatCNYMicroAmount(t *testing.T) {
 	cases := map[int64]string{
 		0:       "0.00",
 		1:       "0.000001",
@@ -309,9 +309,9 @@ func TestFormatUSDMicroAmount(t *testing.T) {
 		1000000: "1.00",
 		1234567: "1.234567",
 	}
-	for microUSD, expected := range cases {
-		if actual := formatUSDMicroAmount(microUSD); actual != expected {
-			t.Fatalf("formatUSDMicroAmount(%d) = %q, want %q", microUSD, actual, expected)
+	for microCNY, expected := range cases {
+		if actual := formatCNYMicroAmount(microCNY); actual != expected {
+			t.Fatalf("formatCNYMicroAmount(%d) = %q, want %q", microCNY, actual, expected)
 		}
 	}
 }
@@ -322,7 +322,7 @@ func TestAdminQuotaGrantRequiresRoleAndCSRF(t *testing.T) {
 	request, err := http.NewRequest(
 		http.MethodPost,
 		ts.URL+"/v1/admin/account-quotas/account-1:grant",
-		strings.NewReader(`{"amount_micro_usd":50000,"reason":"演示","idempotency_key":"grant-1"}`),
+		strings.NewReader(`{"amount_micro_cny":50000,"reason":"演示","idempotency_key":"grant-1"}`),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -341,7 +341,7 @@ func TestAdminQuotaGrantRequiresRoleAndCSRF(t *testing.T) {
 	request, err = http.NewRequest(
 		http.MethodPost,
 		ts.URL+"/v1/admin/account-quotas/account-1:grant",
-		strings.NewReader(`{"amount_micro_usd":50000,"reason":"演示","idempotency_key":"grant-1"}`),
+		strings.NewReader(`{"amount_micro_cny":50000,"reason":"演示","idempotency_key":"grant-1"}`),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -365,7 +365,7 @@ func TestAdminQuotaGrantRequiresRoleAndCSRF(t *testing.T) {
 	if err := json.Unmarshal(payload, &view); err != nil {
 		t.Fatal(err)
 	}
-	if view["available_micro_usd"].(float64) != 349000 {
+	if view["available_micro_cny"].(float64) != 349000 {
 		t.Fatalf("管理端返回值 = %v", view)
 	}
 }
@@ -451,7 +451,7 @@ func TestAdminQuotaAuditAndCircuitEndpoints(t *testing.T) {
 		http.MethodPost,
 		ts.URL+"/v1/admin/platform-budget:update",
 		strings.NewReader(`{
-			"limit_micro_usd": 1200000,
+			"limit_micro_cny": 1200000,
 			"reason": "活动容量调整",
 			"idempotency_key": "platform-limit-1"
 		}`),

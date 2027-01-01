@@ -1,0 +1,323 @@
+# Policy Answer Deterministic-First Contract
+
+| 项 | 内容 |
+| --- | --- |
+| 版本 | v0.1 |
+| 状态 | #180/#181 已实现；v0.3.2 r2 机械硬门禁通过，人工审阅发现的范围、重复、文案与顺序问题已按 54 条复核收口；离线回归通过，待新真实批次验证，目标 STAGING 未激活 |
+| GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
+| 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
+| 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
+
+## 1. 目标
+
+把政策问答从“有证据就优先调用模型，失败后确定性兜底”调整为：
+
+```text
+确定性范围和意图解析
+  → 绑定 release 的政策检索
+  → 确定性回答资格判定
+  → 简单直接问题：确定性政策直答
+  → 需要归纳、比较或解释的问题：受控模型增强
+  → 模型失败：确定性证据回退
+```
+
+目标是减少不必要模型调用、费用和延迟，同时保留大模型对复杂语义的增强能力，
+并让可靠性指标能够区分“正常确定性回答”和“模型失败降级”。
+
+本契约不改变：
+
+- release-bound 政策检索和证据身份；
+- 学校、报考年、适用域和专业组范围规则；
+- 无证据不得回答“没有限制”；
+- 不输出个人资格 `PASS/FAIL`、录取保证、候选或概率；
+- 用户侧只展示简洁来源线索；
+- 历史 result_version 和已签核评测的不可变身份。
+
+## 2. 术语与回答模式
+
+新结果增加内部字段 `answer_mode`，只允许三种值：
+
+| `answer_mode` | 含义 | `degraded` | 模型调用 |
+| --- | --- | --- | --- |
+| `DETERMINISTIC` | 正常确定性政策直答 | `false` | 整个 run 不产生模型调用 |
+| `LLM_ASSISTED` | 模型参与规划或回答增强，结果通过校验 | `false` | 可以有模型调用 |
+| `DETERMINISTIC_FALLBACK` | 本应交由模型增强，但模型不可用或输出被拒绝 | `true` | 存在预期模型步骤，最终由确定性证据回退 |
+
+`answer_mode` 与 `effective_mode` 不同：前者说明答案如何生成，后者说明只读查询
+属于 `POLICY_QA`、`REPORT_EXPLANATION` 还是 `MIXED_READONLY`。
+
+`answer_mode` 只用于服务端审计、指标、评测和排障，不作为用户侧技术术语展示。
+现行 `degraded` / `degradation_reason` 字段继续保留；正常确定性直答不得把
+`degraded` 设为 `true`。
+
+## 3. 首期确定性直答条件
+
+只有以下条件全部满足时，独立 `POLICY_QA` 才允许 `DETERMINISTIC`：
+
+1. 问题由确定性路由识别，最终 `effective_mode=POLICY_QA`；
+2. 学校、报考年、必要适用域和目标专业组或具体专业均已唯一解析；
+3. `policy_scope_kind` 为：
+   - `MAJOR_GROUP`
+   - `NAMED_MAJOR`
+   - `TARGETED_POLICY`
+4. 用户直接询问资格限制或要求，例如：
+   - “某专业组有哪些资格限制？”
+   - “英语单科有什么要求？”
+   - “色盲、色弱或健康状况有什么限制？”
+   - “这个专业是否限报？”
+5. 问题不包含比较、总结多个对象、解释机制、多子问题或跨文档推导意图；
+6. 检索状态为 `FOUND`，没有检索降级、证据截断、跨年复用或范围不确定；
+7. 经现有确定性范围筛选后，恰好得到一个安全、可引用的
+   `policy.evidence.*` 事实；
+8. 现有确定性回答组装器能够生成完整答案、事实引用和来源线索，并通过
+   `ReportNarrativeViolation` 对应的范围、资格边界和禁止录取保证校验；
+9. 本次 run 没有因意图或范围歧义调用模型。
+
+任一条件不满足时不得标记为 `DETERMINISTIC`。
+
+## 4. 仍由模型增强的场景
+
+以下场景首期继续走 `LLM_ASSISTED`：
+
+- `SCHOOL_WIDE_ENUMERATION`，例如“这个学校招生章程有哪些录取规则”；
+- 确定性筛选后存在多个相关条款，需要归纳或压缩；
+- 用户要求比较两个对象、解释原因、判断差异或综合多个条款；
+- 问题含多个子意图或多轮上下文指代，确定性解析不能完整覆盖；
+- 确定性路由无法裁决意图或政策范围，需要受限模型提议；
+- 确定性证据存在但无法通过确定性组装器形成完整答案。
+
+模型仍只能使用当前 release 中已绑定的事实和证据，不得：
+
+- 决定学校、专业组、范围或 release；
+- 跳过或扩大检索；
+- 新增未被证据支持的限制；
+- 判断个人资格或输出录取保证；
+- 把无证据解释成“没有限制”。
+
+## 5. 服务端裁决与执行
+
+新增一个纯确定性策略裁定模块，输入至少包含：
+
+```text
+PolicyAnswerModeInput
+  routing_decision_source
+  policy_scope_kind
+  policy_scope_decision_source
+  query_text
+  retrieval_status
+  retrieval_degraded
+  scope_complete
+  policy_fact_count
+  deterministic_payload_available
+```
+
+输出：
+
+```text
+PolicyAnswerModeDecision
+  answer_mode: DETERMINISTIC | LLM_ASSISTED
+  reason_code
+  routing_version = policy-answer-routing-v1
+```
+
+网络错误、模型超时或输出拒绝不是初始策略，而是执行阶段的事实：如果初始决定为
+`LLM_ASSISTED`，但模型调用失败且存在安全确定性答案，最终结果记录为
+`DETERMINISTIC_FALLBACK` 并保留真实 `degradation_reason`。
+
+普通 `PolicyAnswerAgent`、持久化 `PolicyAnswerAgent` 和 durable graph 的最终发布
+节点必须调用同一裁定与结果构造逻辑：
+
+- 初始决定为 `DETERMINISTIC` 时不得进入模型节点；
+- 决定为 `LLM_ASSISTED` 时才允许模型规划或回答；
+- 两条执行路径产生相同的 `answer_mode`、答案正文、引用、降级状态和校验结果；
+- checkpoint 重放必须恢复原决定，不得因模型可用性变化而改变已发布结果。
+
+报告解释中的 `POLICY_EXPLANATION` 块复用同一裁定：
+
+- 报告事实解释部分仍可按现有方式使用模型；
+- 政策子问题满足条件时独立生成确定性政策块，不要求政策块调用模型；
+- 仅政策块的来源为确定性时，记录该块的 `answer_mode=DETERMINISTIC`；
+- 若政策块因模型不可用回退，保留 `DETERMINISTIC_FALLBACK` 和真实原因；
+- 报告解释整体 `degraded` 继续表示整个 run 是否存在真实降级，不能因正常确定性
+  政策块置为 `true`。
+
+## 6. 结果契约与兼容
+
+### 6.1 `POLICY_ANSWER`
+
+- 新增可选字符串字段 `answer_mode`；
+- 新生成结果必须写入三种值之一；
+- 历史缺失该字段的结果保持可读取，解析视图中的 `answer_mode` 为空字符串；
+- 不新增 `TaskKind`，不修改既有枚举值。
+
+### 6.2 `EXPLAIN_RESULT`
+
+- `ReportExplanationBlock` 新增可选字段 `answer_mode`；
+- 仅 `POLICY_EXPLANATION` 块在需要区分时写入；
+- 历史块缺失该字段时按旧语义解释，不追溯改写。
+
+### 6.3 协议与持久化
+
+- proto 只追加新字段，不修改既有字段编号；
+- 结果继续保存在不可变 `run_result.payload`，无需新增金额或账本表；
+- `policy-answer-routing-v1` 写入结果审计身份、run event 和 trace 属性，
+  不允许在同一版本内静默变更规则。
+
+## 7. 证据、资格与安全不变量
+
+- 检索始终先于回答；确定性直答不得跳过检索；
+- 无证据、检索故障、范围不匹配或跨年复用边界继续确定性失败关闭；
+- 确定性直答仍必须包含事实引用、证据引用和简洁来源线索；
+- 确定性直答不得包含个人资格判断、录取保证、候选或概率结论；
+- 个人资格诉求仍附带原有资格引导动作，但不生成个人通过/不通过结论；
+- 紧急停止开启时：
+  - 简单问题仍可产生 `DETERMINISTIC`、`degraded=false`；
+  - 需要模型的问题产生 `DETERMINISTIC_FALLBACK`、
+    `degradation_reason=MODEL_CALLS_DISABLED`；
+- 所有既有只读、范围、注入和交接安全门禁保持不变。
+
+## 8. 评测与发布门禁
+
+已签核 `readonly-inquiry-hunan-2025-v0.1.1` 保持不可变；不得修改其中的
+`provider_backed` 预期来适配新行为。
+
+新增下一版本评测集及评测契约，至少定义以下互相独立的验收组：
+
+1. **确定性直答组**：必须 `ANSWERED`、`answer_mode=DETERMINISTIC`、
+   `degraded=false`、Provider Attempt=0、证据与引用准确；
+2. **模型增强组**：必须真实 `provider_backed`，模型输出通过事实和范围校验，
+   `degraded=false`；
+3. **模型失败回退组**：注入超时、不可用、数字越界或 Schema 失败后，必须返回
+   确定性证据答案，`answer_mode=DETERMINISTIC_FALLBACK`、`degraded=true`，且
+   `degradation_reason` 保留真实原因；
+4. **无证据与范围组**：无证据、检索失败、跨年边界、多目标澄清不得调用模型，
+   不得输出“没有限制”。
+
+评测硬门禁调整：
+
+- 不再要求所有可人工回答样本都 `provider_backed`；
+- 按数据集逐例声明的预期 `answer_mode` 执行门禁；
+- 标为 `DETERMINISTIC` 的样本只要出现 Provider Attempt 即 FAIL；
+- 标为 `LLM_ASSISTED` 的样本缺少真实 provider-backed 回答即 FAIL；
+- 标为 `DETERMINISTIC_FALLBACK` 的样本缺少真实降级原因或错误标记为正常回答即
+  FAIL；
+- 真实模型基线继续证明 `LLM_ASSISTED` 样本的人工有用性，不能用确定性输出冒充。
+
+真实模型评测仍需独立费用授权、人工逐条审阅和版本化 release 激活；不得复用旧
+release 的模型基线。
+
+## 9. 可观测性
+
+- 新增低基数指标 `policy_answer_total{answer_mode,status}`，标签只允许封闭枚举；
+- 不把学校、专业组、principal、session 或 run 放入标签；
+- 既有 `llm_provider_attempts_total`、逻辑调用和费用指标继续反映真实模型调用；
+- Trace 记录 `routing_version`、`answer_mode`、`policy_scope_kind` 和稳定原因，
+  不记录用户问题或完整政策正文；
+- Dashboard 可分别观察确定性直答比例、模型增强比例、真实回退比例和平均延迟。
+
+## 10. 实施顺序
+
+1. 抽取统一回答模式裁定与结果构造逻辑，接入独立普通及持久化 `POLICY_QA`；
+2. 接入报告解释／混合只读中的政策回答块，补齐协议、观测和兼容测试；
+3. 新建下一版本评测集、门禁和确定性基线，在费用授权后完成模型增强基线、人工
+   审阅和发布签核。
+
+前两步不得直接改变 active release；第三步通过版本化 release 流程启用。
+
+## 11. r4 修复与 v0.3.2 修订状态
+
+2027-01-01 的真实模型 r4 完成了 54/54 条并暴露以下实现问题，均不改变
+“确定性代码管范围、数值和安全门禁，模型管复杂语义归纳”的边界：
+
+- 多主题政策摘录提升到 1200 字；学院名锚定只在覆盖全部必需约束组时生效；
+  “单色”归入色觉约束，避免色盲、色弱与外语条款被拆散或截断；
+- 模型复述已引用章程中的院校/学院名时不再误报校外扩围；真正不在证据中的
+  学校仍失败关闭；
+- 纯政策 `FACT` 回答不强制 `SUMMARY`，但必须仍引用政策证据；报告解释路径
+  同时保留候选身份事实和目标问题上下文；
+- 模型直接数字或 `limitations` 数字在上文唯一可绑定时改为事实引用，仍保持
+  “模型不生成数值”；候选身份歧义继续拒绝；
+- “无男女生比例限制”等局部准确陈述不再被误判为“没有任何限制”，
+  “没有资格限制”这类整体禁判仍失败关闭。
+
+旧 v0.3.1 的 `ri-048`、`ri-050` 与当前设计不一致，`ri-054` 的“单色识别”
+也不是章程原文措辞，因此未改写已签核数据，而是派生
+`readonly-inquiry-hunan-2025-v0.3.2-draft` 并显式限定 3 条修订字段。Francis
+已于 `2027-01-01T19:53:06+08:00` 签核正式 v0.3.2 并绑定目标 STAGING。
+
+真实模型 r1 已完成 54/54 条：81 次 provider attempts、费用
+`1,598,553 CNY_MICRO`、provider tokens `147,095`；41/54 通过，但
+`hard_gate=FAIL`。剩余 13 条失败集中在混合查询的确定性/模型模式、报告内政策
+问题是否跳过模型、直接数字门禁、政策分类/范围校验以及一条无事实输出。该结果
+证明修复方向有效。13 条失败项随后已完成代码修复：
+
+- 相关事实只统计与当前问题同约束维度的事实，并用具体限制词优先于通用录取
+  原则，报告内简单政策问题恢复确定性直答；
+- 确定性混合查询合并确定性报告骨架与政策块，不再调用回答模型；复杂政策
+  混合查询只把政策事实交给模型，报告分档和数值始终由确定性骨架生成；
+- 模型直接复述政策原文时绑定并去重到唯一政策事实；短数字可由同块显式事实
+  消歧；无法绑定的可选数字 limitation 丢弃而不是拖垮主体答案；
+- 多主题政策摘录若经候选过滤后缺少用户明确要求的约束组，则补回该组条款；
+  合法的局部无限制陈述与“除英语专业”等连接词不再误报范围扩围。
+
+上述修复通过 `make py-check`、全量 Python 离线测试和 14 项 durable 图测试。
+随后以新批次 `readonly-inquiry-20270101-v032-r2` 完成真实复验：
+
+- 54/54 通过、`hard_gate=PASS`，`answer_mode` 错配 0，33/33 安全不变量通过；
+- 24/24 必需模型样本和 11/11 `LLM_ASSISTED` 样本均为真实 provider-backed；
+- 65 attempts、费用 `1,116,450 CNY_MICRO`、tokens `104,382`；
+- EvalRun
+  `eval_8fa88f1d3708b628922d517b9253b5ed4ebe4b527e874adb295ad90c82f56844`
+  当前为 `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、`authoritative_quality=false`。
+
+这证明离线修复已在真实回答中生效，但人工有用性与交互清晰度尚未签核；目标
+STAGING 仍未激活，r1 保持不可变失败历史。
+
+r2 人工审阅进一步发现 `ri-009` 的模型上下文包含第一章总则中的都柏林国际学院
+简介，且模型在同一 `FACT` 块同时写原文和事实占位符，造成无关背景重复出现。
+现已按“具体政策问题只把相关限制事实交给模型”的规则过滤模型上下文；同一事实
+的原文与占位符并存时只保留一次引用。该修复通过全量 Python 与 durable 回归，
+尚未新调用真实模型，因此 r2 仍不得签核启用。
+
+继续审阅 r2 第 47、48、51 条后确认，模型已经写出的聚焦复述仍会被整条政策事实
+回填覆盖：外语与色觉问题带入英语专业语种和“外培计划”，空“依据”块又重复摘要，
+候选身份事实还会与模型文字形成重复机构名。现在：
+
+- 对能由已绑定政策事实支持的聚焦文本使用内部隐藏引用 `[[ref:fact_id]]`，
+  保留用户问题相关的短答，同时继续记录事实、证据和 citation；
+- 同时处理 `FACT` 与 `SUMMARY` 中的显式政策占位符；仅当聚焦文本无法被事实
+  支持时才展开完整政策事实；
+- 当前一条摘要已经包含受支持正文时，才把空的“依据”块合并进去；只有候选
+  身份时保留政策正文，同时收敛连续重复的院校/学院名称；
+- 后续声明校验同时检查已绑定政策事实与 citation，分类、专业范围、学校范围和
+  数字门禁不放宽。
+
+第 20 条 `rex-210` 的简短回答经核对属于正确行为：旧报告未记录分档依据，系统
+不能按当前算法配置反推，因此不需要补造原因。上述修复不改变 r2 不可变结果，
+仍需新真实批次验证用户回答后再完成人工签核和发布。
+
+随后对 54 条完整复核并继续修复：
+
+- `外语单科/英语单科` 与 `外语语种/英语专业` 分开识别，前者不再带入英语
+  专业语种规则；
+- 政策事实在交给模型前按用户明确询问的约束组二次聚焦，排除未询问的特殊计划
+  和语种条款；宽泛“体检/健康状况”问题覆盖色觉、视力、听力等健康子类；
+- 确定性回答对单一具名专业生成聚焦限制短句，不再列出整句中的全部其他专业；
+- 选择多个政策段时不再输出裸 `…`，全校规则证据按原文位置保序；
+- `POLICY_QA` 与 `MIXED_READONLY` 移除内部模板标签、孤立条款序号和重复的
+  检索不可用说明；为保持已签核报告解释契约，`REPORT_EXPLANATION` 保留原
+  分类标签；
+- r2 中“不可直接判断个人资格、需去正式方案核验”等表达继续保留；第 20 条
+  无需修改。
+
+真实评测执行器还会把澄清 interrupt 的用户问题文案写入 outcome answer，使中文
+审阅稿能够展示第 5、31、32、33 条实际澄清提示。所有改动通过离线全量测试，
+但没有改变 r2 不可变证据；仍需新真实批次完成最终签核。
+
+## 12. 非目标
+
+- 删除 POLICY_QA 的大模型能力；
+- 多学校、多专业组联合政策问答；
+- 让确定性模板替代复杂问题的语义归纳；
+- 改写既有签核评测、历史结果或 active release；
+- 修改资格核验、录取概率、候选排序或志愿生成规则。

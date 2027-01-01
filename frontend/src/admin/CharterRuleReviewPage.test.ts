@@ -4644,10 +4644,10 @@ describe("charter rule review page", () => {
       main_model_processed_count: 17,
       main_model_batch_count: 2,
       baseline_batch_count: 3,
-      prefilter_actual_cost_micro_usd: 12000,
-      main_model_actual_cost_micro_usd: 45000,
-      estimated_no_prefilter_main_cost_micro_usd: 68000,
-      estimated_net_saving_micro_usd: 11000,
+      prefilter_actual_cost_micro_cny: 12000,
+      main_model_actual_cost_micro_cny: 45000,
+      estimated_no_prefilter_main_cost_micro_cny: 68000,
+      estimated_net_saving_micro_cny: 11000,
       estimate_status: "AVAILABLE",
       estimate_unavailable_reason: "",
     };
@@ -4706,19 +4706,19 @@ describe("charter rule review page", () => {
     ).toBe("3");
     expect(
       prefilterEfficiencyMetric(detailsElement, "预筛实际费用"),
-    ).toBe("$0.0120");
+    ).toBe("¥0.0120");
     expect(
       prefilterEfficiencyMetric(detailsElement, "主模型实际费用"),
-    ).toBe("$0.0450");
+    ).toBe("¥0.0450");
     expect(
       prefilterEfficiencyMetric(
         detailsElement,
         "不启用预筛时预计费用",
       ),
-    ).toBe("$0.0680");
+    ).toBe("¥0.0680");
     expect(
       prefilterEfficiencyMetric(detailsElement, "预计节省"),
-    ).toBe("$0.0110");
+    ).toBe("¥0.0110");
     wrapper.unmount();
   });
 
@@ -4739,10 +4739,10 @@ describe("charter rule review page", () => {
       prefilter_call_count: 5,
       main_model_call_count: 7,
       baseline_batch_count: 3,
-      prefilter_actual_cost_micro_usd: 12000,
-      main_model_actual_cost_micro_usd: 45000,
-      estimated_no_prefilter_main_cost_micro_usd: 68000,
-      estimated_net_saving_micro_usd: 11000,
+      prefilter_actual_cost_micro_cny: 12000,
+      main_model_actual_cost_micro_cny: 45000,
+      estimated_no_prefilter_main_cost_micro_cny: 68000,
+      estimated_net_saving_micro_cny: 11000,
       estimate_status: "AVAILABLE",
       estimate_unavailable_reason: "",
     };
@@ -4790,10 +4790,10 @@ describe("charter rule review page", () => {
       main_model_processed_count: 17,
       main_model_batch_count: 2,
       baseline_batch_count: 3,
-      prefilter_actual_cost_micro_usd: 12000,
-      main_model_actual_cost_micro_usd: 45000,
-      estimated_no_prefilter_main_cost_micro_usd: 68000,
-      estimated_net_saving_micro_usd: 11000,
+      prefilter_actual_cost_micro_cny: 12000,
+      main_model_actual_cost_micro_cny: 45000,
+      estimated_no_prefilter_main_cost_micro_cny: 68000,
+      estimated_net_saving_micro_cny: 11000,
       estimate_status: "AVAILABLE",
       estimate_unavailable_reason: "",
     };
@@ -4889,10 +4889,10 @@ describe("charter rule review page", () => {
       main_model_processed_count: 9,
       main_model_batch_count: 1,
       baseline_batch_count: 1,
-      prefilter_actual_cost_micro_usd: 0,
-      main_model_actual_cost_micro_usd: 250000,
-      estimated_no_prefilter_main_cost_micro_usd: null,
-      estimated_net_saving_micro_usd: null,
+      prefilter_actual_cost_micro_cny: 0,
+      main_model_actual_cost_micro_cny: 250000,
+      estimated_no_prefilter_main_cost_micro_cny: null,
+      estimated_net_saving_micro_cny: null,
       estimate_status: "UNAVAILABLE",
       estimate_unavailable_reason: "PREFILTER_DISABLED",
     };
@@ -4917,10 +4917,10 @@ describe("charter rule review page", () => {
     const detailsElement = details.element;
     expect(
       prefilterEfficiencyMetric(detailsElement, "预筛实际费用"),
-    ).toBe("$0.0000");
+    ).toBe("¥0.0000");
     expect(
       prefilterEfficiencyMetric(detailsElement, "主模型实际费用"),
-    ).toBe("$0.2500");
+    ).toBe("¥0.2500");
     expect(
       prefilterEfficiencyMetric(
         detailsElement,
@@ -4944,10 +4944,10 @@ describe("charter rule review page", () => {
       main_model_processed_count: 2,
       main_model_batch_count: 1,
       baseline_batch_count: null,
-      prefilter_actual_cost_micro_usd: null,
-      main_model_actual_cost_micro_usd: null,
-      estimated_no_prefilter_main_cost_micro_usd: null,
-      estimated_net_saving_micro_usd: null,
+      prefilter_actual_cost_micro_cny: null,
+      main_model_actual_cost_micro_cny: null,
+      estimated_no_prefilter_main_cost_micro_cny: null,
+      estimated_net_saving_micro_cny: null,
       estimate_status: "UNAVAILABLE",
       estimate_unavailable_reason: "PREFILTER_OBSERVATIONS_MISSING",
     };

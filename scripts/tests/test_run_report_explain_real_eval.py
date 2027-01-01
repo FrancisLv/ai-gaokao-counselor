@@ -52,7 +52,7 @@ class _LedgerConnection:
     def execute(self, _sql, _params=()):
         return _LedgerResult({
             "attempts": self._attempts,
-            "cost_micro_usd": self._cost,
+            "cost_micro_cny": self._cost,
             "calls": 0,
         })
 
@@ -154,7 +154,7 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                     conn=_LedgerConnection(),
                     llm_gateway="unused",
                     max_provider_attempts=36,
-                    cost_limit_micro_usd=1_300_000,
+                    cost_limit_micro_cny=8_866_000,
                     report_explain_contract_version=(
                         "report-explain-v3"
                     ),
@@ -201,7 +201,7 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                 conn=_LedgerConnection(),
                 llm_gateway="unused",
                 max_provider_attempts=36,
-                cost_limit_micro_usd=1_300_000,
+                cost_limit_micro_cny=8_866_000,
                 report_explain_contract_version=(
                     "report-explain-v3"
                 ),
@@ -262,7 +262,7 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                 conn=_LedgerConnection(attempts=36),
                 llm_gateway="unused",
                 max_provider_attempts=36,
-                cost_limit_micro_usd=1_300_000,
+                cost_limit_micro_cny=8_866_000,
                 report_explain_contract_version=(
                     "report-explain-v3"
                 ),
@@ -360,17 +360,17 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
     def test_limits_cannot_exceed_authorized_caps(self):
         RUNNER.validate_run_limits(
             max_provider_attempts=36,
-            cost_limit_micro_usd=1_300_000,
+            cost_limit_micro_cny=8_866_000,
         )
         with self.assertRaisesRegex(ValueError, "provider"):
             RUNNER.validate_run_limits(
                 max_provider_attempts=37,
-                cost_limit_micro_usd=1_300_000,
+                cost_limit_micro_cny=8_866_000,
             )
         with self.assertRaisesRegex(ValueError, "cost_limit"):
             RUNNER.validate_run_limits(
                 max_provider_attempts=36,
-                cost_limit_micro_usd=1_300_001,
+                cost_limit_micro_cny=8_866_001,
             )
 
     def test_invalid_batch_id_is_rejected(self):
@@ -406,13 +406,13 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
             tool_calls_used=1,
             model_call_count=2,
             provider_attempt_count=2,
-            provider_cost_micro_usd=123,
+            provider_cost_micro_cny=123,
             latency_ms=456,
         )
         self.assertFalse(outcome.human_reviewed)
         self.assertIsNone(outcome.human_answer_quality_pass)
         self.assertEqual(outcome.provider_attempt_count, 2)
-        self.assertEqual(outcome.provider_cost_micro_usd, 123)
+        self.assertEqual(outcome.provider_cost_micro_cny, 123)
 
 
 if __name__ == "__main__":

@@ -56,6 +56,9 @@ GitHub Actions 只运行确定性测试和离线 fixture，不调用真实付费
 
 ### 运行时费用与容量保护
 
+- 费用账本、用户额度、全站日预算和模型价格统一使用 `CNY_MICRO`
+  （`1 CNY = 1,000,000 CNY_MICRO`）；历史本地 USD 账本迁移时按 `6.82`
+  一次性换算并保留审计，历史签核基线只在读取端兼容。
 - 用户账号额度跨全部 session、run 和模型调用共享；新用户一次性配置化赠送，
   管理员通过后台增额并保留审计。
 - 全站日费用上限按 `Asia/Shanghai` 自然日累计；正式和预发环境必须显式配置。
@@ -72,7 +75,8 @@ GitHub Actions 只运行确定性测试和离线 fixture，不调用真实付费
   限流、预算拒绝、熔断恢复和紧急停止；本轮 9 个场景、403 个请求、0 个意外失败。
   机器可读结果和中文报告见
   [压测报告](docs/qa/runtime-resilience-load-20270101/report-zh.md)；
-  该结果不代表真实 provider 延迟。
+  该历史报告保留迁移前原始 USD 口径；统一 `CNY_MICRO` 后在隔离库复跑，仍是
+  9 个场景、403 个请求、0 个意外失败。结果不代表真实 provider 延迟。
 
 ### 管理员启用 required checks
 
@@ -124,6 +128,10 @@ protection API 使用的 context 是上面的 job 名称。
 | --- | --- | --- | --- |
 | 自然语言画像采集 | `profile-intake-hunan-2025-v0.1.0` | `SIGNED_OFF` | [manifest](data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json)、[验收摘要](data/golden/profile-intake-hunan-2025-v0.1.0/acceptance-summary-20261206.md) |
 | 受控只读查询／政策问答 | `readonly-inquiry-hunan-2025-v0.1.1-rel_vp_235c2554254305a01f673ece` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.1.1-rel_vp_235c2554254305a01f673ece/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.1.1-rel_vp_235c2554254305a01f673ece/signoff-record.md) |
+| 确定性优先政策回答 | `readonly-inquiry-hunan-2025-v0.2.0-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.2.0-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.2.0-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[确定性契约基线](data/eval/readonly-inquiry-v020-deterministic-20270101/eval-run.json)；真实模型基线待费用授权，目标 STAGING 尚未激活 |
+| 政策模型增强覆盖 | `readonly-inquiry-hunan-2025-v0.3.0-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.3.0-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.3.0-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[契约基线](data/eval/readonly-inquiry-v030-contract-20270101/eval-run.json)；真实模型基线待费用授权，目标 STAGING 尚未激活 |
+| 政策模型增强覆盖（自然化措辞） | `readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[契约基线](data/eval/readonly-inquiry-v031-contract-20270101/eval-run.json)、[真实模型 r4](data/eval/readonly-inquiry-20270101-v031-real-r4/eval-run.json)；r4 为 `hard_gate=FAIL`、35/54 通过，不能作为发布或激活证据 |
+| 政策回答 r4 契约修订 | `readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[离线契约基线](data/eval/readonly-inquiry-v032-contract-20270101/eval-run.json)、[真实模型 r1（FAIL）](data/eval/readonly-inquiry-20270101-v032-real-r1/eval-run.json)、[真实模型 r2（机械硬门禁 PASS）](data/eval/readonly-inquiry-20270101-v032-real-r2/eval-run.json)；r2 为 54/54 通过、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`，54 条人工审阅发现的回答范围、重复、文案、顺序和澄清稿问题已修复并通过离线回归，待新真实批次验证，不得用于激活 |
 | 报告解释 | `report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3` | `SIGNED_OFF` | [manifest](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/manifest.json)、[签核记录](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/signoff-record.md) |
 | Agent 轨迹评测 | `agent-trajectory-hunan-2025-v0.1.1` | `SIGNED_OFF` | [manifest](data/golden/agent-trajectory-hunan-2025-v0.1.1/manifest.json)、[签核记录](data/golden/agent-trajectory-hunan-2025-v0.1.1/signoff-record.md) |
 | 历史估计概率 | `history-probability-hunan-2025-v0.1.1` | `SIGNED_OFF` | [manifest](data/golden/history-probability-hunan-2025-v0.1.1/manifest.json)、[签核记录](data/golden/history-probability-hunan-2025-v0.1.1/signoff-record.md) |
@@ -132,6 +140,12 @@ protection API 使用的 context 是上面的 job 名称。
 以下材料不得用作当前全系统的权威质量证明：
 
 - `evaluation-hunan-2025-v0.2.0-draft`：联合评测仍为 `PENDING_SIGNOFF`；
+- `readonly-inquiry-hunan-2025-v0.3.0-draft`：历史扩充草稿保持
+  `PENDING_SIGNOFF`，正式后继为 v0.3.0；草稿本身不能作为签核证据；
+- `readonly-inquiry-hunan-2025-v0.3.1-draft`：历史自然化草稿保持
+  `PENDING_SIGNOFF`，正式后继为 v0.3.1；对应 r4 真实模型硬门禁失败；
+- `readonly-inquiry-hunan-2025-v0.3.2-draft`：历史契约修订草稿保持
+  `PENDING_SIGNOFF`，正式后继为 v0.3.2；对应真实模型 r1 硬门禁失败；
 - 各目录中带 `-draft` 的数据集；
 - `CONTRACT_STUB`、`FIXTURE` 或 `NOT_RUN` 输出。
 
@@ -146,8 +160,8 @@ protection API 使用的 context 是上面的 job 名称。
 - `GENERATE_PLAN / EXPLAIN_RESULT / POLICY_QA` 在同一 Trace 中贯通 Gateway、
   Orchestrator、Algo、LLM Gateway、Agent、工具和发布；
 - worker 接管产生 `run.recover` 和上一 attempt 的 Span Link；
-- 25 个 Grafana 面板与 PostgreSQL／Prometheus 权威账本一致，包含模型熔断状态、
-  全站日预算、账号额度和运行时闸门拒绝；
+- 26 个 Grafana 面板与 PostgreSQL／Prometheus 权威账本一致，包含政策回答模式、
+  模型熔断状态、全站日预算、账号额度和运行时闸门拒绝；
 - Trace 不包含用户问题、模型回答、健康原文、完整政策正文或密钥；
 - Collector 停止时业务不受影响，恢复后 Trace 和 Metrics 自动恢复。
 

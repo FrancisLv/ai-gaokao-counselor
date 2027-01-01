@@ -32,7 +32,7 @@ _P99_SAMPLE_COUNT_MIN = 100
 _ACTIVE_EXECUTION_MAX_MS = 600_000
 _P99_REGRESSION_MAX_RATIO = 0.10
 _SESSION_TOKEN_COUNT_MAX = 50_000
-_SESSION_COST_MICRO_USD_MAX = 150_000
+_SESSION_COST_MICRO_CNY_MAX = 1_023_000
 _BUDGET_VIOLATION_COUNT_MAX = 0
 _RUN_REPRODUCIBILITY_RATE_MIN = 1.0
 
@@ -128,7 +128,7 @@ def evaluate_release_gate(
         default=0,
     )
     max_cost = max(
-        (sample.provider_cost_micro_usd for sample in run_samples),
+        (sample.provider_cost_micro_cny for sample in run_samples),
         default=0,
     )
     budget_violation_count = sum(
@@ -136,8 +136,8 @@ def evaluate_release_gate(
     )
     if max_tokens > _SESSION_TOKEN_COUNT_MAX:
         failed_metrics.append("session_token_count")
-    if max_cost > _SESSION_COST_MICRO_USD_MAX:
-        failed_metrics.append("session_cost_micro_usd")
+    if max_cost > _SESSION_COST_MICRO_CNY_MAX:
+        failed_metrics.append("session_cost_micro_cny")
     if budget_violation_count > _BUDGET_VIOLATION_COUNT_MAX:
         failed_metrics.append("budget_violation_count")
     if any(sample.reconciliation_pending for sample in run_samples):
@@ -231,7 +231,7 @@ def evaluate_release_gate(
             default=0,
         ),
         "session_token_count_max": max_tokens,
-        "session_cost_micro_usd_max": max_cost,
+        "session_cost_micro_cny_max": max_cost,
         "budget_violation_count": budget_violation_count,
         "budget_reconciliation_pending_count": sum(
             int(sample.reconciliation_pending)
@@ -313,7 +313,7 @@ def _gate_failure_details(
         "run_active_execution_timeout": _ACTIVE_EXECUTION_MAX_MS,
         "run_p99_regression": "baseline_p99 * 1.10",
         "session_token_count": _SESSION_TOKEN_COUNT_MAX,
-        "session_cost_micro_usd": _SESSION_COST_MICRO_USD_MAX,
+        "session_cost_micro_cny": _SESSION_COST_MICRO_CNY_MAX,
         "budget_violation_count": _BUDGET_VIOLATION_COUNT_MAX,
         "budget_reconciliation_pending": 0,
         "run_reproducibility_rate": _RUN_REPRODUCIBILITY_RATE_MIN,

@@ -81,7 +81,7 @@ func TestStreamChatEmitsTypedGovernedEventsThroughGeneratedClient(t *testing.T) 
 	usageEvent := deltas[2].GetEvent()
 	if usageEvent.GetUsage().GetInputTokens() != 1000 ||
 		usageEvent.GetUsage().GetOutputTokens() != 500 ||
-		usageEvent.GetCost().GetActualMicroUsd() != 2000 {
+		usageEvent.GetCost().GetActualMicroCny() != 2000 {
 		t.Fatalf("USAGE 事件 accounting = %+v", usageEvent)
 	}
 	done := deltas[3]
@@ -254,7 +254,7 @@ func TestStreamChatReplaysCacheHitWithZeroProviderAttempt(t *testing.T) {
 	if !done.GetCacheHit() || done.GetContent() != "缓存流式回放" ||
 		done.GetUsage().GetInputTokens() != 0 ||
 		done.GetUsage().GetOutputTokens() != 0 ||
-		done.GetCost().GetActualMicroUsd() != 0 ||
+		done.GetCost().GetActualMicroCny() != 0 ||
 		done.GetCost().GetSettlementStatus() != "CACHE_HIT" ||
 		len(done.GetAttempts()) != 0 {
 		t.Fatalf("缓存 DONE 未回放零 attempt 类型化结果: %+v", done)
@@ -432,7 +432,7 @@ func TestStreamChatProviderErrorSendsStableUnknownChargeEvent(t *testing.T) {
 		reservedCost  int64
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT logical.status, attempt.status, budget.cost_reserved_micro_usd
+		SELECT logical.status, attempt.status, budget.cost_reserved_micro_cny
 		FROM llm_logical_call logical
 		JOIN llm_provider_attempt attempt
 		  ON attempt.logical_call_pk = logical.logical_call_pk
@@ -481,7 +481,7 @@ func TestStreamChatClientDisconnectPersistsUnknownCharge(t *testing.T) {
 		err := fixture.pool.QueryRow(context.Background(), `
 			SELECT logical.status, attempt.status,
 			       COALESCE(attempt.error_code, ''),
-			       budget.cost_reserved_micro_usd
+			       budget.cost_reserved_micro_cny
 			FROM llm_logical_call logical
 			JOIN llm_provider_attempt attempt
 			  ON attempt.logical_call_pk = logical.logical_call_pk
@@ -551,7 +551,7 @@ func TestChatAndStreamChatShareFinalGovernanceSemantics(t *testing.T) {
 			done.GetReleaseId() != chat.GetReleaseId() ||
 			done.GetUsage().GetInputTokens() != chat.GetUsage().GetInputTokens() ||
 			done.GetUsage().GetOutputTokens() != chat.GetUsage().GetOutputTokens() ||
-			done.GetCost().GetActualMicroUsd() != chat.GetCostDetail().GetActualMicroUsd() ||
+			done.GetCost().GetActualMicroCny() != chat.GetCostDetail().GetActualMicroCny() ||
 			done.GetCost().GetSettlementStatus() !=
 				chat.GetCostDetail().GetSettlementStatus() {
 			t.Fatalf("Chat/DONE 最终治理结果不一致: chat=%+v done=%+v", chat, done)
@@ -565,7 +565,7 @@ func TestChatAndStreamChatShareFinalGovernanceSemantics(t *testing.T) {
 			chatAttempt := chat.GetAttempts()[index]
 			if streamAttempt.GetStatus() != chatAttempt.GetStatus() ||
 				streamAttempt.GetModelId() != chatAttempt.GetModelId() ||
-				streamAttempt.GetCostMicroUsd() != chatAttempt.GetCostMicroUsd() {
+				streamAttempt.GetCostMicroCny() != chatAttempt.GetCostMicroCny() {
 				t.Fatalf("attempt %d 归属不一致: stream=%+v chat=%+v",
 					index, streamAttempt, chatAttempt)
 			}

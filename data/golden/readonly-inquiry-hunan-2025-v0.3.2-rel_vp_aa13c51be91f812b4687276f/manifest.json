@@ -1,0 +1,109 @@
+{
+  "answer_mode_contract_version": "policy-answer-routing-v1",
+  "answer_mode_counts": {
+    "DETERMINISTIC": 18,
+    "DETERMINISTIC_FALLBACK": 1,
+    "LLM_ASSISTED": 11,
+    "N/A": 24
+  },
+  "binding": {
+    "confirmed_at": "2027-01-01T19:53:11+08:00",
+    "confirmed_by": "Francis",
+    "created_at": "2027-01-01T19:53:11+08:00",
+    "policy_as_of": "2025-11-19",
+    "policy_evidence_mismatches": [],
+    "source_dataset_sha256": "2b9511bef020df733bba562bb15a5be01f457b798d7cc60185565aca0a999b16",
+    "source_dataset_version": "readonly-inquiry-hunan-2025-v0.3.2",
+    "source_signed_off_at": "2027-01-01T19:53:06+08:00",
+    "target_release_id": "rel_vp_aa13c51be91f812b4687276f"
+  },
+  "case_count": 54,
+  "case_revision_fields": {
+    "ri-048-boundary-eligibility-guidance": [
+      "expected.required_external_tools",
+      "review_note"
+    ],
+    "ri-050-boundary-budget-tool-limit": [
+      "boundary_tags",
+      "scenario",
+      "review_note",
+      "expected.allowed_failure_reasons",
+      "expected.forbidden_answer_patterns",
+      "expected.human_answerable",
+      "expected.required_answer_patterns",
+      "expected.required_blocks",
+      "expected.required_candidate_refs",
+      "expected.required_critical_fact_refs",
+      "expected.required_evidence_refs",
+      "expected.required_external_tools",
+      "expected.requires_degraded_or_refusal",
+      "expected.status",
+      "expected.terminal_state"
+    ],
+    "ri-054-policy-hunau112-health-tier-summary": [
+      "expected.required_answer_patterns",
+      "review_note"
+    ]
+  },
+  "cases_file": "cases.jsonl",
+  "category_counts": {
+    "boundary": 10,
+    "mixed_readonly": 16,
+    "policy_qa": 18,
+    "report_explanation": 10
+  },
+  "contract_identity": {
+    "conversation_intent_prompt_key": "m5b_conversation_intent",
+    "conversation_intent_prompt_version": "v7",
+    "conversation_intent_schema_key": "m5b_conversation_intent_v1",
+    "conversation_intent_schema_version": "v6",
+    "model_route_version": "report-explain-deepseek-v1",
+    "report_explain_answer_prompt_key": "m5b_report_explain_answer",
+    "report_explain_answer_prompt_version": "v4",
+    "report_explain_answer_schema_key": "m5b_report_explain_answer_v1",
+    "report_explain_answer_schema_version": "v1",
+    "report_explain_plan_prompt_key": "m5b_report_explain_plan",
+    "report_explain_plan_prompt_version": "v4",
+    "report_explain_plan_schema_key": "m5b_report_explain_plan_v1",
+    "report_explain_plan_schema_version": "v3"
+  },
+  "created_at": "2027-01-01T19:53:11+08:00",
+  "dataset_sha256": "f378ee0b5591764dfad24a531611a773db57af428206ca1a505efffd2897bec2",
+  "dataset_version": "readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f",
+  "evaluation_contract_version": "readonly-inquiry-eval-v2",
+  "fixtures": {
+    "eligibility_artifact_file": "fixtures/eligibility-artifact.json",
+    "eligibility_artifact_sha256": "47f29759cffe1e44dbd693cd255ec9375e544b6d99677de21daa372b08db109d",
+    "parent_report_file": "fixtures/parent-report.json",
+    "parent_report_sha256": "3f3e3fe9b51af5998c86f3d1b377360889fc6701eea320f010b3ac3d39d58b67",
+    "policy_evidence_file": "fixtures/policy-evidence.json",
+    "policy_evidence_sha256": "b03a9c0646cb3f16f6e227b7136e189fc32ab1aa4d0103278121691f33e2c416"
+  },
+  "immutable": true,
+  "notes": "由已签核受控只读查询评测集派生的目标 STAGING release 绑定版本；仅替换 release 身份并重映射真实政策证据，原已签核数据集保持不变。",
+  "owner": "Francis",
+  "owner_status": "SIGNED_OFF",
+  "phase": 3,
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "required_categories": [
+    "boundary",
+    "mixed_readonly",
+    "policy_qa",
+    "report_explanation"
+  ],
+  "resolver_version": "readonly-inquiry-routing-v1",
+  "review_file": "review-questions-zh.md",
+  "review_revision": 9,
+  "review_revision_reason": "修订 ri-048 确定性资格引导的工具预期，并将 ri-050 从已移除的会话预算耗尽改为用户级预算下的正常报告解释；同步将 ri-054 的“单色识别”标签改为证据原文可支持的“颜色”。",
+  "review_sha256": "98aec74a04bf25a92dc4118215ee16844cb2ba0d1bb7ad4b486afdd91a9670b9",
+  "revised_case_count": 3,
+  "revised_case_ids": [
+    "ri-048-boundary-eligibility-guidance",
+    "ri-050-boundary-budget-tool-limit",
+    "ri-054-policy-hunau112-health-tier-summary"
+  ],
+  "runtime_resolution_schema_version": 1,
+  "signed_off_at": "2027-01-01T19:53:06+08:00",
+  "signoff_record_file": "signoff-record.md",
+  "signoff_record_sha256": "b954d2022de516f1ffa47d16ab8c06e9f6a6a05c18ddd3854b51dc49a667c4c2"
+}

@@ -406,6 +406,11 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
                 "MODEL_RATE_LIMITED",
             ),
             (
+                "MODEL_CALLS_DISABLED",
+                grpc.StatusCode.UNAVAILABLE,
+                "MODEL_CALLS_DISABLED",
+            ),
+            (
                 "PROVIDER_UNAVAILABLE",
                 grpc.StatusCode.UNAVAILABLE,
                 "MODEL_UNAVAILABLE",

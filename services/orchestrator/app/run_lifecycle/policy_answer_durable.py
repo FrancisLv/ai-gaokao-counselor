@@ -36,6 +36,11 @@ from app.run_lifecycle.agent_execution_store import (
 )
 from app.run_lifecycle import policy_answer as pa
 from app.run_lifecycle import report_explain_agent as rea
+from app.run_lifecycle.policy_answer_routing import (
+    POLICY_ANSWER_MODE_DETERMINISTIC,
+    POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK,
+    POLICY_ANSWER_MODE_LLM_ASSISTED,
+)
 from app.run_lifecycle.policy_scope import (
     POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION,
     POLICY_SCOPE_VALUES,
@@ -470,6 +475,8 @@ async def run_durable_policy_answer(
                             resolution
                             .personal_eligibility_requested
                         ),
+                        policy_scope_kind=policy_scope_kind,
+                        routing_reason=error_code,
                     ),
                     label="policy answer payload",
                 ),
@@ -533,6 +540,10 @@ async def run_durable_policy_answer(
                             resolution
                             .personal_eligibility_requested
                         ),
+                        policy_scope_kind=policy_scope_kind,
+                        routing_reason=(
+                            "POLICY_SEARCH_RESULT_MISSING"
+                        ),
                     ),
                     label="policy answer payload",
                 )
@@ -595,6 +606,13 @@ async def run_durable_policy_answer(
                         ),
                         degraded=False,
                         degradation_reason="",
+                        answer_mode=(
+                            POLICY_ANSWER_MODE_DETERMINISTIC
+                        ),
+                        policy_scope_kind=policy_scope_kind,
+                        routing_reason=(
+                            "CROSS_YEAR_REUSE_BOUNDARY"
+                        ),
                         personal_eligibility_requested=(
                             resolution
                             .personal_eligibility_requested
@@ -620,6 +638,15 @@ async def run_durable_policy_answer(
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
+                policy_scope_kind=policy_scope_kind,
+                routing_reason=(
+                    outcome.failure_reason
+                    or (
+                        "NO_POLICY_EVIDENCE"
+                        if outcome.status == "NO_EVIDENCE"
+                        else outcome.status
+                    )
+                ),
             )
             payload = pa._apply_eligibility_action_target(
                 payload,
@@ -639,6 +666,9 @@ async def run_durable_policy_answer(
                 failure_reason="POLICY_EVIDENCE_REQUIRED",
                 degraded_reason=outcome.degraded_reason,
                 limitation=outcome.limitation,
+                answer_mode=POLICY_ANSWER_MODE_DETERMINISTIC,
+                policy_scope_kind=policy_scope_kind,
+                routing_reason="POLICY_EVIDENCE_REQUIRED",
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
@@ -654,7 +684,77 @@ async def run_durable_policy_answer(
                 )
             }
 
+        deterministic_candidate = (
+            rea._deterministic_policy_answer_payload(
+                result_version=result_version,
+                parent_result_version=(
+                    pa._UNKNOWN_PARENT_VERSION
+                ),
+                fact_bundle=outcome.bundle,
+                resolution=candidate_resolution,
+                failure_reason="",
+                query_text=query_text,
+                extra_limitations=(
+                    (outcome.limitation,)
+                    if outcome.limitation
+                    else ()
+                ),
+                degraded=False,
+                policy_scope_kind=policy_scope_kind,
+                remove_classification_labels=True,
+            )
+        )
+        mode_decision = pa._policy_answer_mode_decision(
+            resolution=resolution,
+            policy_scope_kind=policy_scope_kind,
+            query_text=query_text,
+            retrieval_status=outcome.status,
+            retrieval_degraded=bool(
+                outcome.degraded_reason or outcome.truncated
+            ),
+            bundle=outcome.bundle,
+            deterministic_payload_available=(
+                deterministic_candidate is not None
+            ),
+        )
+        if (
+            mode_decision.answer_mode
+            == POLICY_ANSWER_MODE_DETERMINISTIC
+        ):
+            payload = pa._apply_eligibility_action_target(
+                pa._policy_answer_from_rendered(
+                    rendered=deterministic_candidate,
+                    result_version=result_version,
+                    run_id=run_id,
+                    status=pa.POLICY_ANSWER_STATUS_ANSWERED,
+                    degraded=False,
+                    degradation_reason="",
+                    answer_mode=(
+                        POLICY_ANSWER_MODE_DETERMINISTIC
+                    ),
+                    policy_scope_kind=policy_scope_kind,
+                    routing_reason=mode_decision.reason_code,
+                    personal_eligibility_requested=(
+                        resolution.personal_eligibility_requested
+                    ),
+                ),
+                resolution,
+            )
+            return {
+                "result_payload": _json_object(
+                    payload,
+                    label="policy answer payload",
+                )
+            }
+
         failure_reason = ""
+        model_bundle = rea._policy_model_fact_bundle(
+            outcome.bundle,
+            query_text=query_text,
+            policy_scope_kind=policy_scope_kind,
+        )
+        if model_bundle is None:
+            model_bundle = outcome.bundle
         if model is None:
             failure_reason = (
                 "READONLY_MODEL_NOT_CONFIGURED"
@@ -670,9 +770,7 @@ async def run_durable_policy_answer(
                         release_id=release_id,
                         parent_result_version="",
                         question=query_text,
-                        facts_json=(
-                            outcome.bundle.facts_json()
-                        ),
+                        facts_json=model_bundle.facts_json(),
                         conversation_context_json=json.dumps(
                             dict(conversation_context or {}),
                             ensure_ascii=False,
@@ -686,22 +784,25 @@ async def run_durable_policy_answer(
                             execution.agent_execution_id
                         ),
                     ),
-                        fact_bundle=outcome.bundle,
+                        fact_bundle=model_bundle,
                     prepare_draft=lambda draft: draft,
                     render_answer=lambda prepared: (
                         rea._render_model_answer(
                             draft=prepared,
-                            fact_bundle=outcome.bundle,
+                            fact_bundle=model_bundle,
                             result_version=result_version,
                             parent_result_version=(
                                 pa._UNKNOWN_PARENT_VERSION
                             ),
+                            question_text=query_text,
                             require_policy_evidence=True,
+                            allow_fact_only_policy_answer=True,
                             extra_limitations=(
                                 (outcome.limitation,)
                                 if outcome.limitation
                                 else ()
                             ),
+                            remove_classification_labels=True,
                         )
                     ),
                 )
@@ -754,6 +855,13 @@ async def run_durable_policy_answer(
                             degradation_reason=(
                                 outcome.degraded_reason
                             ),
+                            answer_mode=(
+                                POLICY_ANSWER_MODE_LLM_ASSISTED
+                            ),
+                            policy_scope_kind=policy_scope_kind,
+                            routing_reason=(
+                                mode_decision.reason_code
+                            ),
                             personal_eligibility_requested=(
                                 resolution
                                 .personal_eligibility_requested
@@ -771,6 +879,13 @@ async def run_durable_policy_answer(
                             ),
                             degraded=False,
                             degradation_reason="",
+                            answer_mode=(
+                                POLICY_ANSWER_MODE_LLM_ASSISTED
+                            ),
+                            policy_scope_kind=policy_scope_kind,
+                            routing_reason=(
+                                mode_decision.reason_code
+                            ),
                             personal_eligibility_requested=(
                                 resolution
                                 .personal_eligibility_requested
@@ -812,29 +927,7 @@ async def run_durable_policy_answer(
                     or type(exc).__name__
                 )
 
-        deterministic = (
-            rea._deterministic_policy_answer_payload(
-                result_version=result_version,
-                parent_result_version=(
-                    pa._UNKNOWN_PARENT_VERSION
-                ),
-                fact_bundle=outcome.bundle,
-                resolution=candidate_resolution,
-                failure_reason=failure_reason,
-                query_text=query_text,
-                extra_limitations=(
-                    (outcome.limitation,)
-                    if outcome.limitation
-                    else ()
-                ),
-                degraded=bool(
-                    failure_reason
-                    or outcome.degraded_reason
-                ),
-                policy_scope_kind=policy_scope_kind,
-            )
-        )
-        if deterministic is None:
+        if deterministic_candidate is None:
             payload = pa._insufficient_policy_answer(
                 result_version=result_version,
                 run_id=run_id,
@@ -842,13 +935,22 @@ async def run_durable_policy_answer(
                 failure_reason=failure_reason,
                 degraded_reason=outcome.degraded_reason,
                 limitation=outcome.limitation,
+                answer_mode=(
+                    POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK
+                ),
+                policy_scope_kind=policy_scope_kind,
+                routing_reason=(
+                    failure_reason
+                    or outcome.degraded_reason
+                    or "POLICY_DETERMINISTIC_FALLBACK"
+                ),
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
             )
         else:
             payload = pa._policy_answer_from_rendered(
-                rendered=deterministic,
+                rendered=deterministic_candidate,
                 result_version=result_version,
                 run_id=run_id,
                 status=(
@@ -863,6 +965,15 @@ async def run_durable_policy_answer(
                 degradation_reason=(
                     outcome.degraded_reason
                     or failure_reason
+                    or "POLICY_DETERMINISTIC_FALLBACK"
+                ),
+                answer_mode=(
+                    POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK
+                ),
+                policy_scope_kind=policy_scope_kind,
+                routing_reason=(
+                    failure_reason
+                    or outcome.degraded_reason
                     or "POLICY_DETERMINISTIC_FALLBACK"
                 ),
                 personal_eligibility_requested=(
@@ -902,6 +1013,8 @@ async def run_durable_policy_answer(
                 personal_eligibility_requested=(
                     resolution.personal_eligibility_requested
                 ),
+                policy_scope_kind=policy_scope_kind,
+                routing_reason="POLICY_ANSWER_GRAPH_INVALID",
             )
         return {
             "result_payload": _json_object(

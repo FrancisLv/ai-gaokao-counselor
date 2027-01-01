@@ -362,7 +362,7 @@ class PolicyExcerptFailureTests(unittest.TestCase):
         )
 
         self.assertIn("北京-都柏林国际学院", selected)
-        self.assertIn("外培计划", selected)
+        self.assertNotIn("外培计划", selected)
         self.assertNotIn("体检标准", selected)
         self.assertNotIn("英语专业只招收英语考生", selected)
 
@@ -1095,6 +1095,76 @@ class ReportExplanationFailureTests(
 class PolicyAnswerFailureTests(
     unittest.IsolatedAsyncioTestCase
 ):
+    async def test_direct_single_fact_answer_skips_model(self):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = _bound_dataset()
+        release_id = str(dataset.manifest["release_id"])
+        evidence = conversation_support.policy_evidence(
+            evidence_id="evidence-bju-direct-policy",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十五条",
+            excerpt=(
+                "外语单科高考成绩不得低于110分（满分150分）。"
+            ),
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class ForbiddenModel:
+            def __init__(self):
+                self.requests = []
+
+            async def answer(self, request):
+                self.requests.append(request)
+                raise AssertionError(
+                    "确定性政策直答不得调用模型"
+                )
+
+        model = ForbiddenModel()
+        resolution = replace(
+            _policy_resolution(school_id="30"),
+            resolved_university_code="5001",
+            resolved_university_name="北京工业大学",
+            resolved_major_group="203",
+            policy_scope_kind="MAJOR_GROUP",
+            deterministic_policy_scope="MAJOR_GROUP",
+            policy_scope_decision_source="DETERMINISTIC",
+        )
+        outcome = await PolicyAnswerAgent(
+            model,
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-policy-direct",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text="北京工业大学 203专业组有哪些资格限制？",
+            resolution=resolution,
+            school_name="北京工业大学",
+        )
+
+        self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertEqual(
+            outcome.payload["answer_mode"],
+            "DETERMINISTIC",
+        )
+        self.assertFalse(outcome.payload["degraded"])
+        self.assertEqual(model.requests, [])
+        self.assertIn("110", outcome.payload["answer"])
+        self.assertTrue(outcome.payload["citations"])
+
     async def test_policy_answer_binds_resolved_group_code_without_retry(
         self,
     ):
@@ -1166,7 +1236,9 @@ class PolicyAnswerFailureTests(
             principal_id="principal-policy-digit",
             session_id=uuid4(),
             release_id=release_id,
-            query_text="北京工业大学 203专业组有哪些资格限制？",
+            query_text=(
+                "请解释北京工业大学 203专业组的外语单科资格限制。"
+            ),
             resolution=resolution,
             school_name="北京工业大学",
         )

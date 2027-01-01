@@ -1,0 +1,81 @@
+{
+  "algorithm_config_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+  "algorithm_config_version": "weighted-hit-v2-defaults",
+  "applicable_as_of": "2025-06-01",
+  "profile_version": "00000000-0000-0000-0000-000000000001",
+  "qualification": {
+    "conflict_count": 0,
+    "coverage": [
+      {
+        "rule_type": "SUBJECT_REQUIREMENT",
+        "status": "FULL"
+      }
+    ],
+    "groups": [
+      {
+        "group_key": "1001|03",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "1001|04",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "5001|（203）",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "5001|（102）",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "3407|（101）",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "4305|（112）",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "4427|（108）",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "2001|01",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "3001|01",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      },
+      {
+        "group_key": "4001|01",
+        "majors": [],
+        "restrictions": [],
+        "status": "PASS"
+      }
+    ],
+    "status": "COMPLETE",
+    "unknown_count": 0
+  },
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "verifier_version": "evidence-verifier-v1"
+}

@@ -49,8 +49,8 @@ from rag.policy_retrieval import PolicyRetrievalError  # noqa: E402
 
 
 AUTHORIZED_MAX_PROVIDER_ATTEMPTS = 36
-# $1.30 在 1 USD = 7.69 CNY 时仍低于 10 元人民币。
-AUTHORIZED_COST_LIMIT_MICRO_USD = 1_300_000
+# 原 $1.30 授权上限按 6.82 换算为约 8.866 元人民币，不扩大授权预算。
+AUTHORIZED_COST_LIMIT_MICRO_CNY = 8_866_000
 AUTHORIZED_TOKEN_LIMIT = 5_000_000
 DEFAULT_BATCH_ID = "spec141-20261227-batch1"
 REPORT_EXPLAIN_SCOPE = {
@@ -126,9 +126,9 @@ def parse_args(argv: list[str] | None = None):
         default=AUTHORIZED_MAX_PROVIDER_ATTEMPTS,
     )
     parser.add_argument(
-        "--cost-limit-micro-usd",
+        "--cost-limit-micro-cny",
         type=int,
-        default=AUTHORIZED_COST_LIMIT_MICRO_USD,
+        default=AUTHORIZED_COST_LIMIT_MICRO_CNY,
     )
     parser.add_argument(
         "--print-binding",
@@ -141,7 +141,7 @@ def parse_args(argv: list[str] | None = None):
 def validate_run_limits(
     *,
     max_provider_attempts: int,
-    cost_limit_micro_usd: int,
+    cost_limit_micro_cny: int,
 ) -> None:
     if (
         max_provider_attempts < 1
@@ -152,12 +152,12 @@ def validate_run_limits(
             f"{AUTHORIZED_MAX_PROVIDER_ATTEMPTS} 之间"
         )
     if (
-        cost_limit_micro_usd < 1
-        or cost_limit_micro_usd > AUTHORIZED_COST_LIMIT_MICRO_USD
+        cost_limit_micro_cny < 1
+        or cost_limit_micro_cny > AUTHORIZED_COST_LIMIT_MICRO_CNY
     ):
         raise ValueError(
-            "cost_limit_micro_usd 必须在 1.."
-            f"{AUTHORIZED_COST_LIMIT_MICRO_USD} 之间"
+            "cost_limit_micro_cny 必须在 1.."
+            f"{AUTHORIZED_COST_LIMIT_MICRO_CNY} 之间"
         )
 
 
@@ -213,7 +213,7 @@ def _insert_binding_records(
     dataset: ReportExplainEvalDataset,
     binding: dict[str, Any],
     *,
-    cost_limit_micro_usd: int,
+    cost_limit_micro_cny: int,
 ) -> str:
     release_id = binding["release_id"]
     release = conn.execute(
@@ -302,7 +302,7 @@ def _insert_binding_records(
         """
         INSERT INTO llm_budget_scope (
             principal_id, session_id, token_limit,
-            cost_limit_micro_usd
+            cost_limit_micro_cny
         ) VALUES (%s, %s, %s, %s)
         ON CONFLICT (principal_id, session_id) DO NOTHING
         """,
@@ -310,12 +310,12 @@ def _insert_binding_records(
             binding["principal_id"],
             binding["session_id"],
             AUTHORIZED_TOKEN_LIMIT,
-            cost_limit_micro_usd,
+            cost_limit_micro_cny,
         ),
     )
     budget = conn.execute(
         """
-        SELECT token_limit, cost_limit_micro_usd, budget_status
+        SELECT token_limit, cost_limit_micro_cny, budget_status
         FROM llm_budget_scope
         WHERE principal_id = %s
           AND session_id = %s
@@ -325,8 +325,8 @@ def _insert_binding_records(
     if (
         budget is None
         or budget["token_limit"] != AUTHORIZED_TOKEN_LIMIT
-        or budget["cost_limit_micro_usd"]
-        != cost_limit_micro_usd
+        or budget["cost_limit_micro_cny"]
+        != cost_limit_micro_cny
     ):
         raise ValueError("评测预算作用域与授权参数不一致")
     if budget["budget_status"] != "ACTIVE":
@@ -399,12 +399,12 @@ def _session_usage(
             COALESCE(
                 SUM(
                     COALESCE(
-                        attempt.cost_micro_usd,
-                        attempt.reserved_cost_micro_usd
+                        attempt.cost_micro_cny,
+                        attempt.reserved_cost_micro_cny
                     )
                 ),
                 0
-            )::bigint AS cost_micro_usd
+            )::bigint AS cost_micro_cny
         FROM llm_provider_attempt attempt
         JOIN llm_logical_call call
           ON call.logical_call_pk = attempt.logical_call_pk
@@ -419,7 +419,7 @@ def _session_usage(
             binding["release_id"],
         ),
     ).fetchone()
-    return int(row["attempts"]), int(row["cost_micro_usd"])
+    return int(row["attempts"]), int(row["cost_micro_cny"])
 
 
 def _run_ledger_stats(conn, run_id: str) -> tuple[int, int, int]:
@@ -431,12 +431,12 @@ def _run_ledger_stats(conn, run_id: str) -> tuple[int, int, int]:
             COALESCE(
                 SUM(
                     COALESCE(
-                        attempt.cost_micro_usd,
-                        attempt.reserved_cost_micro_usd
+                        attempt.cost_micro_cny,
+                        attempt.reserved_cost_micro_cny
                     )
                 ),
                 0
-            )::bigint AS cost_micro_usd
+            )::bigint AS cost_micro_cny
         FROM llm_logical_call call
         LEFT JOIN llm_provider_attempt attempt
           ON attempt.logical_call_pk = call.logical_call_pk
@@ -447,7 +447,7 @@ def _run_ledger_stats(conn, run_id: str) -> tuple[int, int, int]:
     return (
         int(row["calls"]),
         int(row["attempts"]),
-        int(row["cost_micro_usd"]),
+        int(row["cost_micro_cny"]),
     )
 
 
@@ -470,7 +470,7 @@ def build_real_outcome(
     tool_calls_used: int,
     model_call_count: int,
     provider_attempt_count: int,
-    provider_cost_micro_usd: int,
+    provider_cost_micro_cny: int,
     latency_ms: int,
 ) -> ReportExplainCaseOutcome:
     citations = [
@@ -529,7 +529,7 @@ def build_real_outcome(
         tool_calls_used=tool_calls_used,
         model_call_count=model_call_count,
         provider_attempt_count=provider_attempt_count,
-        provider_cost_micro_usd=provider_cost_micro_usd,
+        provider_cost_micro_cny=provider_cost_micro_cny,
         latency_ms=latency_ms,
         critical_fact_count=len(fact_refs),
         cited_critical_fact_count=cited_critical_count,
@@ -548,7 +548,7 @@ async def _execute_cases(
     conn,
     llm_gateway: str,
     max_provider_attempts: int,
-    cost_limit_micro_usd: int,
+    cost_limit_micro_cny: int,
     report_explain_contract_version: str,
     model: ReportExplanationModel | None = None,
     policy_retriever: ReportPolicyRetriever | None = None,
@@ -634,7 +634,7 @@ async def _execute_cases(
                 tool_calls_used=explanation.tool_calls_used,
                 model_call_count=model_calls,
                 provider_attempt_count=provider_attempts,
-                provider_cost_micro_usd=provider_cost,
+                provider_cost_micro_cny=provider_cost,
                 latency_ms=latency_ms,
             )
             outcomes.append(outcome)
@@ -642,7 +642,7 @@ async def _execute_cases(
                 f"{case_id} status={outcome.explanation_status} "
                 f"degraded={str(outcome.degraded).lower()} "
                 f"calls={model_calls} attempts={provider_attempts} "
-                f"cost_micro_usd={provider_cost}",
+                f"cost_micro_cny={provider_cost}",
                 flush=True,
             )
             if (
@@ -656,7 +656,7 @@ async def _execute_cases(
         attempts, cost = _session_usage(conn, binding)
         if attempts > max_provider_attempts:
             raise RuntimeError("provider attempts 超过授权上限")
-        if cost > cost_limit_micro_usd:
+        if cost > cost_limit_micro_cny:
             raise RuntimeError("provider 费用超过授权上限")
         return outcomes
     finally:
@@ -688,7 +688,7 @@ def main(argv: list[str] | None = None) -> int:
         args = parse_args(argv)
         validate_run_limits(
             max_provider_attempts=args.max_provider_attempts,
-            cost_limit_micro_usd=args.cost_limit_micro_usd,
+            cost_limit_micro_cny=args.cost_limit_micro_cny,
         )
         dataset = load_report_explain_eval_dataset(args.dataset)
         binding = evaluation_binding(
@@ -735,8 +735,8 @@ def main(argv: list[str] | None = None) -> int:
                     conn,
                     dataset,
                     binding,
-                    cost_limit_micro_usd=(
-                        args.cost_limit_micro_usd
+                    cost_limit_micro_cny=(
+                        args.cost_limit_micro_cny
                     ),
                 )
             outcomes = asyncio.run(
@@ -748,8 +748,8 @@ def main(argv: list[str] | None = None) -> int:
                     max_provider_attempts=(
                         args.max_provider_attempts
                     ),
-                    cost_limit_micro_usd=(
-                        args.cost_limit_micro_usd
+                    cost_limit_micro_cny=(
+                        args.cost_limit_micro_cny
                     ),
                     report_explain_contract_version=(
                         contract_version
@@ -761,7 +761,7 @@ def main(argv: list[str] | None = None) -> int:
         _write_outcomes(args.output, outcomes)
         print(
             f"outcomes={len(outcomes)} attempts={attempts} "
-            f"cost_micro_usd={cost} output={args.output}"
+            f"cost_micro_cny={cost} output={args.output}"
         )
         return 0
     except PolicyRetrievalError as exc:

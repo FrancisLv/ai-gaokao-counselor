@@ -240,8 +240,8 @@ func runRuntimeLoadNormal(t *testing.T) loadtest.Scenario {
 		ProviderCalls:    providerCalls,
 		Metrics: map[string]int64{
 			"provider_attempts":  int64(attempts),
-			"reserved_micro_usd": reserved,
-			"settled_micro_usd":  settled,
+			"reserved_micro_cny": reserved,
+			"settled_micro_cny":  settled,
 		},
 		Notes: []string{
 			"并发分档：1、4、8、16",
@@ -327,8 +327,8 @@ func runRuntimeLoadProviderCapacity(
 		Metrics: map[string]int64{
 			"provider_attempts":  int64(attempts),
 			"logical_calls":      int64(logicalCalls),
-			"reserved_micro_usd": reserved,
-			"settled_micro_usd":  settled,
+			"reserved_micro_cny": reserved,
+			"settled_micro_cny":  settled,
 		},
 		Notes: []string{
 			"provider 并发上限：全局 2、单模型 2",
@@ -389,7 +389,7 @@ func runRuntimeLoadAccountBudgetReject(
 		reserved+settled <= 5_000
 	return loadtest.Scenario{
 		Name:             "account_budget_reject",
-		Description:      "账号可用额度为 5000 USD_MICRO，12 并发提交 48 个请求，验证原子预占与拒绝。",
+		Description:      "账号可用额度为 5000 CNY_MICRO，12 并发提交 48 个请求，验证原子预占与拒绝。",
 		Requests:         requests,
 		ValidSamples:     classified.successes + classified.expectedByCode[llmgw.ReasonAccountBudgetExceeded],
 		Successful:       classified.successes,
@@ -399,9 +399,9 @@ func runRuntimeLoadAccountBudgetReject(
 		LatencyMS:        loadtest.SummarizeLatencies(classified.latencies),
 		ProviderCalls:    providerCalls,
 		Metrics: map[string]int64{
-			"limit_micro_usd":    5_000,
-			"reserved_micro_usd": reserved,
-			"settled_micro_usd":  settled,
+			"limit_micro_cny":    5_000,
+			"reserved_micro_cny": reserved,
+			"settled_micro_cny":  settled,
 			"provider_attempts":  int64(attempts),
 		},
 		Notes: []string{
@@ -427,7 +427,7 @@ func runRuntimeLoadGlobalBudgetReject(
 		t,
 		provider,
 		llmgw.WithBudgetPolicy(llmgw.BudgetPolicy{
-			GlobalDailyLimitMicroUSD: 5_000,
+			GlobalDailyLimitMicroCNY: 5_000,
 			BillingTimezone:          "Asia/Shanghai",
 		}),
 		llmgw.WithRetryPolicy(0, 0, 0, nil),
@@ -456,8 +456,8 @@ func runRuntimeLoadGlobalBudgetReject(
 	var reserved, settled int64
 	var attempts int
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT COALESCE(SUM(reserved_micro_usd), 0),
-		       COALESCE(SUM(settled_micro_usd), 0)
+		SELECT COALESCE(SUM(reserved_micro_cny), 0),
+		       COALESCE(SUM(settled_micro_cny), 0)
 		FROM llm_platform_budget_period
 	`).Scan(&reserved, &settled); err != nil {
 		t.Fatalf("读取全站预算: %v", err)
@@ -476,7 +476,7 @@ func runRuntimeLoadGlobalBudgetReject(
 		reserved+settled <= 5_000
 	return loadtest.Scenario{
 		Name:             "global_budget_reject",
-		Description:      "全站日预算为 5000 USD_MICRO，12 并发提交 48 个请求，验证共享费用保险丝。",
+		Description:      "全站日预算为 5000 CNY_MICRO，12 并发提交 48 个请求，验证共享费用保险丝。",
 		Requests:         requests,
 		ValidSamples:     classified.successes + classified.expectedByCode[llmgw.ReasonGlobalBudgetExceeded],
 		Successful:       classified.successes,
@@ -486,9 +486,9 @@ func runRuntimeLoadGlobalBudgetReject(
 		LatencyMS:        loadtest.SummarizeLatencies(classified.latencies),
 		ProviderCalls:    providerCalls,
 		Metrics: map[string]int64{
-			"limit_micro_usd":    5_000,
-			"reserved_micro_usd": reserved,
-			"settled_micro_usd":  settled,
+			"limit_micro_cny":    5_000,
+			"reserved_micro_cny": reserved,
+			"settled_micro_cny":  settled,
 			"provider_attempts":  int64(attempts),
 		},
 		Notes: []string{
@@ -705,7 +705,7 @@ func readPrincipalBudgetState(
 ) (reserved int64, settled int64, attempts int) {
 	t.Helper()
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT reserved_micro_usd, settled_micro_usd
+		SELECT reserved_micro_cny, settled_micro_cny
 		FROM llm_principal_budget_account
 		WHERE principal_id = $1
 	`, fixture.principal).Scan(&reserved, &settled); err != nil {

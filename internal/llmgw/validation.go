@@ -217,8 +217,8 @@ func (s *Service) loadRoute(ctx context.Context, req governedRequest, binding ru
 		route.models = append(route.models, modelPrice{
 			modelID:    modelID,
 			provider:   priceRow.Provider,
-			inputRate:  priceRow.InputMicroUsdPerMillionTokens,
-			outputRate: priceRow.OutputMicroUsdPerMillionTokens,
+			inputRate:  priceRow.InputMicroCnyPerMillionTokens,
+			outputRate: priceRow.OutputMicroCnyPerMillionTokens,
 		})
 	}
 

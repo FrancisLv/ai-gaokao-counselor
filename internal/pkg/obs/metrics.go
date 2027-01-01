@@ -27,7 +27,7 @@ const (
 	MetricAgentRecoverySeriesStart       = "agent_recovery_series_start_time_seconds"
 	MetricAgentDegraded                  = "agent_degraded_total"
 	MetricLLMProviderAttempts            = "llm_provider_attempts_total"
-	MetricLLMProviderCostMicroUSD        = "llm_provider_cost_micro_usd_total"
+	MetricLLMProviderCostMicroCNY        = "llm_provider_cost_micro_cny_total"
 	MetricLLMProviderTokens              = "llm_provider_tokens_total"
 	MetricLLMBudgetRejections            = "llm_budget_rejections_total"
 	MetricLLMBudgetRejectionsSeriesStart = "llm_budget_rejections_series_start_time_seconds"
@@ -68,7 +68,7 @@ type RuntimeMetrics struct {
 	agentRecoverySeriesStart       metric.Float64Gauge
 	agentDegraded                  metric.Int64Counter
 	llmProviderAttempts            metric.Int64Counter
-	llmProviderCostMicroUSD        metric.Int64Counter
+	llmProviderCostMicroCNY        metric.Int64Counter
 	llmProviderTokens              metric.Int64Counter
 	llmBudgetRejections            metric.Int64Counter
 	llmBudgetRejectionsSeriesStart metric.Float64Gauge
@@ -155,11 +155,11 @@ func NewRuntimeMetrics(meter metric.Meter) *RuntimeMetrics {
 			MetricLLMProviderAttempts,
 			metric.WithDescription("provider attempts"),
 		),
-		llmProviderCostMicroUSD: int64Counter(
+		llmProviderCostMicroCNY: int64Counter(
 			meter,
-			MetricLLMProviderCostMicroUSD,
+			MetricLLMProviderCostMicroCNY,
 			metric.WithDescription(
-				"settled provider cost in micro USD",
+				"settled provider cost in micro CNY",
 			),
 			metric.WithUnit("1"),
 		),
@@ -475,15 +475,15 @@ func (m *RuntimeMetrics) LLMProviderCost(
 	role string,
 	modelID string,
 	provider string,
-	costMicroUSD int64,
+	costMicroCNY int64,
 ) {
-	if m == nil || m.llmProviderCostMicroUSD == nil ||
-		costMicroUSD <= 0 {
+	if m == nil || m.llmProviderCostMicroCNY == nil ||
+		costMicroCNY <= 0 {
 		return
 	}
-	m.llmProviderCostMicroUSD.Add(
+	m.llmProviderCostMicroCNY.Add(
 		ctx,
-		costMicroUSD,
+		costMicroCNY,
 		metric.WithAttributes(
 			attribute.String("model_role", normalizeModelRole(role)),
 			attribute.String("model_id", normalizeModelID(modelID)),

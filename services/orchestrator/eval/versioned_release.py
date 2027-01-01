@@ -61,8 +61,14 @@ RELEASE_SIGNOFF_SCHEMA_VERSION = (
 READONLY_INQUIRY_EVAL_SCHEMA_VERSION = (
     "readonly-inquiry-eval-run-v1"
 )
+READONLY_INQUIRY_EVAL_SCHEMA_VERSION_V2 = (
+    "readonly-inquiry-eval-run-v2"
+)
 READONLY_INQUIRY_EVALUATION_CONTRACT_VERSION = (
     "readonly-inquiry-eval-v1"
+)
+READONLY_INQUIRY_EVALUATION_CONTRACT_VERSION_V2 = (
+    "readonly-inquiry-eval-v2"
 )
 READONLY_INQUIRY_RELEASE_SIGNOFF_SCHEMA_VERSION = (
     "versioned-readonly-inquiry-release-signoff-v1"
@@ -600,9 +606,12 @@ def validate_readonly_inquiry_eval(
         raise VersionedReleaseEvidenceError(
             "readonly inquiry evaluation integrity is invalid"
         ) from exc
+    schema_version = payload.get("schema_version")
     _require(
-        payload.get("schema_version")
-        == READONLY_INQUIRY_EVAL_SCHEMA_VERSION,
+        schema_version in {
+            READONLY_INQUIRY_EVAL_SCHEMA_VERSION,
+            READONLY_INQUIRY_EVAL_SCHEMA_VERSION_V2,
+        },
         "readonly inquiry evaluation schema_version is unsupported",
     )
     execution = payload.get("execution")
@@ -615,12 +624,30 @@ def validate_readonly_inquiry_eval(
         and execution.get("execution_mode") == "REAL_MODEL",
         "readonly inquiry evaluation must be REAL_MODEL",
     )
+    dataset_contract = (
+        dataset.get("evaluation_contract_version")
+        if isinstance(dataset, Mapping)
+        else None
+    )
     _require(
         isinstance(dataset, Mapping)
-        and dataset.get("owner_status") == "SIGNED_OFF"
-        and dataset.get("evaluation_contract_version")
-        == READONLY_INQUIRY_EVALUATION_CONTRACT_VERSION,
-        "readonly inquiry dataset must be SIGNED_OFF with v1 contract",
+        and dataset.get("owner_status") == "SIGNED_OFF",
+        "readonly inquiry dataset must be SIGNED_OFF",
+    )
+    _require(
+        (schema_version, dataset_contract)
+        in {
+            (
+                READONLY_INQUIRY_EVAL_SCHEMA_VERSION,
+                READONLY_INQUIRY_EVALUATION_CONTRACT_VERSION,
+            ),
+            (
+                READONLY_INQUIRY_EVAL_SCHEMA_VERSION_V2,
+                READONLY_INQUIRY_EVALUATION_CONTRACT_VERSION_V2,
+            ),
+        },
+        "readonly inquiry evaluation schema and contract "
+        "versions must match",
     )
     expected_contract = _readonly_inquiry_contract_identity(runtime)
     _require(
@@ -725,8 +752,8 @@ def validate_readonly_inquiry_eval(
             "provider_attempt_count_total": int(
                 metrics["provider_attempt_count_total"]
             ),
-            "provider_cost_total_micro_usd": int(
-                metrics["provider_cost_total_micro_usd"]
+            "provider_cost_total_micro_cny": int(
+                metrics["provider_cost_total_micro_cny"]
             ),
         },
     )
@@ -1306,7 +1333,7 @@ def _validate_agent_cost_authorization(
         isinstance(authorization, Mapping),
         f"{label} cost confirmation is required",
     )
-    limit = authorization.get("cost_limit_micro_usd")
+    limit = authorization.get("cost_limit_micro_cny")
     _require(
         isinstance(limit, int)
         and not isinstance(limit, bool)
@@ -1325,7 +1352,7 @@ def _validate_agent_cost_authorization(
         f"{label} cost confirmed_at",
     )
     total_cost = metrics.get(
-        "provider_cost_total_micro_usd"
+        "provider_cost_total_micro_cny"
     )
     _require(
         isinstance(total_cost, int)
@@ -1336,7 +1363,7 @@ def _validate_agent_cost_authorization(
     return {
         "confirmed_at": confirmed_at,
         "confirmed_by": confirmed_by,
-        "cost_limit_micro_usd": limit,
+        "cost_limit_micro_cny": limit,
     }
 
 
@@ -1429,8 +1456,8 @@ def _validate_agent_real_eval_payload(
         "provider_attempt_count_total": int(
             metrics.get("provider_attempt_count_total") or 0
         ),
-        "provider_cost_total_micro_usd": int(
-            metrics.get("provider_cost_total_micro_usd") or 0
+        "provider_cost_total_micro_cny": int(
+            metrics.get("provider_cost_total_micro_cny") or 0
         ),
         "case_count": case_count,
         "cost_confirmation": cost_confirmation,
@@ -1530,7 +1557,7 @@ def _validate_agent_trajectory_fault_eval_payload(
     _require(
         metrics.get("provider_attempt_count_total") == 0
         and metrics.get("provider_backed_answer_count") == 0
-        and metrics.get("provider_cost_total_micro_usd")
+        and metrics.get("provider_cost_total_micro_cny")
         == 0,
         "fault-injected trajectory contains provider execution",
     )
@@ -1705,8 +1732,8 @@ def validate_agent_trajectory_eval(
             "provider_attempt_count_total": main_identity[
                 "provider_attempt_count_total"
             ],
-            "provider_cost_total_micro_usd": main_identity[
-                "provider_cost_total_micro_usd"
+            "provider_cost_total_micro_cny": main_identity[
+                "provider_cost_total_micro_cny"
             ],
             "cost_confirmation": main_identity[
                 "cost_confirmation"

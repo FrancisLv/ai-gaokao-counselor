@@ -100,7 +100,7 @@ func TestProviderCostMetricCountsOnceAcrossCacheAndReplay(
 	var costs []int64
 	for _, scope := range resourceMetrics.ScopeMetrics {
 		for _, recorded := range scope.Metrics {
-			if recorded.Name != obs.MetricLLMProviderCostMicroUSD {
+			if recorded.Name != obs.MetricLLMProviderCostMicroCNY {
 				continue
 			}
 			sum, ok := recorded.Data.(metricdata.Sum[int64])

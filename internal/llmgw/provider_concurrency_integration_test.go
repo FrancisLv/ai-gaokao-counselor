@@ -135,7 +135,7 @@ func TestProviderConcurrencyDeniesBeforeProviderCall(t *testing.T) {
 	}
 	var reserved int64
 	if err := fixture.pool.QueryRow(context.Background(), `
-		SELECT COALESCE(SUM(cost_reserved_micro_usd), 0)
+		SELECT COALESCE(SUM(cost_reserved_micro_cny), 0)
 		FROM llm_budget_scope
 		WHERE principal_id = $1
 	`, fixture.principal).Scan(&reserved); err != nil {

@@ -2,9 +2,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.0 |
+| 版本 | v1.1 |
 | 状态 | 已确认；作为 M5 LLM 治理实现基线 |
-| 上游 | [PRD v1.3 FR-20/FR-21/FR-22](../prd.md)、[ADR-0003](../adr/0003-deepseek-early-llm-experimental.md)、[ADR-0004](../adr/0004-immutable-content-hash-release-id.md) |
+| 上游 | [PRD v1.3 FR-20/FR-21/FR-22](../prd.md)、[ADR-0003](../adr/0003-deepseek-early-llm-experimental.md)、[ADR-0004](../adr/0004-immutable-content-hash-release-id.md)、[ADR-0139](../adr/0139-cny-micro-as-llm-accounting-unit.md) |
 | 关联 | [Run Lifecycle Contract](./run-lifecycle.md)、[Evidence Contract](./evidence-contract.md) |
 
 ## 1. 目标与边界
@@ -49,22 +49,22 @@ BudgetScope
   budget_scope_id: opaque string
   principal_id: trusted identity
   session_id: UUID
-  currency: USD_MICRO
+  currency: CNY_MICRO
   token_limit: 50000
-  cost_limit_micro_usd: 150000      # $0.15
+  cost_limit_micro_cny: 1023000     # 旧 $0.15 按迁移口径换算后的历史默认值
   provider_tokens_settled: int64
   provider_tokens_reserved: int64
-  cost_settled_micro_usd: int64
-  cost_reserved_micro_usd: int64
+  cost_settled_micro_cny: int64
+  cost_reserved_micro_cny: int64
   budget_status: ACTIVE | BUDGET_OVERRUN
   overrun_at: timestamp | null
 ```
 
 - `budget_scope_id` 由服务端根据 principal 与 session 生成，不接受客户端覆盖。
 - `llm_budget_scope` 继续记录 session 的 token 和费用使用量，但
-  `token_limit`／`cost_limit_micro_usd` 不再是新调用硬门禁；历史
+  `token_limit`／`cost_limit_micro_cny` 不再是新调用硬门禁；历史
   `BUDGET_OVERRUN` 不删除、不改写。
-- 真实费用硬预算由用户账号额度和全站日费用上限执行，统一使用 `USD_MICRO`。
+- 真实费用硬预算由用户账号额度和全站日费用上限执行，统一使用 `CNY_MICRO`。
   两层预占、结算、待对账和 `BUDGET_OVERRUN` 在同一个 PostgreSQL 事务中提交，
   固定锁顺序为 session 使用量 → 账号 → 全站。
 - 并发调用接近账号或全站上限时必须原子裁决，禁止先查余额再无条件更新。
@@ -81,16 +81,19 @@ BudgetScope
 PriceTable
   price_table_version: string
   effective_at: RFC3339 UTC
-  currency_unit: USD_MICRO
+  currency_unit: CNY_MICRO
   exchange_rate_version: string | null
   models:
     model_id
-    input_micro_usd_per_million_tokens
-    output_micro_usd_per_million_tokens
+    input_micro_cny_per_million_tokens
+    output_micro_cny_per_million_tokens
 ```
 
 - 价格必须来自已发布的 `price_table_version`。
-- 供应商以人民币报价时，必须记录汇率版本和换算后的 USD_MICRO。
+- DeepSeek 国内 API 直接采用人民币官方价格，不再由美元价换算；当前高峰、
+  缓存未命中价格为 `deepseek-v4-pro` 输入 `¥9`／输出 `¥27` 每百万 tokens，
+  `deepseek-flash` 输入 `¥2`／输出 `¥8` 每百万 tokens。
+- 仅当未来供应商以外币报价且需要内部换算时，才记录汇率版本。
 - 缺少当前价格时返回 `PRICE_UNAVAILABLE`，不得按旧价格猜测。
 - 价格更新不得改变已经结算的调用账本。
 
@@ -241,8 +244,8 @@ ChatResponse
     input_tokens
     output_tokens
   cost:
-    currency: USD_MICRO
-    actual_micro_usd
+    currency: CNY_MICRO
+    actual_micro_cny
     settlement_status
   attempts: list<AttemptSummary>
   ledger_entry_id
@@ -437,7 +440,7 @@ logical_call
   route_version
   cache_hit
   status: RESERVED | IN_PROGRESS | SUCCEEDED | FAILED | PARTIAL_UNKNOWN | BUDGET_OVERRUN
-  reservation_micro_usd
+  reservation_micro_cny
   created_at / updated_at
 ```
 
@@ -451,7 +454,7 @@ provider_attempt
   provider
   request_started_at / finished_at
   input_tokens / output_tokens
-  cost_micro_usd
+  cost_micro_cny
   status:
     RESERVED |
     SUCCEEDED |

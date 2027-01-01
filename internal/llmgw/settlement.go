@@ -19,7 +19,7 @@ func (s *Service) settleCall(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 	actualTokens int64,
 ) (*llmgwv1.ChatResponse, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -47,9 +47,9 @@ func (s *Service) settleCall(
 	}
 	affected, err := queries.SettleBudget(ctx, llmgwdb.SettleBudgetParams{
 		ProviderTokensReserved: prepared.reservedTokens,
-		CostReservedMicroUsd:   prepared.reservedCost,
+		CostReservedMicroCny:   prepared.reservedCost,
 		ProviderTokensSettled:  actualTokens,
-		CostSettledMicroUsd:    actualCostMicroUSD,
+		CostSettledMicroCny:    actualCostMicroCNY,
 		UpdatedAt:              databaseTimestamp(finishedAt),
 		Column6:                databaseUUID(prepared.logicalCallPK),
 	})
@@ -64,7 +64,7 @@ func (s *Service) settleCall(
 		tx,
 		prepared.logicalCallPK,
 		prepared.reservedCost,
-		actualCostMicroUSD,
+		actualCostMicroCNY,
 		finishedAt,
 	); err != nil {
 		return nil, err
@@ -75,7 +75,7 @@ func (s *Service) settleCall(
 		llmgwdb.MarkAttemptSucceededParams{
 			InputTokens:  databaseInt8(result.InputTokens),
 			OutputTokens: databaseInt8(result.OutputTokens),
-			CostMicroUsd: databaseInt8(actualCostMicroUSD),
+			CostMicroCny: databaseInt8(actualCostMicroCNY),
 			Column4:      nullableText(result.ProviderRequestID),
 			FinishedAt:   databaseTimestamp(finishedAt),
 			Column6:      databaseUUID(prepared.attemptID),
@@ -92,7 +92,7 @@ func (s *Service) settleCall(
 		llmgwdb.CompleteLogicalCallParams{
 			ActualInputTokens:  databaseInt8(result.InputTokens),
 			ActualOutputTokens: databaseInt8(result.OutputTokens),
-			ActualCostMicroUsd: databaseInt8(actualCostMicroUSD),
+			ActualCostMicroCny: databaseInt8(actualCostMicroCNY),
 			ResponsePayload:    payload,
 			CompletedAt:        databaseTimestamp(finishedAt),
 			Column6:            databaseUUID(prepared.logicalCallPK),
@@ -112,7 +112,7 @@ func (s *Service) settleCall(
 		prepared.role,
 		prepared.selected.modelID,
 		prepared.selected.provider,
-		actualCostMicroUSD,
+		actualCostMicroCNY,
 	)
 	s.recordProviderTokens(
 		ctx,
@@ -127,7 +127,7 @@ func (s *Service) settleCall(
 	if err != nil {
 		return nil, err
 	}
-	return buildResponse(prepared, result, actualCostMicroUSD, attempts), nil
+	return buildResponse(prepared, result, actualCostMicroCNY, attempts), nil
 }
 
 func (s *Service) releaseUnchargedCall(ctx context.Context, prepared *preparedCall) error {
@@ -186,7 +186,7 @@ func (s *Service) releaseKnownUnchargedFailure(
 		persistenceCtx,
 		llmgwdb.ReleaseBudgetReservationParams{
 			ProviderTokensReserved: prepared.reservedTokens,
-			CostReservedMicroUsd:   prepared.reservedCost,
+			CostReservedMicroCny:   prepared.reservedCost,
 			UpdatedAt:              databaseTimestamp(finishedAt),
 			Column4:                databaseUUID(prepared.logicalCallPK),
 		},
@@ -300,7 +300,7 @@ func (s *Service) markBudgetOverrun(
 	ctx context.Context,
 	prepared *preparedCall,
 	result providerResult,
-	actualCostMicroUSD int64,
+	actualCostMicroCNY int64,
 ) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -350,7 +350,7 @@ func (s *Service) markBudgetOverrun(
 		llmgwdb.MarkAttemptBudgetOverrunParams{
 			InputTokens:  databaseInt8(result.InputTokens),
 			OutputTokens: databaseInt8(result.OutputTokens),
-			CostMicroUsd: databaseInt8(actualCostMicroUSD),
+			CostMicroCny: databaseInt8(actualCostMicroCNY),
 			Column4:      nullableText(result.ProviderRequestID),
 			ErrorCode:    databaseText(ReasonBudgetOverrun),
 			FinishedAt:   databaseTimestamp(finishedAt),
@@ -369,7 +369,7 @@ func (s *Service) markBudgetOverrun(
 		llmgwdb.MarkLogicalCallBudgetOverrunParams{
 			ActualInputTokens:  databaseInt8(result.InputTokens),
 			ActualOutputTokens: databaseInt8(result.OutputTokens),
-			ActualCostMicroUsd: databaseInt8(actualCostMicroUSD),
+			ActualCostMicroCny: databaseInt8(actualCostMicroCNY),
 			ErrorReason:        databaseText(ReasonBudgetOverrun),
 			UpdatedAt:          databaseTimestamp(finishedAt),
 			Column6:            databaseUUID(prepared.logicalCallPK),
@@ -389,7 +389,7 @@ func (s *Service) markBudgetOverrun(
 		prepared.role,
 		prepared.selected.modelID,
 		prepared.selected.provider,
-		actualCostMicroUSD,
+		actualCostMicroCNY,
 	)
 	s.recordProviderTokens(
 		ctx,

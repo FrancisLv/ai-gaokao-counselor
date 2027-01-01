@@ -2202,10 +2202,10 @@ function formatExtractionElapsed(seconds: number): string {
   return minutes > 0 ? `${minutes} 分 ${remaining} 秒` : `${remaining} 秒`;
 }
 
-function formatMicroUSD(value: number | null | undefined): string {
+function formatMicroCNY(value: number | null | undefined): string {
   if (value === null || value === undefined) return "不可用";
   const sign = value < 0 ? "-" : "";
-  return `${sign}$${(Math.abs(value) / 1_000_000).toFixed(4)}`;
+  return `${sign}¥${(Math.abs(value) / 1_000_000).toFixed(4)}`;
 }
 
 function prefilterModeLabel(mode: string): string {
@@ -4195,8 +4195,8 @@ function parseDiagnosticLocation(
               <dt>预筛实际费用</dt>
               <dd>
                 {{
-                  formatMicroUSD(
-                    prefilterEfficiency.prefilter_actual_cost_micro_usd,
+                  formatMicroCNY(
+                    prefilterEfficiency.prefilter_actual_cost_micro_cny,
                   )
                 }}
               </dd>
@@ -4205,8 +4205,8 @@ function parseDiagnosticLocation(
               <dt>主模型实际费用</dt>
               <dd>
                 {{
-                  formatMicroUSD(
-                    prefilterEfficiency.main_model_actual_cost_micro_usd,
+                  formatMicroCNY(
+                    prefilterEfficiency.main_model_actual_cost_micro_cny,
                   )
                 }}
               </dd>
@@ -4215,8 +4215,8 @@ function parseDiagnosticLocation(
               <dt>不启用预筛时预计费用</dt>
               <dd>
                 {{
-                  formatMicroUSD(
-                    prefilterEfficiency.estimated_no_prefilter_main_cost_micro_usd,
+                  formatMicroCNY(
+                    prefilterEfficiency.estimated_no_prefilter_main_cost_micro_cny,
                   )
                 }}
               </dd>
@@ -4225,8 +4225,8 @@ function parseDiagnosticLocation(
               <dt>预计节省</dt>
               <dd>
                 {{
-                  formatMicroUSD(
-                    prefilterEfficiency.estimated_net_saving_micro_usd,
+                  formatMicroCNY(
+                    prefilterEfficiency.estimated_net_saving_micro_cny,
                   )
                 }}
               </dd>

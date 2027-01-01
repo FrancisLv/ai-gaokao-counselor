@@ -26,7 +26,7 @@ def _quality_report(*, gate_status="PASS", failed_metrics=(), metrics=None):
         "run_reproducibility_rate": 1.0,
         "budget_reconciliation_pending_count": 0,
         "session_token_count_max": 100,
-        "session_cost_micro_usd_max": 100,
+        "session_cost_micro_cny_max": 100,
         "budget_violation_count": 0,
     }
     metric_values.update(metrics or {})
@@ -150,8 +150,8 @@ def _evaluate(
                 metrics["run_active_execution_p99_ms"]
             ),
             "provider_token_count": int(metrics["session_token_count_max"]),
-            "provider_cost_micro_usd": int(
-                metrics["session_cost_micro_usd_max"]
+            "provider_cost_micro_cny": int(
+                metrics["session_cost_micro_cny_max"]
             ),
             "budget_violation_count": int(
                 metrics["budget_violation_count"]
@@ -212,7 +212,7 @@ def _evaluate(
                     "result_kind": "V1_FORMAL",
                     "result_version": "result-1",
                     "run_id": "run-1",
-                    "provider_cost_micro_usd": 100,
+                    "provider_cost_micro_cny": 100,
                     "report_text": "report",
                     "candidate_keys": ["candidate-1"],
                     "excluded_candidate_keys": [],
@@ -325,7 +325,7 @@ class M5bReleaseGateTests(unittest.TestCase):
             dataset=dataset,
             quality_report=_quality_report(
                 gate_status="FAIL",
-                failed_metrics=("session_cost_micro_usd",),
+                failed_metrics=("session_cost_micro_cny",),
             ),
             security_evidence=_passing_security_evidence(),
         )

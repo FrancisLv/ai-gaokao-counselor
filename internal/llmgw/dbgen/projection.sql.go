@@ -30,7 +30,7 @@ INSERT INTO llm_call_log (
     attempt_id,
     route_version,
     price_table_version,
-    cost_micro_usd,
+    cost_micro_cny,
     settlement_status
 )
 VALUES (
@@ -72,7 +72,7 @@ type InsertFailedProjectionParams struct {
 	Column13          pgtype.UUID
 	RouteVersion      pgtype.Text
 	PriceTableVersion pgtype.Text
-	CostMicroUsd      pgtype.Int8
+	CostMicroCny      pgtype.Int8
 }
 
 func (q *Queries) InsertFailedProjection(ctx context.Context, arg InsertFailedProjectionParams) error {
@@ -92,7 +92,7 @@ func (q *Queries) InsertFailedProjection(ctx context.Context, arg InsertFailedPr
 		arg.Column13,
 		arg.RouteVersion,
 		arg.PriceTableVersion,
-		arg.CostMicroUsd,
+		arg.CostMicroCny,
 	)
 	return err
 }
@@ -116,7 +116,7 @@ INSERT INTO llm_call_log (
     attempt_id,
     route_version,
     price_table_version,
-    cost_micro_usd,
+    cost_micro_cny,
     settlement_status,
     cache_hit,
     cache_key_hash
@@ -161,7 +161,7 @@ type InsertSuccessProjectionParams struct {
 	Column12          interface{}
 	RouteVersion      pgtype.Text
 	PriceTableVersion pgtype.Text
-	CostMicroUsd      pgtype.Int8
+	CostMicroCny      pgtype.Int8
 	SettlementStatus  pgtype.Text
 	CacheHit          bool
 	CacheKeyHash      pgtype.Text
@@ -183,7 +183,7 @@ func (q *Queries) InsertSuccessProjection(ctx context.Context, arg InsertSuccess
 		arg.Column12,
 		arg.RouteVersion,
 		arg.PriceTableVersion,
-		arg.CostMicroUsd,
+		arg.CostMicroCny,
 		arg.SettlementStatus,
 		arg.CacheHit,
 		arg.CacheKeyHash,

@@ -8,6 +8,11 @@
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0130](../adr/0130-controlled-readonly-inquiry-agent.md) |
 | 关联 | [Report Policy Q&A Contract](./report-policy-qa.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Durable Agent Execution Contract](./durable-agent-execution.md)、[ADR-0135](../adr/0135-durable-agent-execution-and-tool-idempotency.md)、[Retrieval Contract](./retrieval-contract.md)、[Report Explanation Evaluation](./report-explain-evaluation.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 
+> 后续回答生成策略已由
+> [Policy Answer Deterministic-First Contract](./policy-answer-deterministic-first.md)
+> 规划为“确定性优先、模型按需增强”。在实现和新评测契约签核前，本契约与现有
+> active release 的行为保持不变。
+
 ## 1. 目标与边界
 
 本契约把现有报告解释和报告内政策追问收口为受控只读信息查询：
@@ -249,6 +254,7 @@ message PolicyAnswer {
   bool degraded = 11;
   string degradation_reason = 12;
   string answer = 13;
+  string answer_mode = 14;
 }
 ```
 
@@ -260,6 +266,8 @@ message PolicyAnswer {
 - `ReportExplanation.schema_version = 15`；
 - `ReportExplanationAction.handoff_id = 4`；
 - `ReportExplanationAction.expires_at = 5`。
+- `ReportExplanationBlock.answer_mode = 5`；
+- `PolicyAnswer.answer_mode = 14`。
 
 `PolicyEvidenceResult` 和旧字段布局保持不变。新 `POLICY_ANSWER` 不填充
 `policy_evidence`。旧动作 `kind=REVISE_PLAN` 继续兼容；新的修订确认动作使用
@@ -277,6 +285,9 @@ BOUNDARY_NOTICE
 ```
 
 旧结果继续支持 `SUMMARY / REASON / FACT / LIMITATION`，前端同时兼容，不改写历史。
+`POLICY_EXPLANATION` 块可追加 `answer_mode`（`DETERMINISTIC / LLM_ASSISTED /
+DETERMINISTIC_FALLBACK`）；历史块缺失该字段时按空值兼容，不作为用户侧技术文案
+展示。`degraded` 只反映本次 run 的真实降级，正常确定性政策块不得将其置为 true。
 
 新结果状态：
 

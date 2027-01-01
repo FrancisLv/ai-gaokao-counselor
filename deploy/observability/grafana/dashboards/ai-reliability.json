@@ -465,7 +465,7 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "Provider 费用趋势（USD）",
+      "title": "Provider 费用趋势（CNY）",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -481,12 +481,12 @@
           "refId": "A",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), events AS (SELECT created_at AS event_time, cost_micro_usd FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '60 minutes' AND cost_micro_usd > 0) SELECT b.time, (SELECT COALESCE(SUM(e.cost_micro_usd), 0)::double precision / 1000000.0 FROM events e WHERE e.event_time > b.time - INTERVAL '5 minutes' AND e.event_time <= b.time) AS value FROM bounds b ORDER BY 1"
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), events AS (SELECT created_at AS event_time, cost_micro_cny FROM llm_provider_attempt WHERE created_at >= NOW() - INTERVAL '60 minutes' AND cost_micro_cny > 0) SELECT b.time, (SELECT COALESCE(SUM(e.cost_micro_cny), 0)::double precision / 1000000.0 FROM events e WHERE e.event_time > b.time - INTERVAL '5 minutes' AND e.event_time <= b.time) AS value FROM bounds b ORDER BY 1"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyUSD"
+          "unit": "currencyCNY"
         },
         "overrides": []
       }
@@ -713,7 +713,7 @@
           "refId": "A",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT CASE WHEN limit_micro_usd <= 0 THEN 0 ELSE (reserved_micro_usd + settled_micro_usd)::double precision / limit_micro_usd::double precision END AS value FROM llm_platform_budget_period ORDER BY period_start DESC LIMIT 1"
+          "rawSql": "SELECT CASE WHEN limit_micro_cny <= 0 THEN 0 ELSE (reserved_micro_cny + settled_micro_cny)::double precision / limit_micro_cny::double precision END AS value FROM llm_platform_budget_period ORDER BY period_start DESC LIMIT 1"
         }
       ],
       "fieldConfig": {
@@ -846,6 +846,38 @@
               }
             }
           ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "政策回答模式（近 1 小时）",
+      "description": "按回答模式和结果状态区分确定性直答、模型增强与真实回退。",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 84
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "application-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (SELECT generate_series(NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '1 minute', INTERVAL '1 minute') AS time UNION ALL SELECT NOW()), policy_results AS (SELECT rr.created_at AS observed_at, COALESCE(rr.payload->>'answer_mode', rr.payload->'policy_answer_routing'->>'answer_mode') AS answer_mode, COALESCE(rr.payload->>'status', 'UNKNOWN') AS status FROM run_result rr WHERE rr.created_at >= NOW() - INTERVAL '60 minutes'), groups AS (SELECT DISTINCT answer_mode, status FROM policy_results WHERE answer_mode IN ('DETERMINISTIC','LLM_ASSISTED','DETERMINISTIC_FALLBACK')) SELECT b.time, g.answer_mode || ' / ' || g.status AS metric, (SELECT COUNT(*) FROM policy_results p WHERE p.answer_mode=g.answer_mode AND p.status=g.status AND p.observed_at > b.time - INTERVAL '5 minutes' AND p.observed_at <= b.time)::double precision AS value FROM bounds b CROSS JOIN groups g ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "decimals": 0,
+          "noValue": "0"
         },
         "overrides": []
       }

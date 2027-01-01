@@ -15,7 +15,7 @@ const getExistingReconciliation = `-- name: GetExistingReconciliation :one
 SELECT outcome,
        input_tokens,
        output_tokens,
-       cost_micro_usd,
+       cost_micro_cny,
        evidence_ref
 FROM llm_attempt_reconciliation
 WHERE attempt_id = $1::uuid
@@ -25,7 +25,7 @@ type GetExistingReconciliationRow struct {
 	Outcome      string
 	InputTokens  pgtype.Int8
 	OutputTokens pgtype.Int8
-	CostMicroUsd pgtype.Int8
+	CostMicroCny pgtype.Int8
 	EvidenceRef  string
 }
 
@@ -36,7 +36,7 @@ func (q *Queries) GetExistingReconciliation(ctx context.Context, dollar_1 pgtype
 		&i.Outcome,
 		&i.InputTokens,
 		&i.OutputTokens,
-		&i.CostMicroUsd,
+		&i.CostMicroCny,
 		&i.EvidenceRef,
 	)
 	return i, err
@@ -51,10 +51,10 @@ INSERT INTO llm_attempt_reconciliation (
     previous_attempt_status,
     previous_error_code,
     previous_reserved_tokens,
-    previous_reserved_cost_micro_usd,
+    previous_reserved_cost_micro_cny,
     input_tokens,
     output_tokens,
-    cost_micro_usd,
+    cost_micro_cny,
     evidence_ref,
     reconciled_at
 )
@@ -83,10 +83,10 @@ type InsertReconciliationAuditParams struct {
 	PreviousAttemptStatus        string
 	Column6                      interface{}
 	PreviousReservedTokens       int64
-	PreviousReservedCostMicroUsd int64
+	PreviousReservedCostMicroCny int64
 	InputTokens                  pgtype.Int8
 	OutputTokens                 pgtype.Int8
-	CostMicroUsd                 pgtype.Int8
+	CostMicroCny                 pgtype.Int8
 	EvidenceRef                  string
 	ReconciledAt                 pgtype.Timestamptz
 }
@@ -100,10 +100,10 @@ func (q *Queries) InsertReconciliationAudit(ctx context.Context, arg InsertRecon
 		arg.PreviousAttemptStatus,
 		arg.Column6,
 		arg.PreviousReservedTokens,
-		arg.PreviousReservedCostMicroUsd,
+		arg.PreviousReservedCostMicroCny,
 		arg.InputTokens,
 		arg.OutputTokens,
-		arg.CostMicroUsd,
+		arg.CostMicroCny,
 		arg.EvidenceRef,
 		arg.ReconciledAt,
 	)
@@ -138,19 +138,19 @@ SELECT call.logical_call_pk::text,
        call.ledger_entry_id::text,
        call.role AS logical_role,
        call.status AS logical_status,
-       call.reserved_cost_micro_usd AS logical_reserved_cost,
+       call.reserved_cost_micro_cny AS logical_reserved_cost,
        COALESCE(call.reserved_provider_tokens, -1) AS logical_reserved_tokens,
        call.budget_scope_id::text,
        attempt.status AS attempt_status,
        attempt.attempt_no,
        attempt.model_id,
        attempt.provider,
-       attempt.reserved_cost_micro_usd AS attempt_reserved_cost,
+       attempt.reserved_cost_micro_cny AS attempt_reserved_cost,
        attempt.reserved_tokens AS attempt_reserved_tokens,
        COALESCE(attempt.error_code, '') AS attempt_error_code,
        scope.budget_status,
-       price.input_micro_usd_per_million_tokens AS input_rate,
-       price.output_micro_usd_per_million_tokens AS output_rate
+       price.input_micro_cny_per_million_tokens AS input_rate,
+       price.output_micro_cny_per_million_tokens AS output_rate
 FROM llm_provider_attempt attempt
 JOIN llm_logical_call call
   ON call.logical_call_pk = attempt.logical_call_pk
@@ -219,20 +219,20 @@ func (q *Queries) LockReconciliationRow(ctx context.Context, arg LockReconciliat
 const releaseBudgetForReconciliation = `-- name: ReleaseBudgetForReconciliation :execrows
 UPDATE llm_budget_scope
 SET provider_tokens_reserved = provider_tokens_reserved - $1,
-    cost_reserved_micro_usd = cost_reserved_micro_usd - $2,
+    cost_reserved_micro_cny = cost_reserved_micro_cny - $2,
     provider_tokens_settled = provider_tokens_settled + $3,
-    cost_settled_micro_usd = cost_settled_micro_usd + $4,
+    cost_settled_micro_cny = cost_settled_micro_cny + $4,
     updated_at = $5
 WHERE budget_scope_id = $6::uuid
   AND provider_tokens_reserved >= $1
-  AND cost_reserved_micro_usd >= $2
+  AND cost_reserved_micro_cny >= $2
 `
 
 type ReleaseBudgetForReconciliationParams struct {
 	ProviderTokensReserved int64
-	CostReservedMicroUsd   int64
+	CostReservedMicroCny   int64
 	ProviderTokensSettled  int64
-	CostSettledMicroUsd    int64
+	CostSettledMicroCny    int64
 	UpdatedAt              pgtype.Timestamptz
 	Column6                pgtype.UUID
 }
@@ -240,9 +240,9 @@ type ReleaseBudgetForReconciliationParams struct {
 func (q *Queries) ReleaseBudgetForReconciliation(ctx context.Context, arg ReleaseBudgetForReconciliationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, releaseBudgetForReconciliation,
 		arg.ProviderTokensReserved,
-		arg.CostReservedMicroUsd,
+		arg.CostReservedMicroCny,
 		arg.ProviderTokensSettled,
-		arg.CostSettledMicroUsd,
+		arg.CostSettledMicroCny,
 		arg.UpdatedAt,
 		arg.Column6,
 	)
@@ -257,7 +257,7 @@ UPDATE llm_provider_attempt
 SET status = $1,
     input_tokens = $2,
     output_tokens = $3,
-    cost_micro_usd = $4,
+    cost_micro_cny = $4,
     error_code = $5
 WHERE attempt_id = $6::uuid
   AND status = 'PENDING_RECONCILIATION'
@@ -267,7 +267,7 @@ type UpdateReconciledAttemptParams struct {
 	Status       string
 	InputTokens  pgtype.Int8
 	OutputTokens pgtype.Int8
-	CostMicroUsd pgtype.Int8
+	CostMicroCny pgtype.Int8
 	ErrorCode    pgtype.Text
 	Column6      pgtype.UUID
 }
@@ -277,7 +277,7 @@ func (q *Queries) UpdateReconciledAttempt(ctx context.Context, arg UpdateReconci
 		arg.Status,
 		arg.InputTokens,
 		arg.OutputTokens,
-		arg.CostMicroUsd,
+		arg.CostMicroCny,
 		arg.ErrorCode,
 		arg.Column6,
 	)
@@ -292,7 +292,7 @@ UPDATE llm_logical_call
 SET status = $1,
     actual_input_tokens = $2,
     actual_output_tokens = $3,
-    actual_cost_micro_usd = $4,
+    actual_cost_micro_cny = $4,
     error_reason = $5,
     completed_at = $6,
     updated_at = $7
@@ -304,7 +304,7 @@ type UpdateReconciledLogicalCallParams struct {
 	Status             string
 	ActualInputTokens  pgtype.Int8
 	ActualOutputTokens pgtype.Int8
-	ActualCostMicroUsd pgtype.Int8
+	ActualCostMicroCny pgtype.Int8
 	ErrorReason        pgtype.Text
 	CompletedAt        pgtype.Timestamptz
 	UpdatedAt          pgtype.Timestamptz
@@ -316,7 +316,7 @@ func (q *Queries) UpdateReconciledLogicalCall(ctx context.Context, arg UpdateRec
 		arg.Status,
 		arg.ActualInputTokens,
 		arg.ActualOutputTokens,
-		arg.ActualCostMicroUsd,
+		arg.ActualCostMicroCny,
 		arg.ErrorReason,
 		arg.CompletedAt,
 		arg.UpdatedAt,

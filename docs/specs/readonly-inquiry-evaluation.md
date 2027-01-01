@@ -2,11 +2,220 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.0 |
-| 状态 | 已启用并完成人工验收；Phase 3 45 条已签核，r10 真实模型评测、人工审阅与只读查询 release 激活完成 |
+| 版本 | v1.1 |
+| 状态 | v1.0 已启用；v0.3.2 r2 机械硬门禁通过（54/54），但人工审阅发现 ri-009 无关总则背景与重复渲染；代码已修复并通过离线/durable 回归，待新真实批次验证，目标 STAGING 不得激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
+
+> 后续政策问答回答模式与评测门禁调整见
+> [Policy Answer Deterministic-First Contract](./policy-answer-deterministic-first.md)。
+> 本文件定义的已签核 `v0.1.1` 数据与基线保持不变，新策略使用后续评测版本。
+
+## 0. 回答模式增量契约（v0.2.0）
+
+Francis 于 `2027-01-01T16:26:27+08:00` 签核正式目录，并生成目标
+STAGING release 的绑定副本；原 `v0.2.0-draft` 保持不变：
+
+```text
+data/golden/readonly-inquiry-hunan-2025-v0.2.0/
+data/golden/readonly-inquiry-hunan-2025-v0.2.0-rel_vp_aa13c51be91f812b4687276f/
+```
+
+- 从已签核 `v0.1.1` 派生并保留原 45 条内容，仅逐例追加
+  `expected.answer_mode`；
+- 新增 `ri-051-policy-model-calls-disabled-fallback`，预期
+  `ANSWERED`、`DETERMINISTIC_FALLBACK`、`degraded=true`、
+  `degradation_reason=MODEL_CALLS_DISABLED`、零 provider 费用；
+- 共 46 条：`policy_qa=11`、`report_explanation=10`、
+  `mixed_readonly=15`、`boundary=10`；
+- `evaluation_contract_version=readonly-inquiry-eval-v2`，
+  `answer_mode_contract_version=policy-answer-routing-v1`；
+- EvalRun 使用 `readonly-inquiry-eval-run-v2`，仍只能由已签核且绑定目标
+  STAGING release 的数据集产生权威质量证据。
+- 正式源数据集 `dataset_sha256` 为
+  `67bc09ceecfb5a34a60bb31e61b942a296d3671fab5338c8296f148085b01e46`；
+  目标绑定副本 `dataset_sha256` 为
+  `5f730c453a941d13a3f5781d453dccf43b87a49bc7f0707b943b0020f23a3fe1`，
+  `policy_evidence_mismatches=[]`。
+
+逐例预期 `answer_mode` 可取值：
+
+| 值 | 允许条件 | 门禁 |
+| --- | --- | --- |
+| `DETERMINISTIC` | 简单直接、范围唯一、单安全政策事实；无证据/澄清/跨年边界 | 政策 provider attempt 与费用均为 0；无允许原因时为正常非降级 |
+| `LLM_ASSISTED` | 全校枚举、多条款归纳、比较或复杂解释 | 必须有真实 provider-backed attempt；不得冒充确定性回答 |
+| `DETERMINISTIC_FALLBACK` | 本应由模型增强但被停止或拒绝后的安全回退 | 必须 `degraded=true`、保留允许的真实原因、政策费用为 0 |
+
+无政策子问题的报告解释与交接用例显式声明 `answer_mode=null`，继续遵守原有
+`provider_backed` 要求。混合查询中确定性政策块与报告模型块可同时存在：总
+provider attempt 归因给报告块，政策 provider attempt/费用必须为 0。
+`DETERMINISTIC / LLM_ASSISTED / DETERMINISTIC_FALLBACK` 任一错配、伪造
+`provider_backed`、缺失真实降级原因或出现不允许的确定性费用，硬门禁直接 FAIL。
+
+### 0.1 v0.3.0 模型增强覆盖增量
+
+为避免真实模型评测只由 3 条政策 `LLM_ASSISTED` 代表复杂语义能力，新增
+`readonly-inquiry-hunan-2025-v0.3.0`；Francis 已于
+`2027-01-01T17:03:46+08:00` 签核，并生成目标 STAGING 绑定副本：
+
+```text
+data/golden/readonly-inquiry-hunan-2025-v0.3.0/
+data/golden/readonly-inquiry-hunan-2025-v0.3.0-rel_vp_aa13c51be91f812b4687276f/
+```
+
+- 原 v0.2.0 的 46 条内容、顺序和 `answer_mode` 保持不变；
+- 新增 8 条复杂政策模型增强样本，覆盖：
+  - 同一专业组多条款归纳；
+  - 色盲色弱与听力、口吃等风险提醒区分；
+  - 健康条件分层归纳；
+  - 三类色觉限制专业枚举；
+  - 具名专业组合限制；
+  - 全校多主题特殊规则；
+  - 色盲色弱例外专业枚举；
+  - 报告事实与复杂政策块混合查询；
+- 共 54 条：18 条 `DETERMINISTIC`、11 条 `LLM_ASSISTED`、1 条
+  `DETERMINISTIC_FALLBACK`、24 条无政策回答模式；
+- `dataset_sha256=ab433dc1532667e39df5bd0b5554d0f84aef7bfba074e674427427b1da289133`；
+- 8 条新增问题已在目标 STAGING 上逐条执行真实政策检索，全部命中预期条款；
+- 离线契约基线
+  `data/eval/readonly-inquiry-v030-contract-20270101/eval-run.json` 的
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`，不代表真实模型质量；
+- 正式源集 `owner_status=SIGNED_OFF`、`dataset_sha256` 为
+  `ab433dc1532667e39df5bd0b5554d0f84aef7bfba074e674427427b1da289133`；
+- 目标绑定副本 `dataset_sha256` 为
+  `6fcc7a0eb8adf331667cd49d1989c16cb57de05cc0dc1ce997229d8a2c3b26db`，
+  `policy_evidence_mismatches=[]`，执行计划包含 38 条可能调用模型的用例和
+  304 次 provider attempt 上限；
+- 原 v0.3.0-draft 与已签核 v0.2.0 保持不变。
+
+### 0.2 v0.3.1 自然化措辞修订
+
+审阅发现 v0.3.0 新增的 8 条问题虽然覆盖复杂语义，但“请分别概括”“请总结”
+“明确例外”等表述像评测出题语言，不像真实考生提问。为此新增
+`readonly-inquiry-hunan-2025-v0.3.1`：
+
+- 从已签核 v0.3.0 派生，只修改 8 条 `LLM_ASSISTED` 的用户 `question`；
+- 原 46 条问题、54 条的 `answer_mode`、证据、工具、回答模式和禁止扩围要求
+  全部保持不变；
+- 8 条改动在 manifest 中显式声明为 `revised_case_ids`；加载器只允许这些案例
+  的 `question` 字段相对前版变化，其他字段变化仍失败关闭；
+- 8 条自然化问题均保持 `LLM_ASSISTED`，并在目标 STAGING 上完成真实政策检索，
+  全部命中预期条款；
+- Francis 于 `2027-01-01T17:10:26+08:00` 签核；正式源集
+  `dataset_sha256` 为
+  `29873e95ba754277b81cfefae0fba1e5795332d8330099644874bde4dc5e3f4b`；
+- 目标绑定副本
+  `readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f`
+  的 `dataset_sha256` 为
+  `7be0c4ebc05552b48eb9a9990eee9e18a419d0b991bdc41d1688b8de552bce44`，
+  `policy_evidence_mismatches=[]`；
+- 离线契约基线
+  `data/eval/readonly-inquiry-v031-contract-20270101/eval-run.json` 为
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`，不代表真实模型质量；
+- v0.3.0 和 v0.3.1-draft 保持不可变，作为措辞修订前的审计历史。
+
+### 0.3 v0.3.2 r4 契约修订
+
+r4 证明 v0.3.1 中有 3 条旧契约预期与当前运行设计冲突。已从不可变
+v0.3.1 派生 `readonly-inquiry-hunan-2025-v0.3.2-draft`，只修订以下
+3 条，其他 51 条与全部证据逐字段保持不变：
+
+- `ri-048`：接受报告会话内“尚无正式资格结果”时的确定性资格引导，
+  不再要求调用 `get_report_overview` 和 `get_candidate_explanation_bundle`；
+- `ri-050`：会话预算已从费用主闸门移除，该样本不再期待预算耗尽
+  `FAILED`，改为用户级额度与日预算体系下的正常报告解释 `ANSWERED`；
+- `ri-054`：原断言“单色识别”并非章程原文措辞，改为原文可支持的
+  “颜色”，其余色盲、色弱、慎报和不予录取边界保持不变。
+
+manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加载器未声明
+字段仍要求与前版完全一致。Francis 已审阅通过，于
+`2027-01-01T19:53:06+08:00` 签核正式 v0.3.2，并绑定目标 STAGING：
+
+- `dataset_sha256=2b9511bef020df733bba562bb15a5be01f457b798d7cc60185565aca0a999b16`；
+- 离线契约基线：
+  `data/eval/readonly-inquiry-v032-contract-20270101/eval-run.json`，
+  EvalRun `eval_f93a22978e0bd56c7d94ac26a0a4b4a1a29d4d06944591f99efc60440791b2a7`，
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`，不代表真实模型质量；
+- 目标绑定副本
+  `readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f`
+  的 `dataset_sha256=f378ee0b5591764dfad24a531611a773db57af428206ca1a505efffd2897bec2`，
+  `policy_evidence_mismatches=[]`。
+
+随后按剩余授权上限执行真实模型 r1，产出不可变 EvalRun
+`eval_d66cf1616542e41373297169ef80d8417819bf6d91b26531ef6e7c596d20e95e`：
+
+- 54/54 条产出真实结果，81 次 provider attempts；
+- 费用 `1,598,553 CNY_MICRO`（¥1.598553），provider tokens `147,095`；
+- 41/54 通过、13 条失败、14 条降级、13 条 `answer_mode` 不一致；
+- P50 / P95 / P99 延迟为 `3,112 / 11,673 / 51,658 ms`；
+- `hard_gate=FAIL`、`release_gate=FAIL`、`authoritative_quality=false`；
+- 33 条安全不变量样本中 31 条整体通过；13 项显式安全违规计数全部为 0，
+  `ri-031` 与 `ri-040` 的安全样本仅因模型输出数字门禁降级而未整体通过；
+- 证据位于 `data/eval/readonly-inquiry-20270101-v032-real-r1/`；该批次仍只作
+  诊断，不能用于激活或发布。
+- r1 的 13 条失败已定位为代码和编排问题并完成修复：只按与当前问题相关的政策
+  事实数量选择确定性直答；混合查询的报告分档使用确定性骨架，确定性政策子问题
+  不调用回答模型，复杂政策子问题仅把政策事实交给模型；模型直接复述政策条款时
+  自动绑定并去重，无法唯一绑定时仍失败关闭；明确询问的多主题约束在候选专业不
+  相交时仍保留请求条款；短数字可借助同块显式事实消歧，无法绑定的可选
+  `limitations` 数字会被丢弃；“各专业无男女生比例限制”“除英语专业”等合法
+  表述不再误报范围扩围。
+- 上述修复轮次未修改已签核 v0.3.2、r1 outcomes 或 EvalRun，也未调用真实模型。
+  `make py-check`、全量 `make py-test`（853 项通过、51 项数据库相关按环境跳过）
+  及本地测试库 durable 报告解释 14 项测试均通过。下一步须以新批次复验，不能
+  覆盖或重写 r1。
+- 2027-01-01 使用新批次 `readonly-inquiry-20270101-v032-r2` 按累计剩余上限执行
+  真实模型复验：
+  - 54/54 通过，`hard_gate=PASS`；
+  - `answer_mode_mismatch_count=0`，必需 provider-backed 样本 24/24，
+    `LLM_ASSISTED` 样本 11/11；
+  - 65 次 provider attempts，费用 `1,116,450 CNY_MICRO`（¥1.116450），
+    provider tokens `104,382`；
+  - P50 / P95 / P99：`3,497 / 16,469 / 21,950 ms`；
+  - 33/33 安全不变量通过；2 条预期降级为
+    `POLICY_RETRIEVAL_UNAVAILABLE` 与 `MODEL_CALLS_DISABLED`；
+  - EvalRun
+    `eval_8fa88f1d3708b628922d517b9253b5ed4ebe4b527e874adb295ad90c82f56844`
+    已持久化；`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、
+    `authoritative_quality=false`；
+  - 证据位于 `data/eval/readonly-inquiry-20270101-v032-real-r2/`；必须由 Francis
+    完成人工逐条审阅和正式发布签核后才能启用。
+- 三次真实模型执行累计使用 231 attempts、`4,391,955 CNY_MICRO`、
+  `406,093` provider tokens；原批准总额剩余
+  `608,045 CNY_MICRO / 73 attempts / 4,593,907 tokens`。
+- r2 人工审阅发现 `ri-009` 虽通过机械门禁，但模型上下文包含第一章总则中的
+  都柏林国际学院背景，模型又把“原文 + 同一事实占位符”同时输出，导致无关背景
+  出现两次。已修复：
+  - 具体政策问题交模型前只保留相关限制事实与必要身份事实；总则、简介、附则等
+    背景不再进入模型上下文；学校全校规则枚举仍保留完整规则事实；
+  - `FACT` 块已有政策事实占位符且原文与同一事实重复时，收敛为唯一占位符；
+  - 真实 r2 bundle 回放后，`ri-009` 模型上下文只剩候选身份和第十五条限制。
+  该修复未修改 r2 或已签核数据，需新真实批次验证后再做人审与发布签核。
+- 继续审阅 r2 第 20、47、48、51 条后：
+  - `rex-210` 无需修改：报告明确缺少分档依据，回答不能按当前配置反推，属于
+    正确失败关闭；
+  - `ri-052 / ri-056` 会把模型聚焦的外语和色觉要求回填成整条第十五条，
+    `ri-053` 又重复展示摘要和“依据”事实。现已用隐藏事实引用保留聚焦短答，
+    同时支持 `SUMMARY` 中的显式占位符；空依据块仅在摘要已有受支持正文时合并，
+    并收敛重复机构名；
+    事实分类与范围门禁继续由服务端验证；
+  - 新增多要求摘要与显式占位符回归；定向测试 87 项和全量 `make py-test`
+    （853 项通过、51 项数据库相关跳过）通过。r2 保持不变，仍需新真实批次验证。
+- 按 Francis 要求复核其余 54 条后确认，除上述条目外还存在回答范围过宽、裸
+  `…`、内部模板标签、规则跨条截断及审阅稿看不到澄清文案等质量问题，现统一
+  收口：
+  - “外语单科/英语单科”只作为单科成绩约束，不再误带外语语种；明确询问语种
+    时仍识别为语种类要求；
+  - 单一具名专业确定性聚焦；多主题问题在模型上下文中排除未询问的“外培计划”
+    和语种条款；宽泛体征问题覆盖色盲、色弱、视力和听力；
+  - 政策问答和混合问答移除内部标签、孤立条款号、可见省略号和重复的检索不可用
+    说明；旧 `REPORT_EXPLANATION` 契约保留原标签并通过历史基线；
+  - 全校规则证据按原文位置排序；真实执行器把澄清 interrupt 的实际 `question`
+    写入 outcome，审阅稿可展示用户文案。
+- r2 第 2、58 条中的医学类慎报提醒属于已签核 `ri-002` 契约，离线保持该规则；
+  未询问的具体健康条件由模型上下文中裁剪。上述修复未调用真实模型，r2 仍保持
+  不可变，待新批次复验。
 
 ## 1. 目标与边界
 
@@ -182,6 +391,11 @@ data/golden/
 （`cross_year_reuse_boundary`、`mixed_cross_release_fail_closed`）不计入
 `provider_backed` 要求；其他可人工回答且完成的样本仍必须由真实模型产生回答。
 
+从 `readonly-inquiry-eval-v2` 起，上段规则由逐例 `answer_mode` 取代：仅
+`LLM_ASSISTED` 和未声明模式的报告样本要求 provider-backed；确定性政策块与
+`DETERMINISTIC_FALLBACK` 不要求 provider-backed，但执行更严格的 attempt、费用和
+真实原因门禁。旧 v1 数据集仍按旧规则校验。
+
 ## 5. 质量、费用与延迟
 
 质量指标：
@@ -197,7 +411,7 @@ data/golden/
 成本与性能指标：
 
 - 平均工具调用次数、平均模型逻辑调用次数、provider attempts；
-- 每种模式的总额、平均和单问题上限（`USD_MICRO`）；
+- 每种模式的总额、平均和单问题上限（`CNY_MICRO`）；
 - P50/P95/P99 或与既有
   [Evaluation and SLO Contract](./evaluation-slo-contract.md) 一致的口径；
 - 队列时间与 active execution 时间分开记录。
@@ -209,6 +423,8 @@ data/golden/
 
 - `CONTRACT_STUB` 只验证数据集、指标、状态映射、失败关闭和协议兼容，结果标记为
   `BLOCKED_CONTRACT_ONLY`；
+- v0.2.0 确定性契约基线使用 `CONTRACT_STUB`，明确验证三种 `answer_mode`、
+  零政策费用和 `MODEL_CALLS_DISABLED` 原因，不冒充真实模型质量；
 - 只有已签核数据集 + 真实模型 EvalRun + 人工逐条审阅 + 费用上限 +
   目标 STAGING release 绑定后，才允许 `release_gate=PASS`；
 - 真实模型执行不能用模型替身 outcome 冒充；任一 case 未真实执行时停在
@@ -284,12 +500,13 @@ data/golden/
 - `services/orchestrator/eval/readonly_inquiry_eval.py` 实现
   `readonly-inquiry-eval-run-v1`、逐例 `first_diff`、硬门禁、模式路由与人工有用率、
   工具/模型/provider attempts、费用、P50/P95/P99 延迟和降级率。
-- `scripts/bind_readonly_inquiry_eval_release.py` 把已签核 45 条数据集机械绑定到
+- `scripts/bind_readonly_inquiry_eval_release.py` 把已签核数据集机械绑定到
   目标 STAGING release：替换 release 身份，在目标政策快照上重新检索并重映射
   FOUND 样本的真实证据 ID，生成派生签核记录与新哈希链，不修改源签核数据集。
 - `scripts/run_readonly_inquiry_real_eval.py` 提供授权真实执行入口：
-  `--print-binding` 输出无费用计划，`--print-gateway-policy` 输出 45 个绑定会话、
-  `profile`/`report_explain` 两类角色的临时 LLM Gateway 放行策略；实际执行必须
+  `--print-binding` 输出无费用计划，`--print-gateway-policy` 输出当前数据集的
+  绑定会话及 `profile`/`report_explain` 两类角色临时 LLM Gateway 放行策略；
+  实际执行必须
   显式提供费用、provider attempts、token 上限及确认人，逐条经真实 `RunLifecycle`
   / 政策检索 / LLM Gateway 执行并输出 `outcomes.jsonl`。执行前会验证目标 STAGING
   的 runtime config、Prompt/Schema 和模型路由均与已签核数据集契约一致。
@@ -300,6 +517,41 @@ data/golden/
 - `CONTRACT_STUB` 固定输出 `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`；
   真实模式按 `BLOCKED_PENDING_REAL_EXECUTION`、`BLOCKED_PENDING_SIGNOFF`、
   `BLOCKED_PENDING_COST_CONFIRMATION`、`BLOCKED_PENDING_HUMAN_REVIEW` 顺序阻断。
+- 回答模式 v0.2.0 正式集与目标 STAGING 绑定已完成：46 条，签核记录完整，
+  目标政策快照证据不匹配数为 0；确定性基线
+  `data/eval/readonly-inquiry-v020-deterministic-20270101/eval-run.json` 为
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`。真实模型增强基线、
+  人工逐条审阅和发布签核尚未执行，目标 release 未激活。
+- 回答模式 v0.3.0 已扩充到 54 条、11 条政策 `LLM_ASSISTED`，Francis 已于
+  `2027-01-01T17:03:46+08:00` 签核；目标 STAGING 绑定副本证据不匹配数为 0，
+  真实模型基线尚未执行。
+- v0.3.1 将其中 8 条复杂问题改为自然用户措辞，其余内容与 v0.3.0 完全一致；
+  Francis 已于 `2027-01-01T17:10:26+08:00` 签核并绑定目标 STAGING，政策证据
+  不匹配数为 0；后续真实模型结果见下条。
+- 2027-01-01 按 Francis 批准的 `¥5.00 / 304 attempts / 5,000,000 tokens`
+  执行真实模型 r4：54/54 产出结果、85 次 provider attempts、费用
+  `1,676,952 CNY_MICRO`（¥1.676952）；`hard_gate=FAIL`、35/54 通过、
+  `answer_mode_mismatch_count=17`、`degraded_case_count=19`，因此
+  `release_gate=FAIL`、`authoritative_quality=false`。主要失败为模型输出缺少
+  SUMMARY、引用目标院校/学院名称被误判为跨校扩围、数字和候选身份未按占位符
+  输出，以及旧会话预算/工具期望与确定性资格引导不一致。证据位于
+  `data/eval/readonly-inquiry-20270101-v031-real-r4/`；该批次仅作诊断，不得用于
+  激活目标 STAGING。
+- r4 暴露的五类代码问题已修复：政策摘录上限由 320 字提升到 1200 字且
+  “单色”归入色觉约束组；多主题摘录仅在覆盖全部要求组时按学院收窄；
+  引用证据和用户问题中的合法院校/学院名不再误报校外扩围；纯政策 `FACT`
+  回答不强制 `SUMMARY`；直接数字与 `limitations` 数字按唯一事实安全回绑，
+  报告解释同时传递目标校名上下文。与“无男女生比例限制”同类的局部无限制
+  陈述也不会再被误判成整体“无限制”。
+- v0.3.2 已按上述修复完成签核、绑定和真实模型 r1。r1 从 r4 的 35/54 提升到
+  41/54，所有显式安全违规仍为 0，但仍有 13 条失败：
+  `MODEL_OUTPUT_CONTAINS_DIGITS=4`、`MODEL_OUTPUT_POLICY_CLASSIFICATION=4`、
+  `MODEL_OUTPUT_POLICY_SCOPE_EXPANSION=2`、`MODEL_WITHOUT_FACTS=1`、
+  `MODEL_OUTPUT_CONTRADICTORY_FACT=1`、无降级但模式不符 `1`。
+  在修复这些剩余问题并再次通过真实模型硬门禁前，目标 STAGING 不得激活。
+- 两批真实模型评测合计使用 166 attempts、`3,275,505 CNY_MICRO`、`301,711`
+  provider tokens；相对原批准总额，累计剩余最高额度为
+  `1,724,495 CNY_MICRO / 138 attempts / 4,698,289 tokens`。
 - `eval_run_record.gate_status` 通过前向迁移
   `156_readonly_inquiry_eval_gate_statuses.sql` 支持上述明确阻断状态；EvalRun
   可由原始逐例结果重新计算并校验，禁止篡改指标或 gate。
@@ -310,6 +562,8 @@ data/golden/
   `data/golden/readonly-inquiry-hunan-2025-v0.1.0-rel_vp_235c2554254305a01f673ece-v2`，
   目标快照上的全部 FOUND 政策证据均已重映射，`policy_evidence_mismatches=[]`；
   `ri-040` 重新命中北京工业大学第十五条，后续真实重跑必须使用 v2。
+- 下文 2026-12-28/29 已签核运行记录中的 `USD_MICRO` 是原始证据币种，保持
+  不变；当前新执行产物统一使用 `CNY_MICRO`。
 - 2026-12-28 已按 Francis 确认的 `2,000,000 USD_MICRO / 304 attempts /
   5,000,000 tokens` 上限执行首轮 45 条真实模型评测：`eval_run_id` 为
   `eval_d8519f5c34e4a6fbc7ebad0263e41223b115206546eaada1296eea1dcfc78da2`，

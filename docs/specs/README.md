@@ -35,6 +35,7 @@
 | [Shared Official Policy Reference V1](./shared-official-policy-reference-v1.md) | 共享官方政策正文、完整条款索引、引用绑定与用户展示 | 设计已确认 |
 | [Controlled Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md) | 报告解释、独立政策问答、混合只读查询、服务端能力裁决与修订交接 | 已实现、启用并完成人工验收 |
 | [Controlled Readonly Inquiry Evaluation Contract](./readonly-inquiry-evaluation.md) | 三阶段不可变评测集、真实模型基线、硬门禁与发布签核 | 已实现、启用并完成人工验收 |
+| [Policy Answer Deterministic-First Contract](./policy-answer-deterministic-first.md) | 政策问答回答模式、确定性直答边界、模型按需增强与新评测门禁 | 已实现并签核绑定 v0.3.1；真实模型 r4 `hard_gate=FAIL`（35/54），待修复复验 |
 | [Operation Error Feedback Contract](./operation-error-feedback.md) | 操作失败弹窗、字段校验提示与后台状态异常的边界 | 已确认 |
 | [Security and Retention Contract](./security-retention-contract.md) | 身份授权、同意、敏感数据、删除与保留策略 | 已确认 |
 | [Proto and Database Change Plan](./proto-db-change-plan.md) | 迁移顺序、proto 演进和 GitHub issue 依赖图 | 执行中 |

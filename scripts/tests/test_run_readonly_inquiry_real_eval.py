@@ -1,6 +1,7 @@
 """受控只读查询真实评测执行器的离线安全约束。"""
 from __future__ import annotations
 
+import asyncio
 from contextlib import redirect_stdout
 import io
 import json
@@ -233,6 +234,93 @@ def _preflight_connection(
 
 
 class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
+    def test_result_answer_mode_is_extracted_from_all_result_shapes(
+        self,
+    ):
+        self.assertEqual(
+            RUNNER._result_answer_mode({
+                "answer_mode": "DETERMINISTIC",
+            }),
+            "DETERMINISTIC",
+        )
+        self.assertEqual(
+            RUNNER._result_answer_mode({
+                "policy_answer_routing": {
+                    "answer_mode": "LLM_ASSISTED",
+                },
+            }),
+            "LLM_ASSISTED",
+        )
+        self.assertEqual(
+            RUNNER._result_answer_mode({
+                "blocks": [
+                    {
+                        "kind": "POLICY_EXPLANATION",
+                        "answer_mode": (
+                            "DETERMINISTIC_FALLBACK"
+                        ),
+                    },
+                ],
+            }),
+            "DETERMINISTIC_FALLBACK",
+        )
+        self.assertEqual(
+            RUNNER._result_answer_mode({}),
+            "",
+        )
+
+    def test_policy_provider_usage_excludes_report_only_calls(self):
+        self.assertEqual(
+            RUNNER._policy_provider_usage(
+                effective_mode="MIXED_READONLY",
+                answer_mode="DETERMINISTIC",
+                provider_attempts=2,
+                provider_cost_micro_cny=300,
+            ),
+            (0, 0),
+        )
+        self.assertEqual(
+            RUNNER._policy_provider_usage(
+                effective_mode="POLICY_QA",
+                answer_mode="DETERMINISTIC",
+                provider_attempts=2,
+                provider_cost_micro_cny=300,
+            ),
+            (2, 300),
+        )
+        self.assertEqual(
+            RUNNER._policy_provider_usage(
+                effective_mode="MIXED_READONLY",
+                answer_mode="LLM_ASSISTED",
+                provider_attempts=2,
+                provider_cost_micro_cny=300,
+            ),
+            (2, 300),
+        )
+
+    def test_model_calls_disabled_case_fails_before_provider(self):
+        delegate = SimpleNamespace(
+            plan=AsyncMock(),
+            answer=AsyncMock(),
+        )
+        model = RUNNER._CaseFaultModel(
+            delegate,
+            case_id=RUNNER.MODEL_CALLS_DISABLED_CASE,
+        )
+
+        with self.assertRaisesRegex(
+            RUNNER.ReportExplainUnavailable,
+            "MODEL_CALLS_DISABLED",
+        ):
+            asyncio.run(model.plan(object()))
+        with self.assertRaisesRegex(
+            RUNNER.ReportExplainUnavailable,
+            "MODEL_CALLS_DISABLED",
+        ):
+            asyncio.run(model.answer(object()))
+        delegate.plan.assert_not_awaited()
+        delegate.answer.assert_not_awaited()
+
     def test_binding_and_plan_cover_all_cases_without_model_calls(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -277,11 +365,11 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
     def test_execution_requires_explicit_cost_limits_and_confirmation(self):
         with self.assertRaisesRegex(
             ValueError,
-            "cost_limit_micro_usd",
+            "cost_limit_micro_cny",
         ):
             RUNNER.validate_execution_limits(
                 max_provider_attempts=320,
-                cost_limit_micro_usd=0,
+                cost_limit_micro_cny=0,
                 token_limit=5_000_000,
                 confirmed_by="Francis",
                 confirmed_at=BINDER_TEST.CONFIRMED_AT,
@@ -292,7 +380,7 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
         ):
             RUNNER.validate_execution_limits(
                 max_provider_attempts=320,
-                cost_limit_micro_usd=1_300_000,
+                cost_limit_micro_cny=1_300_000,
                 token_limit=5_000_000,
                 confirmed_by="",
                 confirmed_at=BINDER_TEST.CONFIRMED_AT,
@@ -551,6 +639,21 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
             "READONLY_HANDOFF_EXPIRED",
         )
 
+    def test_clarification_prompt_is_captured_for_review(self):
+        interrupt = SimpleNamespace(
+            payload={
+                "question": (
+                    "当前一次只能解释一个院校专业组，"
+                    "请明确你想了解的专业组。"
+                ),
+            }
+        )
+
+        self.assertEqual(
+            RUNNER._clarification_user_message(interrupt),
+            "当前一次只能解释一个院校专业组，请明确你想了解的专业组。",
+        )
+
     def test_trajectory_is_rebuilt_from_run_events_and_ledger(self):
         from app.run_lifecycle.report_explain_agent import (
             ReportToolTrace,
@@ -606,7 +709,7 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
                 ledger=SimpleNamespace(
                     model_calls=1,
                     provider_attempts=2,
-                    cost_micro_usd=50,
+                    cost_micro_cny=50,
                     tokens=120,
                 ),
                 latency_ms=900,
@@ -628,7 +731,7 @@ class ReadonlyInquiryRealEvalRunnerTests(unittest.TestCase):
         )
         self.assertEqual(trajectory["usage"]["tokens"], 120)
         self.assertEqual(
-            trajectory["usage"]["provider_cost_micro_usd"],
+            trajectory["usage"]["provider_cost_micro_cny"],
             50,
         )
 

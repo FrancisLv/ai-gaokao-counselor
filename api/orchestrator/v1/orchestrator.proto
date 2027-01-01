@@ -234,6 +234,7 @@ message ReportExplanationBlock {
   string text = 2;
   repeated string fact_refs = 3;
   repeated string evidence_ids = 4;
+  string answer_mode = 5;
 }
 
 message ReportExplanationCitation {
@@ -294,6 +295,7 @@ message PolicyAnswer {
   bool degraded = 11;
   string degradation_reason = 12;
   string answer = 13;
+  string answer_mode = 14;
 }
 
 message RunReceiptReply {

@@ -235,7 +235,7 @@ v0.1 契约使用 `schema_version=report-explain-eval-run-v1`；新的解释质�
 - 可回答样本的人工判定通过数/已审阅数与比例，首版目标不低于 `90%`；
 - 意图路由准确率；
 - 平均模型逻辑调用次数、平均 provider attempt 数；
-- 总费用与平均费用（`USD_MICRO`）；
+- 总费用与平均费用（`CNY_MICRO`）；
 - nearest-rank P95 延迟；
 - 降级率与逐例 `first_diff`。
 
@@ -280,6 +280,9 @@ make report-explain-eval-real \
 数据集已经签核，但真实运行还需要已发布且授权的 release、模型路由和明确预算；当前
 专用验收流程通过默认关闭的 LLM Gateway 评测放行参数完成该步骤。普通服务不配置
 放行参数时仍拒绝全部 `STAGING` 调用。
+
+> 下文已签核真实基线中的 `USD_MICRO` 是原始证据币种，按历史事实保留；
+> 当前新执行产物统一使用 `CNY_MICRO`，读取端兼容旧字段。
 
 原 `report-explain-hunan-2025-v0.2.3/` 已由 Francis 签字并保持不可变，其
 `real-model-baseline-status.json` 仍为 `NOT_RUN`。专用验收库的目标 STAGING

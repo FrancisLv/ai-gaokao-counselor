@@ -38,7 +38,7 @@ class RunTelemetryTests(RunLifecyclePostgresTest):
                 """
                 INSERT INTO llm_budget_scope (
                     principal_id, session_id,
-                    provider_tokens_settled, cost_settled_micro_usd
+                    provider_tokens_settled, cost_settled_micro_cny
                 )
                 VALUES (%s, %s, 123, 456)
                 """,
@@ -49,7 +49,7 @@ class RunTelemetryTests(RunLifecyclePostgresTest):
                 INSERT INTO llm_price_table (
                     price_table_version, currency_unit, effective_at, published_at
                 )
-                VALUES ('telemetry-price-v1', 'USD_MICRO', NOW(), NOW())
+                VALUES ('telemetry-price-v1', 'CNY_MICRO', NOW(), NOW())
                 """
             )
             logical_pk = uuid4()
@@ -72,7 +72,7 @@ class RunTelemetryTests(RunLifecyclePostgresTest):
                     session_id, run_id, role, release_id, route_version,
                     price_table_version, model_id, request_hash,
                     budget_scope_id, reserved_input_tokens,
-                    reserved_output_tokens, reserved_cost_micro_usd
+                    reserved_output_tokens, reserved_cost_micro_cny
                 )
                 VALUES (
                     %s, 'telemetry-call', %s, %s, %s, 'report', %s,
@@ -94,7 +94,7 @@ class RunTelemetryTests(RunLifecyclePostgresTest):
                 """
                 INSERT INTO llm_provider_attempt (
                     logical_call_pk, logical_call_id, model_id, provider,
-                    status, reserved_tokens, reserved_cost_micro_usd
+                    status, reserved_tokens, reserved_cost_micro_cny
                 )
                 VALUES (
                     %s, 'telemetry-call', 'model-v1', 'fake',
@@ -117,7 +117,7 @@ class RunTelemetryTests(RunLifecyclePostgresTest):
         self.assertEqual(sample.release_id, release_id)
         self.assertEqual(sample.active_execution_ms, 10000)
         self.assertEqual(sample.provider_token_count, 123)
-        self.assertEqual(sample.provider_cost_micro_usd, 456)
+        self.assertEqual(sample.provider_cost_micro_cny, 456)
         self.assertEqual(sample.budget_violation_count, 0)
         self.assertTrue(sample.reconciliation_pending)
         self.assertTrue(sample.reproducible)

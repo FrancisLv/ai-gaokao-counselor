@@ -543,6 +543,7 @@ def _binding_signoff_record(
     *,
     source_version: str,
     output_version: str,
+    case_count: int,
     release_id: str,
     confirmed_by: str,
     confirmed_at: str,
@@ -571,7 +572,7 @@ def _binding_signoff_record(
         "",
         "## 绑定范围",
         "",
-        "- 继承来源版本的 45 条问题、预期回答和质量边界；",
+        f"- 继承来源版本的 {case_count} 条问题、预期回答和质量边界；",
         "- 仅替换目标 release 身份，并把 FOUND 政策样本的证据身份重映射为目标"
         "政策快照中的真实检索结果；",
         f"- 目标快照政策证据未匹配样本数：{policy_evidence_mismatch_count}；"
@@ -747,6 +748,7 @@ def bind_readonly_inquiry_eval_release(
     signoff_bytes = _binding_signoff_record(
         source_version=source_version,
         output_version=output_path.name,
+        case_count=len(bound_cases),
         release_id=release_id,
         confirmed_by=confirmed_by,
         confirmed_at=confirmed_at,

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from uuid import uuid4
@@ -40,6 +40,7 @@ from app.run_lifecycle.agent_execution_store import (
     RunLeaseFence,
 )
 from app.run_lifecycle.policy_scope import (
+    POLICY_SCOPE_MAJOR_GROUP,
     POLICY_SCOPE_TARGETED_POLICY,
 )
 from app.run_lifecycle.readonly_inquiry import (
@@ -179,12 +180,15 @@ class DurablePolicyAnswerTests(
         self,
         *,
         release_id: str | None = None,
+        resolution: ReadonlyInquiryResolution | None = None,
+        query_text: str | None = None,
     ) -> _SeededPolicyRun:
         value_release = release_id or await self.seed_release()
         session_id = uuid4()
         run_id = uuid4()
         lease = RunLeaseFence("policy-worker-a", 1)
-        resolution = self._resolution()
+        resolution = resolution or self._resolution()
+        query = query_text or self._QUERY
         conn = await self._connect()
         try:
             await conn.execute(
@@ -218,7 +222,7 @@ class DurablePolicyAnswerTests(
                 (
                     run_id,
                     session_id,
-                    Jsonb({"query_text": self._QUERY}),
+                    Jsonb({"query_text": query}),
                     value_release,
                     Jsonb(resolution.as_dict()),
                     lease.lease_owner,
@@ -269,7 +273,7 @@ class DurablePolicyAnswerTests(
             execution=execution,
             lease=lease,
             resolution=resolution,
-            query_text=self._QUERY,
+            query_text=query,
         )
 
     @staticmethod
@@ -387,9 +391,157 @@ class DurablePolicyAnswerTests(
             session_id=parent.session_id,
             profile=profile,
             parent_result_version=parent_result_version,
-            message_text="中南大学03专业组有哪些资格限制？",
+            message_text="为什么中南大学03专业组有这些资格限制？",
             idempotency_key=f"{suffix}-policy",
         )
+
+    async def test_direct_single_fact_answer_skips_model_and_replays(self):
+        resolution = replace(
+            self._resolution(),
+            resolved_major_group="03",
+            policy_scope_kind=POLICY_SCOPE_MAJOR_GROUP,
+            deterministic_policy_scope=POLICY_SCOPE_MAJOR_GROUP,
+            policy_scope_decision_source="DETERMINISTIC",
+        )
+        seeded = await self._seed_policy_execution(
+            resolution=resolution,
+            query_text="中南大学03专业组有哪些资格限制？",
+        )
+        retriever = self._found_retriever(seeded.release_id)
+        first = await self._answer(
+            seeded,
+            _NoModel(),
+            retriever,
+        )
+        second = await self._answer(
+            seeded,
+            _NoModel(),
+            retriever,
+        )
+
+        self.assertEqual(first.payload["status"], "ANSWERED")
+        self.assertEqual(
+            first.payload["answer_mode"],
+            "DETERMINISTIC",
+        )
+        self.assertFalse(first.payload["degraded"])
+        self.assertEqual(second.payload, first.payload)
+        self.assertEqual(len(retriever.queries), 1)
+
+    async def test_direct_answer_matches_the_ordinary_path(self):
+        resolution = replace(
+            self._resolution(),
+            resolved_major_group="03",
+            deterministic_policy_scope=POLICY_SCOPE_MAJOR_GROUP,
+            policy_scope_kind=POLICY_SCOPE_MAJOR_GROUP,
+            policy_scope_decision_source="DETERMINISTIC",
+        )
+        seeded = await self._seed_policy_execution(
+            resolution=resolution,
+            query_text="中南大学03专业组有哪些资格限制？",
+        )
+        durable = await self._answer(
+            seeded,
+            _NoModel(),
+            self._found_retriever(seeded.release_id),
+        )
+        ordinary = await pa.PolicyAnswerAgent(
+            _NoModel(),
+            policy_retriever=self._found_retriever(
+                seeded.release_id
+            ),
+        ).answer(
+            result_version=seeded.execution.result_version,
+            run_id=seeded.run_id,
+            principal_id="durable-policy-test",
+            session_id=seeded.session_id,
+            release_id=seeded.release_id,
+            query_text=seeded.query_text,
+            resolution=resolution,
+            school_name="中南大学",
+            applicable_as_of=date(2025, 6, 1),
+        )
+
+        for field in (
+            "status",
+            "answer_mode",
+            "degraded",
+            "degradation_reason",
+            "answer",
+            "blocks",
+            "citations",
+            "fact_refs",
+            "candidate_refs",
+            "limitations",
+        ):
+            self.assertEqual(
+                durable.payload[field],
+                ordinary.payload[field],
+                field,
+            )
+
+    async def test_fallback_matches_ordinary_path_and_keeps_stop_reason(
+        self,
+    ):
+        resolution = replace(
+            self._resolution(),
+            resolved_major_group="03",
+            deterministic_policy_scope=POLICY_SCOPE_MAJOR_GROUP,
+            policy_scope_kind=POLICY_SCOPE_MAJOR_GROUP,
+            policy_scope_decision_source="DETERMINISTIC",
+        )
+        seeded = await self._seed_policy_execution(
+            resolution=resolution,
+            query_text="请解释中南大学03专业组有哪些资格限制？",
+        )
+        durable = await self._answer(
+            seeded,
+            _FailingPolicyAnswerModel("MODEL_CALLS_DISABLED"),
+            self._found_retriever(seeded.release_id),
+        )
+        ordinary = await pa.PolicyAnswerAgent(
+            _FailingPolicyAnswerModel("MODEL_CALLS_DISABLED"),
+            policy_retriever=self._found_retriever(
+                seeded.release_id
+            ),
+        ).answer(
+            result_version=seeded.execution.result_version,
+            run_id=seeded.run_id,
+            principal_id="durable-policy-test",
+            session_id=seeded.session_id,
+            release_id=seeded.release_id,
+            query_text=seeded.query_text,
+            resolution=resolution,
+            school_name="中南大学",
+            applicable_as_of=date(2025, 6, 1),
+        )
+
+        self.assertEqual(
+            durable.payload["answer_mode"],
+            "DETERMINISTIC_FALLBACK",
+        )
+        self.assertTrue(durable.payload["degraded"])
+        self.assertEqual(
+            durable.payload["degradation_reason"],
+            "MODEL_CALLS_DISABLED",
+        )
+        for field in (
+            "status",
+            "answer_mode",
+            "degraded",
+            "degradation_reason",
+            "answer",
+            "blocks",
+            "citations",
+            "fact_refs",
+            "candidate_refs",
+            "limitations",
+        ):
+            self.assertEqual(
+                durable.payload[field],
+                ordinary.payload[field],
+                field,
+            )
 
     async def test_final_checkpoint_skips_search_and_model(self):
         seeded = await self._seed_policy_execution()
@@ -404,6 +556,12 @@ class DurablePolicyAnswerTests(
             retriever,
         )
         self.assertEqual(first.payload["status"], "ANSWERED")
+        self.assertEqual(
+            first.payload["answer_mode"],
+            "DETERMINISTIC_FALLBACK",
+            first.payload,
+        )
+        self.assertTrue(first.payload["degraded"])
         self.assertEqual(len(retriever.queries), 1)
         self.assertEqual(len(model.answer_requests), 1)
         self.assertEqual(
@@ -465,6 +623,10 @@ class DurablePolicyAnswerTests(
         )
 
         self.assertEqual(outcome.payload["status"], "ANSWERED")
+        self.assertEqual(
+            outcome.payload["answer_mode"],
+            "LLM_ASSISTED",
+        )
         self.assertFalse(
             outcome.payload["degraded"],
             outcome.payload,
@@ -590,6 +752,10 @@ class DurablePolicyAnswerTests(
             first.payload["status"],
             "INSUFFICIENT_EVIDENCE",
         )
+        self.assertEqual(
+            first.payload["answer_mode"],
+            "DETERMINISTIC",
+        )
         self.assertEqual(second.payload, first.payload)
         self.assertEqual(len(retriever.queries), 1)
 
@@ -663,6 +829,10 @@ class DurablePolicyAnswerTests(
             1,
         )
         self.assertTrue(outcome.payload["degraded"])
+        self.assertEqual(
+            outcome.payload["answer_mode"],
+            "DETERMINISTIC_FALLBACK",
+        )
 
     async def test_stale_lease_and_release_revocation_fail_closed(
         self,

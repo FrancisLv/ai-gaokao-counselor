@@ -30,8 +30,8 @@ def git_sha() -> str:
         return ""
 
 
-def format_money(micro_usd: int) -> str:
-    return f"${micro_usd / 1_000_000:.4f}"
+def format_money(micro_cny: int) -> str:
+    return f"¥{micro_cny / 1_000_000:.4f}"
 
 
 def scenario_row(component: str, scenario: dict) -> str:
@@ -43,7 +43,7 @@ def scenario_row(component: str, scenario: dict) -> str:
         queue_text = f"峰值 {scenario['queue_peak']}"
         if queue.get("samples"):
             queue_text += f" / 等待 P95 {queue.get('p95_ms', 0):.3f}ms"
-    cost = metrics.get("settled_micro_usd")
+    cost = metrics.get("settled_micro_cny")
     cost_text = format_money(int(cost)) if cost is not None else "—"
     return (
         f"| {component} | {scenario['name']} | "
