@@ -1431,11 +1431,11 @@ class PolicyAnswerFailureTests(
             school_name="北京工业大学",
         )
 
-        self.assertTrue(outcome.payload["degraded"])
+        self.assertFalse(outcome.payload["degraded"])
         self.assertEqual(model.calls, 2)
         self.assertEqual(
-            outcome.payload["degradation_reason"],
-            "MODEL_OUTPUT_POLICY_SCOPE_INCOMPLETE",
+            outcome.payload["answer_mode"],
+            "LLM_ASSISTED",
         )
         self.assertIn("调档比例", outcome.payload["answer"])
         self.assertIn(

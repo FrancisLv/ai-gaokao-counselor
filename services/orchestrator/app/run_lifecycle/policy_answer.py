@@ -38,6 +38,7 @@ from app.run_lifecycle.policy_answer_routing import (
 from app.run_lifecycle.report_explain_agent import (
     POLICY_SEARCH_TOOL_NAME,
     CandidateResolution,
+    ReportAnswerDraft,
     ReportAnswerRequest,
     ReportEvidenceRegistry,
     ReportExplanationModel,
@@ -50,11 +51,13 @@ from app.run_lifecycle.report_explain_agent import (
     ReportToolCall,
     ReportToolTrace,
     _answer_and_render_model_answer,
+    _REPORT_ANSWER_SCOPE_INCOMPLETE_REASON,
     _POLICY_CHARTER_SCOPE_LIMITATION,
     _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
     _POLICY_NO_EVIDENCE_SUMMARY,
     _POLICY_UNAVAILABLE_SUMMARY,
     _clean_major_group,
+    _complete_school_wide_policy_payload,
     _deterministic_policy_fact_count,
     _deterministic_policy_answer_payload,
     _elapsed_ms,
@@ -508,6 +511,34 @@ class PolicyAnswerAgent:
         if self._model is None:
             failure_reason = "READONLY_MODEL_NOT_CONFIGURED"
         else:
+            def render_policy_answer(
+                prepared: ReportAnswerDraft,
+                *,
+                require_all_facts: bool = True,
+            ) -> dict[str, Any]:
+                return _render_model_answer(
+                    draft=prepared,
+                    fact_bundle=model_bundle,
+                    result_version=result_version,
+                    parent_result_version=(
+                        _UNKNOWN_PARENT_VERSION
+                    ),
+                    question_text=query_text,
+                    required_policy_fact_ids=(
+                        required_policy_fact_ids
+                        if require_all_facts
+                        else ()
+                    ),
+                    require_policy_evidence=True,
+                    allow_fact_only_policy_answer=True,
+                    extra_limitations=(
+                        (outcome.limitation,)
+                        if outcome.limitation
+                        else ()
+                    ),
+                    remove_classification_labels=True,
+                )
+
             try:
                 answer_result = await _answer_and_render_model_answer(
                     model=self._model,
@@ -531,38 +562,33 @@ class PolicyAnswerAgent:
                     ),
                     fact_bundle=model_bundle,
                     prepare_draft=lambda draft: draft,
-                    render_answer=lambda prepared: (
-                        _render_model_answer(
-                            draft=prepared,
-                            fact_bundle=model_bundle,
-                            result_version=result_version,
-                            parent_result_version=(
-                                _UNKNOWN_PARENT_VERSION
-                            ),
-                            question_text=query_text,
-                            required_policy_fact_ids=(
-                                required_policy_fact_ids
-                            ),
-                            require_policy_evidence=True,
-                            allow_fact_only_policy_answer=True,
-                            extra_limitations=(
-                                (outcome.limitation,)
-                                if outcome.limitation
-                                else ()
-                            ),
-                            remove_classification_labels=True,
-                        )
-                    ),
+                    render_answer=render_policy_answer,
                 )
                 if answer_result.failure_reason:
-                    raise ReportExplainRejected(
+                    if (
                         answer_result.failure_reason
+                        != _REPORT_ANSWER_SCOPE_INCOMPLETE_REASON
+                    ):
+                        raise ReportExplainRejected(
+                            answer_result.failure_reason
+                        )
+                    rendered = render_policy_answer(
+                        answer_result.draft,
+                        require_all_facts=False,
                     )
-                rendered = answer_result.payload
-                if rendered is None:
-                    raise AssertionError(
-                        "valid policy answer missing payload"
+                    rendered = _complete_school_wide_policy_payload(
+                        rendered=rendered,
+                        fact_bundle=bundle,
+                        required_policy_fact_ids=(
+                            required_policy_fact_ids
+                        ),
                     )
+                else:
+                    rendered = answer_result.payload
+                    if rendered is None:
+                        raise AssertionError(
+                            "valid policy answer missing payload"
+                        )
                 if (
                     policy_scope_kind
                     == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION

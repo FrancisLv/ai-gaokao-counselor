@@ -11035,6 +11035,94 @@ def _report_only_fact_bundle(
     )
 
 
+def _complete_school_wide_policy_payload(
+    *,
+    rendered: Mapping[str, Any],
+    fact_bundle: ReportFactBundle,
+    required_policy_fact_ids: Sequence[str],
+) -> dict[str, Any]:
+    """用同一批已绑定事实补齐模型漏掉的学校级规则。"""
+    updated = dict(rendered)
+    blocks = [
+        dict(block)
+        for block in _mapping_sequence(
+            rendered.get("blocks")
+        )
+    ]
+    rendered_fact_ids = {
+        fact_id
+        for block in blocks
+        for fact_id in _string_tuple(
+            block.get("fact_refs")
+        )
+    }
+    fact_map = fact_bundle.fact_map
+    missing = tuple(
+        fact_map[fact_id]
+        for fact_id in required_policy_fact_ids
+        if (
+            fact_id in fact_map
+            and fact_id not in rendered_fact_ids
+        )
+    )
+    if not missing:
+        return updated
+
+    citations = [
+        dict(citation)
+        for citation in _mapping_sequence(
+            rendered.get("citations")
+        )
+    ]
+    seen_evidence = {
+        str(citation.get("evidence_id") or "")
+        for citation in citations
+    }
+    fact_refs = _string_tuple(rendered.get("fact_refs"))
+    for fact in missing:
+        text = _normalize_policy_user_text(
+            _policy_fact_body_without_source(fact.text),
+            remove_classification_labels=True,
+        )
+        if not text:
+            continue
+        blocks.append({
+            "kind": "FACT",
+            "text": text,
+            "fact_refs": [fact.fact_id],
+            "evidence_ids": list(fact.evidence_ids),
+        })
+        if fact.fact_id not in fact_refs:
+            fact_refs += (fact.fact_id,)
+        for evidence_id in fact.evidence_ids:
+            citation = fact_bundle.citation_map.get(
+                evidence_id
+            )
+            if (
+                citation is None
+                or evidence_id in seen_evidence
+            ):
+                continue
+            citations.append(_citation_dict(citation))
+            seen_evidence.add(evidence_id)
+
+    updated["blocks"] = blocks
+    updated["fact_refs"] = list(fact_refs)
+    updated["citations"] = citations
+    answer_lines = [
+        str(block.get("text") or "").strip()
+        for block in blocks
+        if str(block.get("text") or "").strip()
+    ]
+    for limitation in _string_tuple(
+        rendered.get("limitations")
+    ):
+        if limitation not in answer_lines:
+            answer_lines.append(limitation)
+    updated["answer"] = "\n".join(answer_lines)
+    return updated
+
+
 def _policy_routing_context(
     *,
     question: str,

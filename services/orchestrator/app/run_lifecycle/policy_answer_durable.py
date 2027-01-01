@@ -772,6 +772,34 @@ async def run_durable_policy_answer(
                 "READONLY_MODEL_NOT_CONFIGURED"
             )
         else:
+            def render_policy_answer(
+                prepared: rea.ReportAnswerDraft,
+                *,
+                require_all_facts: bool = True,
+            ) -> dict[str, Any]:
+                return rea._render_model_answer(
+                    draft=prepared,
+                    fact_bundle=model_bundle,
+                    result_version=result_version,
+                    parent_result_version=(
+                        pa._UNKNOWN_PARENT_VERSION
+                    ),
+                    question_text=query_text,
+                    required_policy_fact_ids=(
+                        required_policy_fact_ids
+                        if require_all_facts
+                        else ()
+                    ),
+                    require_policy_evidence=True,
+                    allow_fact_only_policy_answer=True,
+                    extra_limitations=(
+                        (outcome.limitation,)
+                        if outcome.limitation
+                        else ()
+                    ),
+                    remove_classification_labels=True,
+                )
+
             try:
                 answer_result = await rea._answer_and_render_model_answer(
                     model=model,
@@ -798,38 +826,35 @@ async def run_durable_policy_answer(
                     ),
                         fact_bundle=model_bundle,
                     prepare_draft=lambda draft: draft,
-                    render_answer=lambda prepared: (
-                        rea._render_model_answer(
-                            draft=prepared,
-                            fact_bundle=model_bundle,
-                            result_version=result_version,
-                            parent_result_version=(
-                                pa._UNKNOWN_PARENT_VERSION
-                            ),
-                            question_text=query_text,
+                    render_answer=render_policy_answer,
+                )
+                if answer_result.failure_reason:
+                    if (
+                        answer_result.failure_reason
+                        != rea._REPORT_ANSWER_SCOPE_INCOMPLETE_REASON
+                    ):
+                        raise rea.ReportExplainRejected(
+                            answer_result.failure_reason
+                        )
+                    rendered = render_policy_answer(
+                        answer_result.draft,
+                        require_all_facts=False,
+                    )
+                    rendered = (
+                        rea._complete_school_wide_policy_payload(
+                            rendered=rendered,
+                            fact_bundle=outcome.bundle,
                             required_policy_fact_ids=(
                                 required_policy_fact_ids
                             ),
-                            require_policy_evidence=True,
-                            allow_fact_only_policy_answer=True,
-                            extra_limitations=(
-                                (outcome.limitation,)
-                                if outcome.limitation
-                                else ()
-                            ),
-                            remove_classification_labels=True,
                         )
-                    ),
-                )
-                if answer_result.failure_reason:
-                    raise rea.ReportExplainRejected(
-                        answer_result.failure_reason
                     )
-                rendered = answer_result.payload
-                if rendered is None:
-                    raise AssertionError(
-                        "valid policy answer missing payload"
-                    )
+                else:
+                    rendered = answer_result.payload
+                    if rendered is None:
+                        raise AssertionError(
+                            "valid policy answer missing payload"
+                        )
                 if (
                     policy_scope_kind
                     == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
