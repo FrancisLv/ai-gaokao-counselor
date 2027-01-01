@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r2 机械硬门禁通过（54/54），但人工审阅发现 ri-009 无关总则背景与重复渲染；代码已修复并通过离线/durable 回归，待新真实批次验证，目标 STAGING 不得激活 |
+| 状态 | v1.0 已启用；v0.3.2 r6 机械硬门禁通过（54/54、64 attempts、`1,092,690 CNY_MICRO`），`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；待 Francis 逐条审阅 r6 中文审阅稿，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -216,6 +216,32 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
 - r2 第 2、58 条中的医学类慎报提醒属于已签核 `ri-002` 契约，离线保持该规则；
   未询问的具体健康条件由模型上下文中裁剪。上述修复未调用真实模型，r2 仍保持
   不可变，待新批次复验。
+- 按人工审阅结论修复后继续执行 r3～r5：
+  - r3 为 52/54，失败 `ri-010`、`ri-056`；随后提交 `99fbbf6` 接受聚焦型
+    多要求回答；
+  - r4 为 52/54，失败 `ri-004`、`ri-056`；随后提交 `1ae1fe0` 为学校级规则
+    枚举增加漏项反馈重试；
+  - r5 为 53/54，唯一失败为 `ri-004` 的
+    `MODEL_OUTPUT_POLICY_SCOPE_INCOMPLETE`；提交 `011803e` 后，重试仍缺项时
+    只使用同一批已绑定政策事实由服务端补全，不生成新事实、不降级为安全回退。
+- 2027-01-01 按 Francis 明确批准的
+  `1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens` 执行
+  `readonly-inquiry-20270101-v032-r6`：
+  - 54/54 产出、54/54 机械通过、`failed_case_ids=[]`；
+  - 64 attempts、`1,092,690 CNY_MICRO`、92,766 输入 tokens、9,548 输出
+    tokens，合计 102,314 tokens；
+  - P50 / P95 / P99：`2,930 / 7,416 / 7,933 ms`；
+  - `answer_mode` 错配与 provider 违规均为 0；24/24 必需模型样本和 11/11
+    `LLM_ASSISTED` 样本均为真实 provider-backed；
+  - 33/33 安全不变量通过；2 条预期降级为
+    `POLICY_RETRIEVAL_UNAVAILABLE` 与 `MODEL_CALLS_DISABLED`；
+  - EvalRun
+    `eval_832c49cfdd1b306826430d176d9c0fd3d5e72a9525b809ebf88317a9481089e8`
+    已持久化，`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、
+    `authoritative_quality=false`；
+  - 证据位于 `data/eval/readonly-inquiry-20270101-v032-real-r6/`。r6 结束后
+    已恢复紧急停止并关闭隔离网关；目标 STAGING 保持未激活，必须由 Francis
+    审阅新的 `real-model-review-zh.md` 后再做发布签核。
 
 ## 1. 目标与边界
 

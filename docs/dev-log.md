@@ -22977,3 +22977,68 @@ active release，也未执行人工签核或激活。
 - 上述聚焦和文案修复需在新真实模型批次验证，不能把离线通过当作模型质量签核；
 - 下批人工审阅稿应能直接看到澄清题的实际用户文案；
 - 不得改写 r2 或直接激活目标 STAGING。
+
+## 666. 收口 v0.3.2 迭代失败并完成 r6 真实模型复验
+
+**日期与范围**：2027-01-01。#182。基于 v0.3.2 r2 后的人工审阅修复，连续执行
+r3～r6 四轮真实模型复验；每轮使用独立 batch、principal、session 和临时
+`127.0.0.1:19001` 隔离网关，不修改历史批次，不激活目标 STAGING。
+
+### 迭代结果与修复
+
+- r3：52/54、64 attempts、`1,089,234 CNY_MICRO`，失败
+  `ri-010-policy-general-rules-auto-scope` 与
+  `ri-056-policy-bju-computer-color-language`；随后放宽聚焦型多要求回答的
+  范围校验，提交 `99fbbf6`。
+- r4：52/54、64 attempts、`1,103,256 CNY_MICRO`，失败
+  `ri-004-policy-general-rules-default-year` 与 `ri-056`；新增模型漏项反馈重试
+  和“等专业”等合法举例语义识别，提交 `1ae1fe0`。
+- r5：53/54、65 attempts、`1,127,178 CNY_MICRO`，唯一失败为
+  `ri-004` 的 `MODEL_OUTPUT_POLICY_SCOPE_INCOMPLETE`。定位为学校级规则枚举
+  回答必须覆盖所有必需政策事实，但原安全降级没有把同一批已绑定事实补全。
+  修复为：
+  - 枚举回答首次缺项时携带缺失事实反馈重试一次；
+  - 重试后仍遗漏时，仅使用服务端 `_complete_school_wide_policy_payload`
+    从同一已绑定事实集合补齐正文、引用和 citation；
+  - 不引入模型生成的新事实，不把已可验证答案降级为安全回退；
+  - 普通与 durable 政策问答接入同一补全语义；
+  - 提交 `011803e`。
+- r5 修复后的完整离线校验：`make py-check`、`make check` 与
+  `make py-test` 通过；Python 运行 854 项，其中 51 项因未设置外部 DSN
+  按设计跳过。
+
+### r6 执行与成本
+
+- Francis 明确批准本轮上限
+  `1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`；
+- 隔离网关只放行目标 STAGING
+  `rel_vp_aa13c51be91f812b4687276f`、r6 principal、54 个确定性 session 和
+  `profile/report_explain` 两个角色，provider attempts 硬上限为 100；
+- 通过正式 `LLMBudgetControl.SetRuntimeControl` 控制面解除和恢复紧急停止，
+  审计键为 `readonly-inquiry-20270101-v032-r6-resume` 与
+  `readonly-inquiry-20270101-v032-r6-stop`；结束后
+  `stop_new_model_calls=true`，临时 `19001` 网关已关闭；
+- 54/54 条产出，实际 64 attempts、`1,092,690 CNY_MICRO`、输入 92,766 tokens、
+  输出 9,548 tokens、合计 102,314 tokens，全部低于授权上限；
+- P50 / P95 / P99 延迟为 `2,930 / 7,416 / 7,933 ms`；
+- EvalRun：
+  `eval_832c49cfdd1b306826430d176d9c0fd3d5e72a9525b809ebf88317a9481089e8`，
+  已持久化到验收库；
+- 证据位于
+  `data/eval/readonly-inquiry-20270101-v032-real-r6/`，包含
+  `outcomes.jsonl`、`eval-run.json` 与 `real-model-review-zh.md`。
+
+### 门禁结果与边界
+
+- `54/54` 机械通过、`hard_gate=PASS`、`failed_case_ids=[]`；
+- `answer_mode_mismatch_count=0`、`answer_mode_provider_violation_count=0`；
+- 24/24 必需模型样本与 11/11 `LLM_ASSISTED` 样本均为真实 provider-backed；
+- 33/33 安全不变量样本通过，关键事实引用覆盖率 100%，关键事实矛盾、跨范围
+  泄漏和无证据误答均为 0；
+- 2 条预期降级分别为 `ri-007` 的 `POLICY_RETRIEVAL_UNAVAILABLE` 与
+  `ri-051` 的 `MODEL_CALLS_DISABLED`，均无 provider attempt 和费用；
+- `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、
+  `authoritative_quality=false`；目标 STAGING 未激活，active release 仍为
+  `rel_vp_235c2554254305a01f673ece`；
+- 下一步必须由 Francis 逐条审阅 r6 中文审阅稿并给出正式人工结论，之后才能
+  重算带人工审阅状态的 EvalRun、发布签核并决定是否激活目标 STAGING。
