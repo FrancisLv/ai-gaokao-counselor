@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -28,10 +29,12 @@ type accountQuotaHTTPView struct {
 }
 
 type userQuotaHTTPView struct {
-	Available   bool   `json:"available"`
-	State       string `json:"state"`
-	UsedPercent int    `json:"used_percent"`
-	Message     string `json:"message"`
+	Available       bool   `json:"available"`
+	State           string `json:"state"`
+	Currency        string `json:"currency"`
+	RemainingAmount string `json:"remaining_amount"`
+	UsedPercent     int    `json:"used_percent"`
+	Message         string `json:"message"`
 }
 
 type accountQuotaGrantHTTPRequest struct {
@@ -230,11 +233,17 @@ func (s *Service) requireQuotaAdmin(ctx context.Context) (string, error) {
 }
 
 func userQuotaView(reply *llmgwv1.PrincipalBudgetReply) userQuotaHTTPView {
+	availableMicroUSD := reply.GetAvailableMicroUsd()
+	if availableMicroUSD < 0 {
+		availableMicroUSD = 0
+	}
 	view := userQuotaHTTPView{
-		Available: reply.GetAvailableMicroUsd() > 0 &&
+		Available: availableMicroUSD > 0 &&
 			reply.GetStatus() != "BUDGET_OVERRUN",
-		State:   "AVAILABLE",
-		Message: "AI 服务额度可用",
+		State:           "AVAILABLE",
+		Currency:        "USD",
+		RemainingAmount: formatUSDMicroAmount(availableMicroUSD),
+		Message:         "AI 服务额度可用",
 	}
 	if reply.GetStatus() == "BUDGET_OVERRUN" {
 		view.State = "BLOCKED"
@@ -249,6 +258,16 @@ func userQuotaView(reply *llmgwv1.PrincipalBudgetReply) userQuotaHTTPView {
 		view.UsedPercent = int(used * 100 / reply.GetEligibleGrantedMicroUsd())
 	}
 	return view
+}
+
+func formatUSDMicroAmount(microUSD int64) string {
+	whole := microUSD / 1_000_000
+	fraction := microUSD % 1_000_000
+	fractional := strings.TrimRight(fmt.Sprintf("%06d", fraction), "0")
+	if len(fractional) < 2 {
+		fractional += strings.Repeat("0", 2-len(fractional))
+	}
+	return fmt.Sprintf("%d.%s", whole, fractional)
 }
 
 func accountQuotaView(

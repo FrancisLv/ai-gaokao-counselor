@@ -153,6 +153,8 @@ export type Account = {
 export type AccountQuotaView = {
   available: boolean;
   state: "AVAILABLE" | "EXHAUSTED" | "BLOCKED";
+  currency: string;
+  remaining_amount: string;
   used_percent: number;
   message: string;
 };

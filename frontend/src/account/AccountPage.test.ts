@@ -15,6 +15,46 @@ afterEach(() => {
 });
 
 describe("account settings", () => {
+  it("shows the remaining AI quota amount and usage", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/account") {
+          return jsonResponse({
+            account: {
+              accountId: "account-1",
+              username: "candidate",
+              nickname: "湖南考生",
+            },
+          });
+        }
+        if (url === "/v1/account/global-health-prerequisite") {
+          return jsonResponse({}, 500);
+        }
+        if (url === "/v1/account/quota") {
+          return jsonResponse({
+            available: true,
+            state: "AVAILABLE",
+            currency: "USD",
+            remaining_amount: "0.30",
+            used_percent: 0,
+            message: "AI 服务额度可用",
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(AccountPage);
+    await flushPromises();
+
+    const quotaCard = wrapper.get("#account-quota");
+    expect(quotaCard.text()).toContain("剩余额度 $0.30");
+    expect(quotaCard.text()).toContain("已使用 0%");
+    wrapper.unmount();
+  });
+
   it("saves the account exam year and subject combination", async () => {
     const requests: Array<{ url: string; body: unknown }> = [];
     vi.stubGlobal(

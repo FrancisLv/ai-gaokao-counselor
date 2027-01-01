@@ -188,6 +188,29 @@ func TestUserQuotaHTTPUsesAuthenticatedAccountAndHidesInternalCost(t *testing.T)
 		strings.Contains(string(payload), "300000") {
 		t.Fatalf("用户额度接口泄漏内部成本: %s", payload)
 	}
+	var view map[string]any
+	if err := json.Unmarshal(payload, &view); err != nil {
+		t.Fatal(err)
+	}
+	if view["currency"] != "USD" || view["remaining_amount"] != "0.299" {
+		t.Fatalf("用户额度展示字段 = %v", view)
+	}
+}
+
+func TestFormatUSDMicroAmount(t *testing.T) {
+	cases := map[int64]string{
+		0:       "0.00",
+		1:       "0.000001",
+		10000:   "0.01",
+		300000:  "0.30",
+		1000000: "1.00",
+		1234567: "1.234567",
+	}
+	for microUSD, expected := range cases {
+		if actual := formatUSDMicroAmount(microUSD); actual != expected {
+			t.Fatalf("formatUSDMicroAmount(%d) = %q, want %q", microUSD, actual, expected)
+		}
+	}
 }
 
 func TestAdminQuotaGrantRequiresRoleAndCSRF(t *testing.T) {

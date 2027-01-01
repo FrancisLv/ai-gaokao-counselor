@@ -123,6 +123,13 @@ function applyExamContext(value: Account): void {
     .filter((subject) => SECOND_SUBJECTS.includes(subject));
 }
 
+function formatQuotaAmount(value: AccountQuotaView): string {
+  if (value.currency === "USD") {
+    return `$${value.remaining_amount}`;
+  }
+  return `${value.remaining_amount} ${value.currency}`;
+}
+
 function toggleSecondSubject(subject: string): void {
   if (secondSubjects.value.includes(subject)) {
     secondSubjects.value = secondSubjects.value.filter(
@@ -362,6 +369,7 @@ async function updateGlobalHealth(
                 >
                   {{ quota.available ? "额度可用" : quota.state === "EXHAUSTED" ? "额度已用完" : "额度受限" }}
                 </span>
+                <span>剩余额度 {{ formatQuotaAmount(quota) }}</span>
                 <span>已使用 {{ quota.used_percent }}%</span>
               </div>
             </article>
