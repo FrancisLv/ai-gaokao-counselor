@@ -8648,11 +8648,6 @@ def _order_policy_identity_blocks(
     blocks: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     copied = [dict(block) for block in blocks]
-    if any(
-        block.get("kind") != "FACT"
-        for block in copied
-    ):
-        return copied
     identity_blocks = [
         block
         for block in copied
@@ -8669,6 +8664,44 @@ def _order_policy_identity_blocks(
             if block not in identity_blocks
         ],
     ]
+
+
+def _policy_limitation_repeats_answer(
+    limitation: str,
+    blocks: Sequence[Mapping[str, Any]],
+) -> bool:
+    if not (
+        "无法" in limitation
+        and "资格" in limitation
+    ):
+        return False
+    limitation_text = _normalized_policy_model_text(
+        limitation
+    )
+    limitation_bigrams = {
+        limitation_text[index:index + 2]
+        for index in range(len(limitation_text) - 1)
+    }
+    if not limitation_bigrams:
+        return False
+    for block in blocks:
+        text = str(block.get("text") or "")
+        if "无法" not in text or "资格" not in text:
+            continue
+        normalized = _normalized_policy_model_text(text)
+        block_bigrams = {
+            normalized[index:index + 2]
+            for index in range(len(normalized) - 1)
+        }
+        if not block_bigrams:
+            continue
+        if (
+            len(limitation_bigrams & block_bigrams)
+            / len(limitation_bigrams)
+            >= 0.55
+        ):
+            return True
+    return False
 
 
 def _render_model_answer(
@@ -8997,6 +9030,11 @@ def _render_model_answer(
                     remove_classification_labels
                 ),
             )
+            if _policy_limitation_repeats_answer(
+                rendered,
+                blocks,
+            ):
+                continue
         if rendered not in limitations:
             limitations.append(rendered)
     if (

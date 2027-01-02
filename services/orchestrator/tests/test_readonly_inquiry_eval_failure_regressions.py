@@ -1338,6 +1338,15 @@ class PolicyAnswerFailureTests(
                     status="ANSWERED",
                     blocks=(
                         ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "能否报考需结合您的选科、体检、"
+                                "外语单科成绩及是否填报该学院专业"
+                                "志愿等条件判断，无法仅凭现有信息"
+                                "确认资格。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
                             kind="FACT",
                             text=(
                                 "北京工业大学北京-都柏林国际学院"
@@ -1355,7 +1364,13 @@ class PolicyAnswerFailureTests(
                             ),
                         ),
                     ),
-                    limitations=(),
+                    limitations=(
+                        (
+                            "现有事实未包含您的选科、体检、"
+                            "外语单科成绩及是否填报该学院专业"
+                            "志愿等信息，无法判断具体报考资格。"
+                        ),
+                    ),
                     suggested_followups=(),
                 )
 
@@ -1392,6 +1407,12 @@ class PolicyAnswerFailureTests(
             answer,
         )
         self.assertIn("外语单科高考成绩不得低于110分", answer)
+        self.assertNotIn("现有事实未包含", answer)
+        self.assertEqual(
+            answer.count("无法仅凭现有信息确认资格"),
+            1,
+            answer,
+        )
         self.assertIn(
             "HANDOFF_ELIGIBILITY_CHECK",
             [
