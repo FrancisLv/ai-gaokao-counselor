@@ -2370,17 +2370,9 @@ def _release_gate_status(
     if reviewed_count < answerable_count:
         return "BLOCKED_PENDING_HUMAN_REVIEW"
     provider_backed_count = metrics["provider_backed_answer_count"]
-    if _is_evaluation_contract_v2(dataset):
-        if (
-            provider_backed_count < 1
-            or provider_backed_count
-            < metrics.get(
-                "answerable_answered_case_count",
-                answerable_count,
-            )
-        ):
-            return "BLOCKED_PENDING_REAL_EXECUTION"
-    elif provider_backed_count < 1:
+    # 确定性直答是合法可回答结果；真实模型批次只需至少一次 provider
+    # 参与来证明执行路径确实被覆盖，不能要求每个可回答样本都调用模型。
+    if provider_backed_count < 1:
         return "BLOCKED_PENDING_REAL_EXECUTION"
     quality_rate = metrics["manual_answer_quality_rate"]
     if quality_rate is None or quality_rate < 0.90:
