@@ -6673,6 +6673,42 @@ def _unknown_university_mentions(
     return set(_UNIVERSITY_PATTERN.findall(text))
 
 
+def _university_mention_is_grounded(
+    mention: str,
+    source_texts: Sequence[str],
+) -> bool:
+    """允许高校名前带语气前缀，但要求命中的校名在原文边界出现。"""
+    value = str(mention or "").strip()
+    if not value:
+        return True
+    candidates = [
+        value[index:]
+        for index in range(max(0, len(value) - 3))
+        if len(value[index:]) >= 4
+        and value[index:].endswith(("大学", "学院"))
+    ]
+    for candidate in sorted(
+        candidates,
+        key=len,
+        reverse=True,
+    ):
+        for source in source_texts:
+            position = source.find(candidate)
+            while position >= 0:
+                preceding = (
+                    source[position - 1]
+                    if position > 0
+                    else ""
+                )
+                if not preceding or not preceding.isalnum():
+                    return True
+                position = source.find(
+                    candidate,
+                    position + 1,
+                )
+    return False
+
+
 def _unique_entries(
     entries: Sequence[dict[str, str]],
 ) -> list[dict[str, str]]:
@@ -7378,7 +7414,10 @@ def _validate_policy_model_claims(
         unknown_universities = {
             name
             for name in unknown_universities
-            if name not in source_text
+            if not _university_mention_is_grounded(
+                name,
+                (source_text,),
+            )
         }
     if unknown_universities:
         raise ReportExplainRejected(

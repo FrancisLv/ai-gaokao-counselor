@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r12 的 `ri-052`/`ri-055` 专业谓词误判已由目录与名单校验修复；r1～r12 离线矩阵（含 845 条专业目录 fixture 与 12 个合成变体）无意外异常；r13 预算已批准，待真实模型复验，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r12 的 `ri-052`/`ri-055` 已修复，r13 为 `53/54`，唯一 `ri-009` 高校名前缀误判已修复；r1～r12 离线矩阵与 12 个合成变体无意外异常；待批准 r14 真实模型复验，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -801,3 +801,18 @@ data/golden/
     变体，分别验证目录范围门禁、名单逐项校验与模型调用前确定性回退；
   - 全部 419 条历史调用和 12 个合成变体无 `UNEXPECTED_ERROR` 或
     `INVARIANT_FAILED`；本轮不调用真实模型，不修改 EvalRun、签核数据或 release。
+- 2027-01-02 按批准上限执行 v0.3.2 r13：
+  - 54/54 产出，64 attempts、`1,091,772 CNY_MICRO`、102,288 tokens；
+  - P50 / P95 / P99：`2,906 / 6,851 / 7,008 ms`；
+  - `53/54`、`hard_gate=FAIL`；r12 `ri-052`/`ri-055` 均正常
+    `LLM_ASSISTED`，唯一失败为 `ri-009` 的
+    `MODEL_OUTPUT_POLICY_SCHOOL_EXPANSION`；
+  - EvalRun
+    `eval_db96614c2d4593ff015a9128bfefff1d281af4e1882824c15556ce6296476595`
+    已持久化，`release_gate=FAIL`，证据位于
+    `data/eval/readonly-inquiry-20270102-v032-real-r13/`；
+  - 失败原因为高校名前带“您询问的/属于”等语气前缀时被贪心匹配成新高校。
+    已改为按“大学/学院”后缀在绑定原文边界核验，合法同校表达放行，真正证据外
+    高校仍拒绝；r13 原始回答离线复核与全量回归通过，r13 证据保持不可变；
+  - 执行后已恢复 `stop_new_model_calls=true` 并关闭临时 `19001` 网关，
+    目标 STAGING 未激活；下一步需批准 r14 复验预算。

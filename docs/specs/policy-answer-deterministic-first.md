@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 与 #183 阶段一/二已实现；专业范围由权威目录与结构化名单校验，`PolicyAnswerPresenter` 统一政策回答呈现；r1～r12 离线矩阵与 12 个合成变体无意外异常；r13 预算已批准，待真实模型复验，目标 STAGING 未激活 |
+| 状态 | #180/#181 与 #183 阶段一/二已实现；专业范围由权威目录与结构化名单校验，`PolicyAnswerPresenter` 统一政策回答呈现；r1～r12 离线矩阵与 12 个合成变体无意外异常；r13 为 `53/54`，唯一高校名前缀误判已修复；待 r14 复验，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) · [目录与 Presenter #183](https://github.com/FrancisLv/ai-gaokao-counselor/issues/183) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -534,6 +534,28 @@ r12 两条失败都不是模型增加证据外专业，而是范围校验把语�
 回答调用，并将 845 条目录 fixture 与专业谓词、目录外专业、名单注入、目录不可用
 场景纳入回放。r12 `ri-052`、`ri-055` 原始回答均为 `ACCEPTED`；目录外“动画专业”
 与名单追加“量子魔法”均安全拒绝，目录不可用变体走确定性回退。
+
+### 11.10 r13 真实模型复验与高校名前缀误判修复
+
+按 Francis 批准的 `1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens` 执行
+v0.3.2 r13：54/54 产出、64 attempts、`1,091,772 CNY_MICRO`、102,288 tokens；
+`53/54`、`hard_gate=FAIL`。r12 两条历史失败 `ri-052`/`ri-055` 本轮均正常
+`LLM_ASSISTED`；唯一失败为 `ri-009-policy-personal-eligibility`，模型合法回答
+“您询问的北京工业大学 203专业组……属于北京工业大学北京-都柏林国际学院”，
+但未知高校检测把“您询问的北京工业大学”“属于北京工业大学”整体当成新高校。
+
+修复只收窄误判、不关闭跨校门禁：
+
+- 高校提及按可能的“大学/学院”后缀解析，要求候选校名长度至少 4，并在绑定
+  原文中以前导边界出现；前置中文/字母数字的残片不算独立校名；
+- 合法同校前缀与“北京-都柏林国际学院”可命中原文；真正证据外的
+  “北京大学”“西北工业大学”仍触发 `MODEL_OUTPUT_POLICY_SCHOOL_EXPANSION`；
+- 使用 r13 原始回答结构通过 `PolicyAnswerPresenter.present_recorded` 离线复核；
+- EvalRun：
+  `eval_db96614c2d4593ff015a9128bfefff1d281af4e1882824c15556ce6296476595`
+  已持久化；执行后恢复 `stop_new_model_calls=true` 并关闭 `19001` 临时网关。
+
+r13 证据保持不可变，目标 STAGING 未激活；下一步需批准 r14 预算后完成全量复验。
 
 ## 12. 非目标
 

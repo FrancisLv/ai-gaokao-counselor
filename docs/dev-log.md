@@ -23642,3 +23642,61 @@ active release 或目标 STAGING 状态。
   报告解释回归通过；
 - r13 预算已由 Francis 批准，待阶段一/二全部收口后执行；本轮未产生真实模型
   调用，未创建 r13 EvalRun。
+
+## 681. 执行 v0.3.2 r13 真实模型复验并修复高校名前缀误判
+
+**日期与范围**：2027-01-02。#183 阶段一/二收口后的真实模型复验。Francis 已批准
+`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`；本轮不修改历史
+EvalRun、签核数据集、active release 或目标 STAGING。
+
+### 执行与费用
+
+- 批次：`readonly-inquiry-20270102-v032-r13`；
+- 目标 release：`rel_vp_aa13c51be91f812b4687276f`（STAGING）；
+- 独立 principal：`eval:readonly-inquiry:038ba47a0783b3f80b2e5f34`；
+- 正式控制面审计键：`readonly-inquiry-20270102-v032-r13-resume` 与
+  `readonly-inquiry-20270102-v032-r13-stop`；
+- 54/54 产出；64 attempts、`1,091,772 CNY_MICRO`、输入 92,778 tokens、
+  输出 9,510 tokens、合计 102,288 tokens；
+- P50 / P95 / P99：`2,906 / 6,851 / 7,008 ms`；
+- 执行结束后立即恢复 `stop_new_model_calls=true` 并关闭临时
+  `127.0.0.1:19001` 网关。
+
+### 门禁结果
+
+- `53/54` 通过、`hard_gate=FAIL`、`release_gate=FAIL`；
+- 唯一失败为 `ri-009-policy-personal-eligibility`：期望 `LLM_ASSISTED`，
+  实际 `DETERMINISTIC_FALLBACK / MODEL_OUTPUT_POLICY_SCHOOL_EXPANSION`；
+- 其余 53 条通过；r12 两条历史失败 `ri-052`、`ri-055` 在本轮均为
+  `LLM_ASSISTED` 且无降级；
+- `answer_mode` 错配 1 条即 `ri-009`；32/33 安全不变量通过；无关键事实矛盾、
+  跨范围真实泄漏、个人资格结论、非法写操作或 provider 违规；
+- EvalRun：
+  `eval_db96614c2d4593ff015a9128bfefff1d281af4e1882824c15556ce6296476595`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r13/`。
+
+### 失败定位与修复
+
+`ri-009` 原始模型回答只引用同一学校和同一学院：
+
+> 您询问的北京工业大学 203专业组……属于北京工业大学北京-都柏林国际学院。
+
+`_unknown_university_mentions` 使用前向贪婪匹配，把“您询问的北京工业大学”
+“属于北京工业大学”整体识别为新高校；后续仅做整串是否出现在原文的检查，
+因此合法前缀语境被误判为跨校扩围。
+
+修复保持真正跨校扩围门禁不变：
+
+- 将未知高校提及按可能的校名后缀拆解，要求后缀以“大学/学院”结尾、长度至少
+  4，并在绑定原文中以前导边界出现；前导为中文或字母数字时不算独立校名；
+- “属于北京工业大学”可还原并命中原文中的“北京工业大学”，
+  “北京-都柏林国际学院”可命中同一政策证据；
+- “北京大学”“西北工业大学”等证据外校名仍触发
+  `MODEL_OUTPUT_POLICY_SCHOOL_EXPANSION`；
+- 新增 `_validate_policy_model_claims` 与 `PolicyAnswerPresenter.present_recorded`
+  回归，使用 r13 `ri-009` 原始回答结构离线验证无需新模型调用即可通过；
+- 全量 Python/Go 检查、构建与测试、离线回放和 PostgreSQL durable 29 项回归
+  通过。
+
+r13 证据保持不可变；目标 STAGING 未激活。下一步需 Francis 批准 r14 预算后
+重跑完整 54 条，不能把 r13 失败 outcomes 改写为通过。

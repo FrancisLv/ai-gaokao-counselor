@@ -1892,6 +1892,56 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
                     major_catalog=major_catalog,
                 )
 
+    def test_school_expansion_ignores_grounded_university_prefix(
+        self,
+    ):
+        from app.run_lifecycle.report_explain_agent import (
+            _validate_policy_model_claims,
+        )
+
+        fact = ReportOverviewFact(
+            fact_id="policy.evidence.e-school.source",
+            text=(
+                "北京工业大学北京-都柏林国际学院只录取"
+                "有该学院专业志愿的考生。"
+            ),
+        )
+        bundle = ReportFactBundle(
+            facts=(fact,),
+            citations=(),
+            forbidden_names=(),
+        )
+
+        _validate_policy_model_claims(
+            raw_fragments=(
+                "您询问的北京工业大学 203专业组属于"
+                "北京工业大学北京-都柏林国际学院。",
+            ),
+            used_fact_ids=(fact.fact_id,),
+            fact_bundle=bundle,
+        )
+
+        for fragment in (
+            "您询问的北京大学也属于当前范围。",
+            "该专业组属于西北工业大学。",
+        ):
+            with self.subTest(fragment=fragment):
+                with self.assertRaises(
+                    ReportExplainRejected
+                ) as raised:
+                    _validate_policy_model_claims(
+                        raw_fragments=(fragment,),
+                        used_fact_ids=(fact.fact_id,),
+                        fact_bundle=bundle,
+                    )
+                self.assertEqual(
+                    raised.exception.reason,
+                    (
+                        "MODEL_OUTPUT_POLICY_"
+                        "SCHOOL_EXPANSION"
+                    ),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

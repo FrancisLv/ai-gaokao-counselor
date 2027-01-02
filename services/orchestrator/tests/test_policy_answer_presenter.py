@@ -227,6 +227,120 @@ class PolicyAnswerPresenterTests(unittest.TestCase):
             identity,
         )
 
+    def test_present_recorded_keeps_grounded_school_context(self):
+        evidence_id = "evidence-r13-school"
+        fact_bundle = ReportFactBundle(
+            facts=(
+                ReportOverviewFact(
+                    fact_id=(
+                        "candidate.policy.identity"
+                    ),
+                    text=(
+                        "北京工业大学 203专业组"
+                        "（院校代码 112002700）"
+                    ),
+                ),
+                ReportOverviewFact(
+                    fact_id=(
+                        "policy.evidence."
+                        "evidence-r13-school.source"
+                    ),
+                    text=(
+                        "北京工业大学北京-都柏林国际学院"
+                        "只录取有该学院专业志愿的考生；"
+                        "该学院录取考生的外语单科高考成绩"
+                        "不得低于110分（满分150分）。"
+                    ),
+                    evidence_ids=(evidence_id,),
+                ),
+            ),
+            citations=(
+                ReportExplanationCitationView(
+                    evidence_id=evidence_id,
+                    evidence_type="DOCUMENT",
+                    label="北京工业大学2025年本科招生章程",
+                    source_uri=(
+                        "https://example.invalid/charter"
+                    ),
+                    section_path="第四章 录取 > 第十五条",
+                    release_id="release-2025",
+                    content_sha256="b" * 64,
+                    excerpt=(
+                        "北京工业大学北京-都柏林国际学院"
+                        "只录取有该学院专业志愿的考生"
+                    ),
+                    applicable_candidate_refs=(),
+                    applicable_candidate_labels=(),
+                ),
+            ),
+            forbidden_names=(),
+        )
+        context = PolicyAnswerRenderContext(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            question_text=(
+                "我能不能报考北京工业大学 203 专业组？"
+                "招生章程有哪些资格限制？"
+            ),
+        )
+        draft = ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                ReportAnswerBlockDraft(
+                    kind="SUMMARY",
+                    text=(
+                        "能否报考需结合您的选科、体检、"
+                        "外语单科成绩及是否填报该学院"
+                        "专业志愿等条件判断。"
+                    ),
+                ),
+                ReportAnswerBlockDraft(
+                    kind="FACT",
+                    text=(
+                        "北京工业大学北京-都柏林国际学院"
+                        "只录取有该学院专业志愿的考生，"
+                        "无该学院专业志愿者不予调剂；"
+                        "该学院录取考生的外语单科"
+                        "高考成绩不得低于110分"
+                        "（满分150分）。"
+                    ),
+                ),
+                ReportAnswerBlockDraft(
+                    kind="FACT",
+                    text=(
+                        "您询问的北京工业大学 203专业组"
+                        "（院校代码 112002700）属于"
+                        "北京工业大学北京-都柏林国际学院。"
+                    ),
+                ),
+            ),
+            limitations=(
+                "未提供您的选科、体检、外语单科成绩"
+                "及是否填报该学院专业志愿等信息，"
+                "无法判断具体报考资格。",
+            ),
+            suggested_followups=(),
+        )
+
+        payload = PolicyAnswerPresenter().present_recorded(
+            draft=draft,
+            fact_bundle=fact_bundle,
+            context=context,
+        )
+
+        self.assertIn(
+            "北京工业大学 203专业组",
+            payload["answer"],
+        )
+        self.assertIn(
+            "北京工业大学北京-都柏林国际学院",
+            payload["answer"],
+        )
+        self.assertIn(
+            "外语单科",
+            payload["answer"],
+        )
+
 
 def asyncio_run(awaitable):
     import asyncio
