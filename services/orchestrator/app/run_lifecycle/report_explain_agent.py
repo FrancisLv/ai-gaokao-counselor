@@ -610,6 +610,9 @@ _TIER_FULL_RULE_QUESTION_PATTERN = re.compile(
 _TIER_CONFIDENCE_QUESTION_PATTERN = re.compile(
     r"可信度|可信程度|可靠程度"
 )
+_DIRECT_MAJOR_LIST_QUESTION_PATTERN = re.compile(
+    r"(?:包含|包括|设置|开设|有)(?:哪些|什么|哪几个)专业"
+)
 _TIER_PROBABILITY_QUESTION_PATTERN = re.compile(
     r"(?:概率|历史估计概率).*(?:怎么算|如何算|怎么得出|如何得出|怎么来|从哪来)|"
     r"(?:怎么算|如何算|怎么得出|如何得出).*(?:概率)"
@@ -3869,6 +3872,14 @@ class ReportExplanationAgent:
                                 require_policy_evidence=False,
                                 allow_fact_only_policy_answer=(
                                     False
+                                ),
+                                allow_fact_only_report_answer=(
+                                    not policy_attempted
+                                    and bool(
+                                        _DIRECT_MAJOR_LIST_QUESTION_PATTERN.search(
+                                            question
+                                        )
+                                    )
                                 ),
                                 extra_limitations=tuple(
                                     state.get(
@@ -8994,6 +9005,7 @@ def _render_model_answer(
     required_policy_fact_ids: Sequence[str] = (),
     require_policy_evidence: bool = False,
     allow_fact_only_policy_answer: bool = False,
+    allow_fact_only_report_answer: bool = False,
     extra_limitations: Sequence[str] = (),
     tier_skeleton: TierExplanationSkeleton | None = None,
     remove_classification_labels: bool = False,
@@ -9239,7 +9251,11 @@ def _render_model_answer(
                 corpus_units=corpus_units,
             )
     if not has_summary and not (
-        allow_fact_only_policy_answer and bool(blocks)
+        (
+            allow_fact_only_policy_answer
+            or allow_fact_only_report_answer
+        )
+        and bool(blocks)
     ):
         raise ReportExplainRejected("MODEL_SUMMARY_REQUIRED")
     if require_policy_evidence and tier_skeleton is None:

@@ -4702,6 +4702,62 @@ class ReportExplanationContractTests(unittest.TestCase):
             output["answer"],
         )
 
+    def test_direct_major_list_accepts_fact_only_model_answer(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportAnswerBlockDraft,
+            ReportAnswerDraft,
+            ReportToolCall,
+            ReportToolPlan,
+        )
+
+        model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": (
+                                    "candidate:5001|（203）"
+                                )
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "[[fact:candidate.5001.203.identity]]"
+                                "包含以下专业："
+                                "[[fact:candidate.5001.203.majors]]。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        payload = _load_v026_bound_parent_payload()
+        output = _explain_payload(
+            payload,
+            "北京工业大学 203专业组包含哪些专业？",
+            model=model,
+        )
+
+        self.assertEqual(output["status"], "ANSWERED")
+        self.assertFalse(output["degraded"])
+        self.assertEqual(output["degradation_reason"], "")
+        self.assertIn("电子信息工程", output["answer"])
+        self.assertIn("软件工程", output["answer"])
+
     def test_fallback_keeps_requested_candidate_group(self):
         payload = _load_v024_payload_with_bju_102_and_203()
         output = _explain_payload(
