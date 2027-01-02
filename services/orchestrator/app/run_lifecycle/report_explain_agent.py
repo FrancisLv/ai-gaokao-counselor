@@ -317,6 +317,9 @@ _POLICY_LEADING_BARE_BASIS_LABEL_PATTERN = re.compile(
 _POLICY_REPEATED_PUNCTUATION_PATTERN = re.compile(
     r"([。！？，、；：])\1+"
 )
+_POLICY_PUNCTUATION_PRECEDING_SPACE_PATTERN = re.compile(
+    r"[ \t]+(?=[，。；：！？、）])"
+)
 _POLICY_EXCEPTION_STATEMENT_PATTERN = re.compile(
     r"(?P<prefix>学校[0-9]{4}年招生专业中)?"
     r"除(?P<exceptions>[^。\n]+?)外，"
@@ -8666,6 +8669,105 @@ def _order_policy_identity_blocks(
     ]
 
 
+def _ensure_policy_identity_block_first(
+    draft: ReportAnswerDraft,
+    fact_bundle: ReportFactBundle | None,
+) -> ReportAnswerDraft:
+    """即使模型把身份写进摘要句中，也将专业组身份拆成首行。"""
+    if fact_bundle is None:
+        return draft
+    identity_fact = fact_bundle.fact_map.get(
+        "candidate.policy.identity"
+    )
+    if identity_fact is None:
+        return draft
+    identity_text = str(identity_fact.text or "").strip()
+    if not identity_text:
+        return draft
+    placeholder = f"[[fact:{identity_fact.fact_id}]]"
+    silent_ref = f"[[ref:{identity_fact.fact_id}]]"
+    alternatives = sorted(
+        {placeholder, silent_ref, identity_text},
+        key=len,
+        reverse=True,
+    )
+    reference_pattern = re.compile(
+        r"[ \t]*(?:"
+        + "|".join(re.escape(item) for item in alternatives)
+        + r")[ \t]*"
+    )
+    school_match = re.match(
+        r"^(?P<school>.+?)\s+\d+专业组",
+        identity_text,
+    )
+    school_name = (
+        school_match.group("school").strip()
+        if school_match is not None
+        else ""
+    )
+
+    def normalize_reference(text: str) -> str:
+        cleaned = reference_pattern.sub(
+            "该专业组",
+            text,
+        ).strip()
+        if school_name and cleaned.startswith(school_name):
+            remainder = cleaned[len(school_name):].lstrip()
+            if remainder.startswith("该专业组"):
+                cleaned = remainder
+        return cleaned
+
+    blocks = list(draft.blocks)
+    anchor_index = next(
+        (
+            index
+            for index, block in enumerate(blocks)
+            if (
+                block.text.lstrip().startswith(placeholder)
+                or block.text.lstrip().startswith(identity_text)
+            )
+        ),
+        None,
+    )
+    if anchor_index is None:
+        normalized: list[ReportAnswerBlockDraft] = []
+        for block in blocks:
+            cleaned = normalize_reference(block.text)
+            if cleaned and cleaned != "该专业组":
+                normalized.append(
+                    replace(block, text=cleaned)
+                )
+        identity_block = ReportAnswerBlockDraft(
+            kind="FACT",
+            text=placeholder,
+        )
+        return replace(
+            draft,
+            blocks=(identity_block, *normalized),
+        )
+
+    anchor = blocks[anchor_index]
+    stripped = anchor.text.lstrip()
+    anchor_text = stripped
+    if (
+        stripped.startswith(identity_text)
+        and not stripped.startswith(placeholder)
+    ):
+        anchor_text = (
+            placeholder + stripped[len(identity_text):]
+        )
+    normalized = [
+        replace(anchor, text=anchor_text)
+    ]
+    for index, block in enumerate(blocks):
+        if index == anchor_index:
+            continue
+        cleaned = normalize_reference(block.text)
+        if cleaned and cleaned != "该专业组":
+            normalized.append(replace(block, text=cleaned))
+    return replace(draft, blocks=tuple(normalized))
+
+
 def _policy_limitation_repeats_answer(
     limitation: str,
     blocks: Sequence[Mapping[str, Any]],
@@ -8733,6 +8835,11 @@ def _render_model_answer(
     max_blocks = 4 if tier_skeleton is not None else 6
     if not draft.blocks or len(draft.blocks) > max_blocks:
         raise ReportExplainRejected("MODEL_SCHEMA_FAILED")
+    if require_policy_evidence and tier_skeleton is None:
+        draft = _ensure_policy_identity_block_first(
+            draft,
+            fact_bundle,
+        )
     fact_map = (
         fact_bundle.fact_map if fact_bundle is not None else {}
     )
@@ -10348,6 +10455,10 @@ def _normalize_policy_user_text(
                 )
     cleaned = _POLICY_REPEATED_PUNCTUATION_PATTERN.sub(
         r"\1",
+        cleaned,
+    )
+    cleaned = _POLICY_PUNCTUATION_PRECEDING_SPACE_PATTERN.sub(
+        "",
         cleaned,
     )
     return cleaned.strip()

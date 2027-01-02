@@ -1423,6 +1423,141 @@ class PolicyAnswerFailureTests(
             ],
         )
 
+    async def test_personal_eligibility_splits_identity_from_summary_sentence(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        evidence = _fixture_result(
+            dataset,
+            "ri-009-policy-personal-eligibility",
+        ).evidence[0]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        summary_variants = (
+            (
+                "能否报考需结合您的个人条件判断，"
+                "但招生章程对 "
+                "[[fact:candidate.policy.identity]] "
+                "存在明确资格限制。"
+            ),
+            (
+                "能否报考需结合您的个人条件判断，"
+                "但招生章程对 "
+                "北京工业大学 203专业组"
+                "（院校代码 112002700） "
+                "存在明确资格限制。"
+            ),
+        )
+        for summary_text in summary_variants:
+            with self.subTest(summary_text=summary_text):
+                class Model:
+                    async def answer(self, request):
+                        return ReportAnswerDraft(
+                            status="ANSWERED",
+                            blocks=(
+                                ReportAnswerBlockDraft(
+                                    kind="SUMMARY",
+                                    text=summary_text,
+                                ),
+                                ReportAnswerBlockDraft(
+                                    kind="FACT",
+                                    text=(
+                                        "北京工业大学北京-都柏林"
+                                        "国际学院只录取有该学院"
+                                        "专业志愿的考生，无该学院"
+                                        "专业志愿者不予调剂；该学院"
+                                        "录取考生的外语单科高考"
+                                        "成绩不得低于110分"
+                                        "（满分150分）。"
+                                    ),
+                                ),
+                            ),
+                            limitations=(),
+                            suggested_followups=(),
+                        )
+
+                outcome = await PolicyAnswerAgent(
+                    Model(),
+                    policy_retriever=Retriever(),
+                ).answer(
+                    result_version=uuid4(),
+                    run_id=uuid4(),
+                    principal_id=(
+                        "principal-personal-eligibility"
+                    ),
+                    session_id=uuid4(),
+                    release_id=release_id,
+                    query_text=(
+                        "我能不能报考北京工业大学 "
+                        "203 专业组？"
+                        "招生章程有哪些资格限制？"
+                    ),
+                    resolution=replace(
+                        _policy_resolution(
+                            school_id="30",
+                            personal_eligibility=True,
+                        ),
+                        resolved_university_name="北京工业大学",
+                        resolved_university_code="112002700",
+                        resolved_major_group="203",
+                    ),
+                    school_name="北京工业大学",
+                )
+
+                answer = outcome.payload["answer"]
+                self.assertTrue(
+                    answer.startswith(
+                        "北京工业大学 203专业组"
+                        "（院校代码 112002700）"
+                    ),
+                    answer,
+                )
+                self.assertEqual(
+                    answer.count(
+                        "北京工业大学 203专业组"
+                        "（院校代码 112002700）"
+                    ),
+                    1,
+                    answer,
+                )
+                self.assertIn(
+                    "但招生章程对该专业组存在明确资格限制",
+                    answer,
+                )
+                self.assertIn(
+                    "外语单科高考成绩不得低于110分",
+                    answer,
+                )
+                self.assertIn(
+                    "HANDOFF_ELIGIBILITY_CHECK",
+                    [
+                        action["kind"]
+                        for action in outcome.payload[
+                            "suggested_actions"
+                        ]
+                    ],
+                )
+
     async def test_policy_summary_does_not_repeat_following_fact_sentence(
         self,
     ):
@@ -1560,7 +1695,7 @@ class PolicyAnswerFailureTests(
                                 "材料类、交通运输类、生物医学工程、"
                                 "生物技术、计算机科学与技术、"
                                 "信息安全、物联网工程等专业色盲"
-                                "考生限报。"
+                                "考生限报 。"
                             ),
                         ),
                         ReportAnswerBlockDraft(
@@ -1568,7 +1703,7 @@ class PolicyAnswerFailureTests(
                             text=(
                                 "英语专业只招收英语考生，其它专业"
                                 "不限考生语种，入学后公共外语只"
-                                "开设英语。"
+                                "开设英语 。"
                             ),
                         ),
                     ),
@@ -1614,6 +1749,7 @@ class PolicyAnswerFailureTests(
         )
         self.assertNotIn("土木工程", answer)
         self.assertNotIn("英语专业只招收英语考生", answer)
+        self.assertNotIn(" 。", answer)
 
     async def test_school_wide_answer_completes_missing_numbered_rules(
         self,
