@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活 |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7-draft 待人工签核 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -79,6 +79,22 @@ data/golden/report-explain-hunan-2025-v0.2.6/
 `2026-12-27T20:42:22+08:00` 签核，`owner_status=SIGNED_OFF`；原
 `v0.2.6-draft`、`v0.2.5` 及其历史目录保持不变。
 
+直接专业列表与混合问题复验草稿：
+
+```text
+data/golden/report-explain-hunan-2025-v0.2.7-draft/
+```
+
+该草稿由已签核 v0.2.6 派生，原 20 条逐字节保持，新增 3 条：
+
+- `rex-221`：北京工业大学 203 专业组直接专业列表，验证纯 `FACT` 快捷回答；
+- `rex-222`：北京工业大学 102 专业组直接专业列表，验证同校专业组不串组；
+- `rex-223`：稳档解释 + 直接专业列表 + 招生章程外语单科要求的混合问题，
+  验证混合问题仍要求完整 `SUMMARY`，同时合入确定性专业列表事实。
+
+草稿由 `scripts/build_report_explain_v027_dataset.py` 确定性生成，
+`owner_status=PENDING_SIGNOFF`；在人工审阅签核前不得执行真实模型评测或作为质量证明。
+
 专用验收库的目标 STAGING 绑定副本为
 `data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/`，
 已完成 20 条真实模型执行与人工逐条审阅：
@@ -89,8 +105,8 @@ data/golden/report-explain-hunan-2025-v0.2.6/
 - 36 次 provider attempts，总费用 `79,395 USD_MICRO`；
 - `hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`；
 - 绑定目录的 `real-model-baseline-status.json` 已更新为 `COMPLETED`；原正式
-  `v0.2.6/` 状态保持 `NOT_RUN`，该目标 release 经 operation 9 激活，当前 active
-  release 即此版本。
+  `v0.2.6/` 状态保持 `NOT_RUN`；该目标 release 经 operation 9 激活，随后由后续
+  release 切换，当前 active 以最新 `runtime_release_operation` 为准。
 
 `CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
 `reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺历史估计
@@ -283,6 +299,38 @@ make report-explain-eval-real \
 
 > 下文已签核真实基线中的 `USD_MICRO` 是原始证据币种，按历史事实保留；
 > 当前新执行产物统一使用 `CNY_MICRO`，读取端兼容旧字段。
+
+### 5.3 当前 active release 的 evidence-only 复验
+
+已签核 release 激活后状态为 `PUBLISHED`，不能伪装成 `STAGING` 再执行复验。真实
+执行器与 `PostgresPolicyRetriever.preflight_evaluation` 因此增加显式目标：
+
+```text
+--evaluation-target staging | active
+```
+
+- 默认仍为 `staging`，保持原发布前门禁不变；
+- `active` 只接受 `runtime_release_operation` 最新 `ACTIVATE`／`ROLLBACK`
+  指向的、未撤销 `PUBLISHED` release；
+- manifest、报告解释契约、Prompt/Schema、模型路由和政策快照仍须与绑定数据集
+  完全一致；
+- 只创建隔离的评测 principal、session、run 和账本，不修改 release 状态、active
+  指针、运行配置或历史 EvalRun；
+- 绑定目录记录 `evaluation_target=active`，签核记录明确标注 evidence-only，
+  不形成新的发布或激活。
+
+#190 已批准的报告解释复验预算为：
+
+```text
+max_provider_attempts: 45
+max_cost_micro_cny: 3000000
+max_tokens: 5000000
+```
+
+临时 LLM Gateway 必须通过 `--evaluation-policy-file` 加载同一组上限。Gateway 在
+预算预占事务内同时校验 attempt、费用和 token，任一项将超过上限时拒绝请求，不能
+只在整批结束后汇总检查。执行器还会在每次模型调用前复核账本，并在费用或 token
+未知时失败关闭。
 
 原 `report-explain-hunan-2025-v0.2.3/` 已由 Francis 签字并保持不可变，其
 `real-model-baseline-status.json` 仍为 `NOT_RUN`。专用验收库的目标 STAGING

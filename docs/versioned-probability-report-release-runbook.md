@@ -438,6 +438,15 @@ $PY scripts/run_report_explain_real_eval.py \
 临时网关只绑定本机回环地址，执行完毕后立即停止：
 
 ```bash
+$PY scripts/run_report_explain_real_eval.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix> \
+  --evaluation-target staging \
+  --batch-id <authorized-batch-id> \
+  --max-provider-attempts 45 \
+  --cost-limit-micro-cny 3000000 \
+  --token-limit 5000000 \
+  --print-gateway-policy > /authorized/gateway-policy.json
+
 APP_ENV=local \
 GLOBAL_DAILY_BUDGET_MICRO_CNY=10000000 \
 LLM_PROVIDER_MODE=deepseek \
@@ -445,27 +454,28 @@ LLMGW_DSN='postgresql://...' \
 go run ./cmd/llm-gateway \
   -conf configs/llm-gateway.yaml \
   -grpc-addr 127.0.0.1:19001 \
-  -evaluation-release-id '<binding.release_id>' \
-  -evaluation-principal-id '<binding.principal_id>' \
-  -evaluation-session-id '<binding.session_id>' \
-  -evaluation-max-provider-attempts 36
+  -evaluation-policy-file /authorized/gateway-policy.json
 ```
 
 临时评测网关必须显式配置与主网关一致的 `GLOBAL_DAILY_BUDGET_MICRO_CNY`；
 `APP_ENV=local/test` 下只有显式设置 `GLOBAL_BUDGET_UNLIMITED_LOCAL=true` 才可
 关闭全站日上限，缺省会拒绝启动。
 
-当前授权验收执行器另设 `8,866,000 CNY_MICRO`（`¥8.866`）的保守费用上限，
-对应原 `$1.30` 按迁移口径 `6.82 CNY/USD` 换算后的金额，不扩大授权预算；
-脚本拒绝通过参数提高该上限或 36 次 attempts 上限：
+当前执行器硬上限为 `3,000,000 CNY_MICRO`（`¥3.00`）、45 次 attempts 和
+`5,000,000` tokens；历史 staging 批次中的 `8,866,000 CNY_MICRO`／36 次上限
+不再作为当前执行参数：
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
   --dataset data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix> \
+  --evaluation-target staging \
   --dsn 'postgresql://...' \
   --llm-gateway 127.0.0.1:19001 \
   --output /authorized/real-model-outcomes.jsonl \
-  --batch-id <authorized-batch-id>
+  --batch-id <authorized-batch-id> \
+  --max-provider-attempts 45 \
+  --cost-limit-micro-cny 3000000 \
+  --token-limit 5000000
 ```
 
 执行器只创建绑定额定 `STAGING` release 的合成 `BLOCKED/REPORT_EXPLAIN_EVAL`
@@ -488,6 +498,77 @@ make report-explain-eval-real \
 真实执行必须由独立任务完成并包含人工逐条审阅；普通离线测试、契约 fixture 和模型
 替身不能作为启用证据。完成审阅后，把对应基线的
 `real-model-baseline-status.json` 更新为 `COMPLETED`，再生成上述人工签核 JSON。
+
+### 当前 active release evidence-only 复验（#190）
+
+该流程只补充当前 active release 的报告解释质量证据，不修改 release 状态或执行新的
+激活。开始前必须确认新数据集已经由 Francis 人工审阅并签核：
+
+1. 将已签核 `report-explain-hunan-2025-v0.2.7` 绑定到当前 active release：
+
+```bash
+$PY scripts/bind_report_explain_eval_release.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.7 \
+  --output data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f \
+  --release-id rel_vp_aa13c51be91f812b4687276f \
+  --target-mode active \
+  --dsn 'postgresql://...' \
+  --confirmed-by Francis \
+  --confirmed-at '<ISO-8601-with-timezone>'
+```
+
+`--target-mode active` 只接受当前 `runtime_release_operation` 最新
+`ACTIVATE`／`ROLLBACK` 指向的未撤销 `PUBLISHED` release；默认
+`--target-mode staging` 行为保持不变。
+
+2. 生成临时网关策略；#190 已批准上限为 `45` attempts、
+   `3,000,000 CNY_MICRO`（`¥3.00`）和 `5,000,000` tokens：
+
+```bash
+$PY scripts/run_report_explain_real_eval.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f \
+  --evaluation-target active \
+  --batch-id <authorized-active-batch> \
+  --max-provider-attempts 45 \
+  --cost-limit-micro-cny 3000000 \
+  --token-limit 5000000 \
+  --print-gateway-policy > /authorized/gateway-policy.json
+```
+
+3. 启动只监听本机回环地址的临时 LLM Gateway，并加载上述策略文件：
+
+```bash
+APP_ENV=local \
+GLOBAL_DAILY_BUDGET_MICRO_CNY=10000000 \
+LLM_PROVIDER_MODE=deepseek \
+LLMGW_DSN='postgresql://...' \
+go run ./cmd/llm-gateway \
+  -conf configs/llm-gateway.yaml \
+  -grpc-addr 127.0.0.1:19001 \
+  -evaluation-policy-file /authorized/gateway-policy.json
+```
+
+Gateway 在预算预占事务内同时检查 attempt、费用和 token 上限；任一上限将被突破时，
+在 provider 调用前拒绝。执行器仍在每次模型调用前检查账本，费用或 token 未知时
+失败关闭。
+
+4. 执行真实评测：
+
+```bash
+$PY scripts/run_report_explain_real_eval.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f \
+  --evaluation-target active \
+  --dsn 'postgresql://...' \
+  --llm-gateway 127.0.0.1:19001 \
+  --output /authorized/real-model-outcomes.jsonl \
+  --batch-id <authorized-active-batch> \
+  --max-provider-attempts 45 \
+  --cost-limit-micro-cny 3000000 \
+  --token-limit 5000000
+```
+
+执行结束后立即停止临时网关。结果必须先进入人工逐条审阅；审阅通过前保持
+`BLOCKED_PENDING_HUMAN_REVIEW`，不得把它写成新的发布或激活证据。
 
 ## 5. 发布并切换
 

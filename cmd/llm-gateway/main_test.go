@@ -19,7 +19,9 @@ func TestLoadEvaluationPolicyFile(t *testing.T) {
 			"00000000-0000-0000-0000-000000000002"
 		],
 		"roles": ["profile", "report_explain"],
-		"max_provider_attempts": 304
+		"max_provider_attempts": 304,
+		"max_cost_micro_cny": 3000000,
+		"max_tokens": 5000000
 	}`)
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		t.Fatalf("write policy: %v", err)
@@ -33,7 +35,9 @@ func TestLoadEvaluationPolicyFile(t *testing.T) {
 		policy.PrincipalID != "eval:readonly-inquiry:batch" ||
 		len(policy.SessionIDs) != 2 ||
 		len(policy.Roles) != 2 ||
-		policy.MaxProviderAttempts != 304 {
+		policy.MaxProviderAttempts != 304 ||
+		policy.MaxCostMicroCny != 3_000_000 ||
+		policy.MaxTokens != 5_000_000 {
 		t.Fatalf("unexpected policy: %+v", policy)
 	}
 }

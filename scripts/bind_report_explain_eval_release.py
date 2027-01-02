@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""将已签核报告解释评测集机械绑定到目标 STAGING release。"""
+"""将已签核报告解释评测集机械绑定到目标 STAGING 或当前 active release。"""
 from __future__ import annotations
 
 import argparse
@@ -38,6 +38,10 @@ from eval.report_explain_eval import (  # noqa: E402
     evaluate_report_explain_cases,
     load_report_explain_eval_dataset,
 )
+from eval.release_evaluation_target import (  # noqa: E402
+    EVALUATION_TARGET_STAGING,
+    normalize_evaluation_target,
+)
 from eval.report_explain_policy_fixture import (  # noqa: E402
     POLICY_EVIDENCE_FIXTURE_SCHEMA_VERSION,
     PolicyEvidenceCaseFixture,
@@ -71,6 +75,7 @@ class _ReleaseBindingContext:
     source_dir: Path
     output_dir: Path
     release_id: str
+    evaluation_target: str
     confirmed_by: str
     confirmed_at: str
     created_at: str
@@ -446,15 +451,33 @@ def _signoff_record(
     source_signed_off_at: str,
     hashes: _BindingHashes,
 ) -> bytes:
+    active_target = (
+        binding.evaluation_target == "active"
+    )
+    heading_target = (
+        "当前 active release 证据复验绑定"
+        if active_target
+        else "目标 release 绑定"
+    )
+    release_label = (
+        "当前 active release"
+        if active_target
+        else "目标 STAGING release"
+    )
+    snapshot_label = (
+        "当前 active release"
+        if active_target
+        else "目标 STAGING"
+    )
     lines = [
         f"# 报告解释评测集 {binding.output_dir.name}"
-        "（目标 release 绑定）签核记录",
+        f"（{heading_target}）签核记录",
         "",
         "| 项目 | 记录 |",
         "| --- | --- |",
         f"| 绑定版本 | `{binding.output_dir.name}` |",
         f"| 继承的签核版本 | `{source_version}` |",
-        f"| 目标 STAGING release | `{binding.release_id}` |",
+        f"| {release_label} | `{binding.release_id}` |",
         f"| 原签核人 | {source_owner} |",
         f"| 原签核时间 | `{source_signed_off_at}` |",
         f"| release 绑定确认人 | {binding.confirmed_by} |",
@@ -466,7 +489,7 @@ def _signoff_record(
         "- 继承已签核的问题、预期回答、回答重点和边界条件；",
         "- `fixtures/parent-report.json` 与",
         "  `fixtures/eligibility-artifact.json` 只替换目标 release 身份；",
-        "- 政策样本先对目标 STAGING 快照执行无模型真实检索，逐条确认",
+        f"- 政策样本先对{snapshot_label}快照执行无模型真实检索，逐条确认",
         "  章程标题、章节、学校、来源和原文覆盖已审阅条款后，才替换为",
         "  真实 `evidence_id` 与 `fact_ref`；",
         "- 预期无证据或需要澄清的样本若检索到章程，绑定直接失败关闭；",
@@ -484,6 +507,14 @@ def _signoff_record(
         lines.extend([
             f"- `policy_evidence_sha256`："
             f"`{hashes.policy_evidence_sha256}`",
+        ])
+    if active_target:
+        lines.extend([
+            "",
+            "## 证据边界",
+            "",
+            "- 本目录只用于当前 active release 的 evidence-only 报告解释复验，"
+            "不修改 active release，也不形成新的发布或激活操作。",
         ])
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -512,13 +543,25 @@ def _baseline_status_payload(
         "total_provider_cost_micro_cny",
     ):
         payload.pop(field, None)
+    evaluation_target = normalize_evaluation_target(
+        str(
+            manifest.get("evaluation_target")
+            or EVALUATION_TARGET_STAGING
+        )
+    )
+    target_label = (
+        "当前 active release"
+        if evaluation_target == "active"
+        else "目标 STAGING release"
+    )
     payload.update({
         "execution_mode": "REAL_MODEL",
+        "evaluation_target": evaluation_target,
         "release_gate": "BLOCKED_CONTRACT_ONLY",
         "release_id": manifest["release_id"],
         "status": "NOT_RUN",
         "reason": (
-            "已完成目标 STAGING release 绑定；真实模型尚未执行，"
+            f"已完成{target_label}绑定；真实模型尚未执行，"
             "不得用契约 fixture 冒充真实模型质量。"
         ),
         "reproduction_command": (
@@ -530,7 +573,7 @@ def _baseline_status_payload(
         ),
         "required_before_run": [
             "明确授权的真实模型费用上限",
-            "绑定目标 STAGING release 的临时 LLM Gateway",
+            f"绑定{target_label}的临时 LLM Gateway",
             f"{manifest['case_count']} 条真实执行 outcomes.jsonl",
             "人工逐条审阅全部可回答样本",
         ],
@@ -623,6 +666,7 @@ def _build_binding_payloads(
         "created_at": binding.created_at,
         "dataset_sha256": _sha256_bytes(cases_bytes),
         "dataset_version": binding.output_dir.name,
+        "evaluation_target": binding.evaluation_target,
         "fixtures": fixtures,
         "release_id": binding.release_id,
         "signoff_record_file": "signoff-record.md",
@@ -637,7 +681,13 @@ def _build_binding_payloads(
             ),
         },
         "notes": (
-            "由已签核评测集派生的目标 STAGING release 绑定版本："
+            "由已签核评测集派生的"
+            + (
+                "当前 active release evidence-only 复验绑定版本："
+                if binding.evaluation_target == "active"
+                else "目标 STAGING release 绑定版本："
+            )
+            +
             "只替换 release 身份，并把政策样本映射到目标快照真实"
             "检索证据身份；原已签核数据集保持不变。"
         ),
@@ -786,7 +836,9 @@ def bind_report_explain_eval_release(
     confirmed_by: str,
     confirmed_at: str,
     created_at: str | None = None,
+    target_mode: str = EVALUATION_TARGET_STAGING,
 ) -> dict[str, Any]:
+    evaluation_target = normalize_evaluation_target(target_mode)
     source_path = Path(source_dir).resolve()
     output_path = Path(output_dir).resolve()
     dataset = load_report_explain_eval_dataset(source_path)
@@ -818,6 +870,7 @@ def bind_report_explain_eval_release(
             source_dir=source_path,
             output_dir=output_path,
             release_id=release_id,
+            evaluation_target=evaluation_target,
             confirmed_by=confirmed_by.strip(),
             confirmed_at=confirmed_at,
             created_at=created_at,
@@ -828,6 +881,7 @@ def bind_report_explain_eval_release(
         "source_dataset": dataset.manifest["dataset_version"],
         "dataset_version": output_path.name,
         "release_id": release_id,
+        "evaluation_target": evaluation_target,
         "case_count": len(bound_cases),
         "policy_case_count": (
             len(policy_fixture["cases"])
@@ -841,7 +895,7 @@ def bind_report_explain_eval_release(
 def parse_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(
         description=(
-            "将已签核报告解释评测集绑定到目标 STAGING release；"
+            "将已签核报告解释评测集绑定到目标 STAGING 或当前 active release；"
             "不调用模型、不修改数据库或已有数据集"
         )
     )
@@ -852,6 +906,11 @@ def parse_args(argv: list[str] | None = None):
     parser.add_argument("--confirmed-by", required=True)
     parser.add_argument("--confirmed-at", required=True)
     parser.add_argument("--created-at")
+    parser.add_argument(
+        "--target-mode",
+        choices=("staging", "active"),
+        default=EVALUATION_TARGET_STAGING,
+    )
     return parser.parse_args(argv)
 
 
@@ -879,6 +938,7 @@ def main(argv: list[str] | None = None) -> int:
             retriever = PostgresPolicyRetriever(
                 args.dsn,
                 evaluation_release_id=args.release_id,
+                evaluation_target=args.target_mode,
                 strict_embedding=True,
             )
             snapshot = retriever.preflight_evaluation(
@@ -903,6 +963,7 @@ def main(argv: list[str] | None = None) -> int:
             confirmed_by=args.confirmed_by,
             confirmed_at=args.confirmed_at,
             created_at=args.created_at,
+            target_mode=args.target_mode,
         )
         print(
             json.dumps(

@@ -68,7 +68,7 @@ func main() {
 	evaluationPrincipalID := flag.String("evaluation-principal-id", "", "显式授权的评测主体")
 	evaluationSessionID := flag.String("evaluation-session-id", "", "显式授权的评测会话")
 	evaluationMaxAttempts := flag.Int64("evaluation-max-provider-attempts", 0, "评测 provider attempts 硬上限")
-	evaluationPolicyFile := flag.String("evaluation-policy-file", "", "多会话/角色 STAGING 评测放行策略 JSON 文件")
+	evaluationPolicyFile := flag.String("evaluation-policy-file", "", "多会话/角色评测放行与预算策略 JSON 文件")
 	flag.Parse()
 	config := loadConfig(*configPath)
 	if mode := os.Getenv("LLM_PROVIDER_MODE"); mode != "" {

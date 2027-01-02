@@ -378,6 +378,68 @@ func TestChatAllowsOnlyExplicitStagingEvaluationWithinAttemptCap(t *testing.T) {
 	}
 }
 
+func TestPublishedReleaseEvaluationRejectsBeforeProviderWhenBudgetCapsExceeded(
+	t *testing.T,
+) {
+	for _, testCase := range []struct {
+		name   string
+		policy llmgw.EvaluationPolicy
+	}{
+		{
+			name: "cost",
+			policy: llmgw.EvaluationPolicy{
+				MaxProviderAttempts: 45,
+				MaxCostMicroCny:     1,
+				MaxTokens:           5_000_000,
+			},
+		},
+		{
+			name: "tokens",
+			policy: llmgw.EvaluationPolicy{
+				MaxProviderAttempts: 45,
+				MaxCostMicroCny:     3_000_000,
+				MaxTokens:           1,
+			},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newLLMTestFixture(t)
+			testCase.policy.ReleaseID = fixture.releaseID
+			testCase.policy.PrincipalID = fixture.principal
+			testCase.policy.SessionIDs = []string{fixture.sessionID}
+			testCase.policy.Roles = []string{"profile"}
+			provider := &fakeProvider{response: llmgw.ProviderResponse{
+				Content: `{"ok":true}`, InputTokens: 10, OutputTokens: 10,
+				FinishReason: "STOP", UsageStatus: llmgw.ProviderUsageTrusted,
+			}}
+			client := fixture.chatClientWithOptions(
+				t,
+				provider,
+				llmgw.WithEvaluationPolicy(testCase.policy),
+			)
+
+			_, err := client.Chat(
+				trustedChatContext(fixture.principal),
+				fixture.chatRequest(
+					"logical-active-eval-cap-"+testCase.name,
+				),
+			)
+			assertStableError(
+				t,
+				err,
+				codes.ResourceExhausted,
+				llmgw.ReasonBudgetExceeded,
+			)
+			if calls := provider.callsSnapshot(); len(calls) != 0 {
+				t.Fatalf(
+					"预算上限拒绝后仍调用 provider %d 次",
+					len(calls),
+				)
+			}
+		})
+	}
+}
+
 func TestStagingEvaluationPolicyCoversBoundBatchSessionsAndRoles(t *testing.T) {
 	fixture := newLLMTestFixture(t)
 	if _, err := fixture.pool.Exec(context.Background(), `

@@ -2842,9 +2842,9 @@ async def run_durable_report_explanation(
                                             allow_fact_only_report_answer=(
                                                 not policy_attempted
                                                 and rea
-                                                ._DIRECT_MAJOR_LIST_QUESTION_PATTERN
-                                                .search(question)
-                                                is not None
+                                                ._is_pure_direct_major_list_question(
+                                                    question
+                                                )
                                             ),
                                             remove_classification_labels=(
                                                 effective_mode

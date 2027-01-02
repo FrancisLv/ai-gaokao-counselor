@@ -93,3 +93,49 @@ func TestInvalidEvaluationPolicyRemainsDisabled(t *testing.T) {
 		t.Fatal("policy without a positive attempt cap must stay disabled")
 	}
 }
+
+func TestEvaluationPolicyPreservesOptionalBudgetCaps(t *testing.T) {
+	policy, err := NormalizeEvaluationPolicy(EvaluationPolicy{
+		ReleaseID:           "rel-active",
+		PrincipalID:         "eval:report-explain",
+		SessionIDs:          []string{"session-1"},
+		Roles:               []string{"report_explain"},
+		MaxProviderAttempts: 45,
+		MaxCostMicroCny:     3_000_000,
+		MaxTokens:           5_000_000,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeEvaluationPolicy: %v", err)
+	}
+	if policy.MaxCostMicroCny != 3_000_000 ||
+		policy.MaxTokens != 5_000_000 {
+		t.Fatalf(
+			"budget caps = cost %d tokens %d",
+			policy.MaxCostMicroCny,
+			policy.MaxTokens,
+		)
+	}
+
+	for _, invalid := range []EvaluationPolicy{
+		{
+			ReleaseID:           "rel-active",
+			PrincipalID:         "eval:report-explain",
+			SessionIDs:          []string{"session-1"},
+			Roles:               []string{"report_explain"},
+			MaxProviderAttempts: 45,
+			MaxCostMicroCny:     -1,
+		},
+		{
+			ReleaseID:           "rel-active",
+			PrincipalID:         "eval:report-explain",
+			SessionIDs:          []string{"session-1"},
+			Roles:               []string{"report_explain"},
+			MaxProviderAttempts: 45,
+			MaxTokens:           -1,
+		},
+	} {
+		if _, err := NormalizeEvaluationPolicy(invalid); err == nil {
+			t.Fatal("negative evaluation budget cap must fail")
+		}
+	}
+}

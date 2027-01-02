@@ -183,7 +183,7 @@ func (s *Service) loadRoute(ctx context.Context, req governedRequest, binding ru
 		allowResultCache:       routeRow.AllowResultCache,
 		requiresResponseSchema: routeRow.RequiresResponseSchema,
 	}
-	if binding.releaseStatus == "STAGING" && s.evaluation.allows(req) {
+	if s.evaluation.allows(req) {
 		route.maxAttempts = 1
 	}
 	if !routeRow.PublishedAt.Valid || routeRow.EffectiveAt.Time.After(s.now()) {

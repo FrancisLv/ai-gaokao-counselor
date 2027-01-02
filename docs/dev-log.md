@@ -24147,3 +24147,60 @@ active release。
 - 本轮没有新真实模型 EvalRun，没有消融对比，也没有改变 active release；
 - 真实供应商容量、数据库短暂故障恢复 SLO、Playwright E2E 和商业 SLA 仍未完成，
   已在统一报告和 `AI-RELIABILITY.md` 中明确列出。
+
+## 696. 实现报告解释当前 active release 复验基础设施与 v0.2.7 审阅稿
+
+**日期与范围**：2027-01-02。#190。Francis 已确认报告解释复验预算
+`¥3.00 / 45 attempts / 5,000,000 tokens`。本轮只实现门禁、执行器和
+`v0.2.7-draft`，未执行真实模型调用，未修改 active release。
+
+### active release evidence-only 复验
+
+- 新增 `eval/release_evaluation_target.py`，统一校验 `staging` 与 `active`；
+  `active` 只接受 `runtime_release_operation` 最新 `ACTIVATE`／`ROLLBACK`
+  指向的未撤销 `PUBLISHED` release；
+- `PostgresPolicyRetriever.preflight_evaluation`、真实报告解释执行器和 release
+  绑定器均支持显式 `--evaluation-target active`；默认 `staging` 行为和门禁保持不变；
+- active 绑定目录与签核记录明确标记 evidence-only，不修改 release 状态、active
+  指针、运行配置或历史 EvalRun；
+- `run_report_explain_real_eval.py` 新增网关策略输出、45 attempts、
+  `3,000,000 CNY_MICRO` 和 `5,000,000` tokens 上限；每次模型调用前复核账本，
+  未知费用或 token 失败关闭；
+- LLM Gateway `EvaluationPolicy` 新增 `max_cost_micro_cny` 与 `max_tokens`，
+  在预算预占事务中与 attempt 上限一起原子检查；评测策略命中的逻辑调用固定最多
+  1 次 provider attempt；
+- `cmd/llm-gateway` policy JSON 测试覆盖三项预算字段。
+
+### 报告解释直接专业列表与混合边界
+
+- 纯直接专业列表问题仍允许已绑定事实的纯 `FACT` 回答；
+- 收窄快捷路径：只有问题本身是直接专业列表时才允许，带额外说明要求的混合问题仍须
+  完整 `SUMMARY`；
+- 混合报告解释中的直接专业列表由确定性报告部分补充 `majors` 事实，
+  Durable 与普通路径共用同一判定；
+- v0.2.7-draft 由 `scripts/build_report_explain_v027_dataset.py` 从已签核 v0.2.6
+  派生，原 20 条逐字节保留，新增 `rex-221`、`rex-222`、`rex-223` 共 23 条；
+- 新增 `report-explain-v027-eval` 离线契约目标，23/23 通过，状态保持
+  `PENDING_SIGNOFF` 和 `BLOCKED_CONTRACT_ONLY`。
+
+### 验证
+
+- `make build` 通过；
+- `make check test` 通过；
+- `make py-check py-test PY=...`：863 项通过、51 项因未配置测试库按环境跳过；
+- `go test ./cmd/llm-gateway ./internal/llmgw -count=1` 通过；
+- 临时 PostgreSQL 16 上新增 LLM Gateway 费用/token 上限集成测试通过，拒绝发生在
+  provider 调用前；
+- 临时 PostgreSQL 16 上 Durable 报告解释 16 项通过，覆盖纯 `FACT` 直接列表与
+  混合问题 `SUMMARY`；staging／当前 active 预检 2 项通过；
+- `make report-explain-v027-eval PY=...`：23/23、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`；
+- `scripts/ci/check_signed_eval_datasets.py`：6 份已签核 manifest 继续通过；
+- `make obs-check compose-check` 通过。
+
+### 待人工门槛
+
+- `report-explain-hunan-2025-v0.2.7-draft` 尚未由 Francis 审阅签核；
+- 签核前不得绑定、不得执行真实模型批次、不得作为质量或发布证据；
+- 审阅文件：
+  `data/golden/report-explain-hunan-2025-v0.2.7-draft/review-questions-zh.md`。

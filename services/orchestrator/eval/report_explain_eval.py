@@ -437,7 +437,11 @@ def _build_deterministic_v2_outcomes(
     dataset: ReportExplainEvalDataset,
 ) -> dict[str, ReportExplainCaseOutcome]:
     from app.run_lifecycle.report_explain_agent import (
+        ReportAnswerBlockDraft,
+        ReportAnswerDraft,
         ReportExplanationAgent,
+        ReportToolCall,
+        ReportToolPlan,
     )
     from app.run_lifecycle.report_explain_contract import (
         REPORT_EXPLAIN_CONTRACT_V2,
@@ -463,9 +467,99 @@ def _build_deterministic_v2_outcomes(
             if policy_fixture is not None
             else None
         )
+
+        class _ContractFactOnlyModel:
+            def __init__(self, case: dict[str, Any]):
+                self._case = case
+                self._round = 0
+
+            async def plan(self, _request):
+                self._round += 1
+                refs = self._case["expected"][
+                    "required_candidate_refs"
+                ]
+                if self._round == 1 and refs:
+                    return ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name=(
+                                    "get_candidate_explanation_bundle"
+                                ),
+                                arguments={
+                                    "candidate_ref": refs[0],
+                                },
+                            ),
+                        ),
+                    )
+                return ReportToolPlan(action="READY_TO_ANSWER")
+
+            async def answer(self, request):
+                try:
+                    facts = json.loads(request.facts_json)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        "contract stub facts_json is invalid"
+                    ) from exc
+                available = {
+                    str(item.get("fact_id") or "")
+                    for item in facts
+                    if isinstance(item, dict)
+                }
+                if (
+                    self._case.get("contract_stub_model")
+                    == "summary"
+                ):
+                    wanted = sorted(
+                        fact_id
+                        for fact_id in available
+                        if fact_id
+                    )
+                else:
+                    wanted = [
+                        fact_id
+                        for fact_id in self._case["expected"][
+                            "required_fact_refs"
+                        ]
+                        if fact_id in available
+                    ]
+                if not wanted:
+                    wanted = sorted(
+                        fact_id
+                        for fact_id in available
+                        if fact_id
+                    )[:1]
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind=(
+                                "SUMMARY"
+                                if self._case.get(
+                                    "contract_stub_model"
+                                )
+                                == "summary"
+                                else "FACT"
+                            ),
+                            text=" ".join(
+                                f"[[fact:{fact_id}]]"
+                                for fact_id in wanted
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
         for case in dataset.cases:
+            contract_model = (
+                _ContractFactOnlyModel(case)
+                if case.get("contract_stub_model")
+                in {"fact_only", "summary"}
+                else None
+            )
             agent = ReportExplanationAgent(
-                None,
+                contract_model,
                 policy_retriever=policy_evidence_fixture_retriever(
                     policy_fixture,
                     case_id=case["case_id"],
@@ -491,6 +585,7 @@ def _build_deterministic_v2_outcomes(
                     report_explain_contract_version=(
                         contract_version
                     ),
+                    effective_mode=case.get("effective_mode"),
                 )
             ).payload
             citations = [
