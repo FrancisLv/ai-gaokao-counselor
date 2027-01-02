@@ -320,6 +320,9 @@ _POLICY_REPEATED_PUNCTUATION_PATTERN = re.compile(
 _POLICY_PUNCTUATION_PRECEDING_SPACE_PATTERN = re.compile(
     r"[ \t]+(?=[，。；：！？、）])"
 )
+_POLICY_SUMMARY_YEAR_FRAGMENT = re.compile(
+    r"^[0-9０-９]{4}年$"
+)
 _POLICY_EXCEPTION_STATEMENT_PATTERN = re.compile(
     r"(?P<prefix>学校[0-9]{4}年招生专业中)?"
     r"除(?P<exceptions>[^。\n]+?)外，"
@@ -7903,6 +7906,54 @@ def _policy_fact_id_for_model_block(
     return best_fact_id
 
 
+def _policy_summary_context_year_fact_ids(
+    text: str,
+    policy_facts: Sequence[ReportOverviewFact],
+) -> tuple[str, ...]:
+    """识别政策摘要中“某年招生章程”的上下文年份。"""
+    visible = _without_fact_markers(text)
+    if "招生章程" not in visible or not policy_facts:
+        return ()
+    fragments = tuple(dict.fromkeys(
+        match.group(0)
+        for match in _DIRECT_DIGIT_FRAGMENT.finditer(visible)
+    ))
+    if not fragments or any(
+        _POLICY_SUMMARY_YEAR_FRAGMENT.fullmatch(fragment)
+        is None
+        for fragment in fragments
+    ):
+        return ()
+    matching_ids = {
+        fact.fact_id for fact in policy_facts
+    }
+    normalized_facts = {
+        fact.fact_id: unicodedata.normalize(
+            "NFKC",
+            fact.text,
+        ).casefold()
+        for fact in policy_facts
+    }
+    for fragment in fragments:
+        normalized_fragment = unicodedata.normalize(
+            "NFKC",
+            fragment,
+        ).casefold()
+        matching_ids &= {
+            fact.fact_id
+            for fact in policy_facts
+            if normalized_fragment
+            in normalized_facts[fact.fact_id]
+        }
+        if not matching_ids:
+            return ()
+    return tuple(
+        fact.fact_id
+        for fact in policy_facts
+        if fact.fact_id in matching_ids
+    )
+
+
 def _bind_policy_model_fact_blocks(
     *,
     draft: ReportAnswerDraft,
@@ -8133,6 +8184,32 @@ def _bind_policy_model_fact_blocks(
             blocks.append(block)
             continue
         if block.kind != "FACT":
+            context_fact_ids = (
+                _policy_summary_context_year_fact_ids(
+                    block.text,
+                    policy_facts,
+                )
+            )
+            existing_silent_ids = set(
+                _FACT_SILENT_REF.findall(block.text)
+            )
+            missing_context_ids = tuple(
+                fact_id
+                for fact_id in context_fact_ids
+                if fact_id not in existing_silent_ids
+            )
+            if missing_context_ids:
+                blocks.append(
+                    replace(
+                        block,
+                        text=(
+                            block.text
+                            + silent_refs(missing_context_ids)
+                        ),
+                    )
+                )
+                changed = True
+                continue
             blocks.append(block)
             continue
         fact_id = _policy_fact_id_for_model_block(

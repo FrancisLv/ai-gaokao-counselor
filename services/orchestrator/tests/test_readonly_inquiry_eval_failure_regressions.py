@@ -2384,6 +2384,218 @@ class PolicyAnswerFailureTests(
             outcome.payload["answer"],
         )
 
+    async def test_school_wide_summary_year_binds_to_policy_facts(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        article15 = _fixture_result(
+            dataset,
+            "ri-004-policy-general-rules-default-year",
+        ).evidence[0]
+        article14a = conversation_support.policy_evidence(
+            evidence_id="evidence-r11-bju-article-14-a",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十四条",
+            excerpt=(
+                "录取原则 "
+                "1.严格执行国家及各省（自治区、直辖市）"
+                "教育主管部门有关招生工作的规定。 "
+                "2.按照顺序志愿投档的批次，学校调档比例"
+                "原则上控制在120%以内；按照平行志愿投档"
+                "的批次，调档比例原则上控制在105%以内。 "
+                "3.对政策加分实行提档加分（不适用于不做"
+                "分省计划的招生类型），进专业不加分的原则。 "
+                "4.提档后按照高考总分优先（不考虑政策加分）"
+                "的原则，确定考生录取专业，不设专业级差。 "
+                "同一专业（类）录取时，若考生高考总分相同，"
+                "依次优先录取专业志愿顺序靠前者、相关科目"
+                "分数高者，相关科目分数比较顺序：语文、数学、"
+                "外语；若同一专业（类）考生高考总分和语数外"
+                "成绩均相同，且专业志愿顺序亦相同，则综合考虑"
+                "考生的普通高中学业水平合格性考试成绩或会考"
+                "成绩及综合素质评价信息择优录取。 "
+                "5.对于浙江、山东、河北、辽宁、重庆、贵州等"
+                "高考改革省份，投档时将由所在省份招生考试"
+                "机构按其相关规定直接投档到专业（类）。 "
+                "6.高考综合改革省份考生所填报的专业志愿必须"
+                "符合其本省（市）已经公布的学校2025年各招生"
+                "专业（类）对考生选考科目范围的要求，由所在"
+                "省份招生考试机构按其相关规定投档。 "
+                "对于考生的综合素质评价信息，将作为录取参考。 "
+                "7.按照顺序志愿投档的批次,在第一志愿考生生源"
+                "不足的情况下，学校可接收非第一志愿考生。 "
+                "若符合条件的非第一志愿考生生源仍不足，将征集"
+                "志愿。 "
+                "按照平行志愿投档的批次，未完成的计划也将"
+                "征集志愿。"
+            ),
+        )
+        article14b = conversation_support.policy_evidence(
+            evidence_id="evidence-r11-bju-article-14-b",
+            release_id=release_id,
+            school_id="30",
+            title="北京工业大学2025年本科招生章程",
+            section_path="第四章 录取 > 第十四条",
+            excerpt=(
+                "征集志愿仍不足则将剩余计划调剂到其他生源"
+                "质量好的省份以完成招生计划。 "
+                "8.往届生与应届生一视同仁录取；各专业录取"
+                "无男女生比例限制。 "
+                "9.学校高校专项计划和艺术类等特殊类型招生"
+                "录取工作按照教育部规定和学校有关简章、"
+                "办法进行。"
+            ),
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(
+                        article15,
+                        article14b,
+                        article14a,
+                    ),
+                )
+
+        class Model:
+            def __init__(self):
+                self.calls = 0
+
+            async def answer(self, request):
+                self.calls += 1
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "北京工业大学2025年招生章程的"
+                                "录取规则主要包括调档比例、"
+                                "加分政策、专业分配、同分排序、"
+                                "特殊类型招生及体检语种要求等。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "按照顺序志愿投档的批次，学校"
+                                "调档比例原则上控制在120%以内；"
+                                "按照平行志愿投档的批次，调档比例"
+                                "原则上控制在105%以内。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "对政策加分实行提档加分（不适用于"
+                                "不做分省计划的招生类型），进专业"
+                                "不加分的原则。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "提档后按照高考总分优先（不考虑"
+                                "政策加分）的原则，确定考生录取"
+                                "专业，不设专业级差。同一专业（类）"
+                                "录取时，若考生高考总分相同，依次"
+                                "优先录取专业志愿顺序靠前者、相关"
+                                "科目分数高者，相关科目分数比较"
+                                "顺序：语文、数学、外语；若同一专业"
+                                "（类）考生高考总分和语数外成绩均"
+                                "相同，且专业志愿顺序亦相同，则"
+                                "综合考虑考生的普通高中学业水平"
+                                "合格性考试成绩或会考成绩及综合"
+                                "素质评价信息择优录取。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "专业录取的特殊要求和限制条件"
+                                "包括：北京-都柏林国际学院只录取"
+                                "有该学院专业志愿的考生，无该学院"
+                                "专业志愿者不予调剂；该学院录取"
+                                "考生的外语单科高考成绩不得低于"
+                                "110分（满分150分）。录取的体检"
+                                "标准执行国家相关体检工作指导"
+                                "意见，部分专业对色盲、色弱考生"
+                                "限报。英语专业只招收英语考生，"
+                                "其它专业不限考生语种，入学后"
+                                "公共外语只开设英语。在京招生的"
+                                "“外培计划”专业，外语单科成绩"
+                                "不得低于120分（满分150分）。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "往届生与应届生一视同仁录取；"
+                                "各专业录取无男女生比例限制。"
+                                "学校高校专项计划和艺术类等特殊"
+                                "类型招生录取工作按照教育部规定"
+                                "和学校有关简章、办法进行。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        model = Model()
+        outcome = await PolicyAnswerAgent(
+            model,
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-school-wide-year",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text="北京工业大学招生章程有哪些录取规则？",
+            resolution=replace(
+                _policy_resolution(school_id="30"),
+                policy_scope_kind="SCHOOL_WIDE_ENUMERATION",
+                deterministic_policy_scope=(
+                    "SCHOOL_WIDE_ENUMERATION"
+                ),
+                policy_scope_decision_source="DETERMINISTIC",
+            ),
+            school_name="北京工业大学",
+        )
+
+        self.assertEqual(model.calls, 1)
+        self.assertEqual(
+            outcome.payload["answer_mode"],
+            "LLM_ASSISTED",
+        )
+        self.assertFalse(outcome.payload["degraded"])
+        self.assertIn("2025年招生章程", outcome.payload["answer"])
+        self.assertIn("120%", outcome.payload["answer"])
+        self.assertIn("105%", outcome.payload["answer"])
+        self.assertIn("110分", outcome.payload["answer"])
+        self.assertIn(
+            "学校高校专项计划和艺术类等特殊类型招生",
+            outcome.payload["answer"],
+        )
+
     async def test_school_wide_incomplete_answer_retries_once_with_feedback(
         self,
     ):
