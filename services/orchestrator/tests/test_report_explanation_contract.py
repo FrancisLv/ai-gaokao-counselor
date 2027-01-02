@@ -3389,6 +3389,9 @@ class ReportExplanationContractTests(unittest.TestCase):
             MajorCatalogSnapshot,
             StaticMajorCatalog,
         )
+        from app.run_lifecycle.policy_answer_presenter import (
+            PolicyAnswerPresenter,
+        )
         from rag.policy_retrieval import (
             PolicyRetrievalDiagnostics,
             PolicyRetrievalResult,
@@ -3438,6 +3441,21 @@ class ReportExplanationContractTests(unittest.TestCase):
                 ),
             ),
         ))
+
+        class TrackingPresenter(PolicyAnswerPresenter):
+            def __init__(self):
+                self.answer_calls = 0
+                self.present_calls = 0
+
+            async def answer(self, *args, **kwargs):
+                self.answer_calls += 1
+                return await super().answer(*args, **kwargs)
+
+            def present(self, *args, **kwargs):
+                self.present_calls += 1
+                return super().present(*args, **kwargs)
+
+        presenter = TrackingPresenter()
         for fragment in (
             "该专业组所有专业都建议慎重填报",
             "动画专业也建议慎重填报",
@@ -3473,6 +3491,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                         model,
                         policy_retriever=retriever,
                         major_catalog=major_catalog,
+                        policy_answer_presenter=presenter,
                     ).explain(
                         result_version=uuid4(),
                         parent_result_version=uuid4(),
@@ -3524,6 +3543,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 unavailable_model,
                 policy_retriever=retriever,
                 major_catalog=StaticMajorCatalog(()),
+                policy_answer_presenter=presenter,
             ).explain(
                 result_version=uuid4(),
                 parent_result_version=uuid4(),
@@ -3550,6 +3570,8 @@ class ReportExplanationContractTests(unittest.TestCase):
             "MAJOR_CATALOG_UNAVAILABLE",
         )
         self.assertEqual(unavailable_model.answer_requests, [])
+        self.assertEqual(presenter.answer_calls, 2)
+        self.assertGreaterEqual(presenter.present_calls, 2)
         self.assertIn(
             "视觉传达设计、环境设计等专业",
             unavailable_outcome.payload["answer"],

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date
 import json
 from time import perf_counter, time_ns
@@ -38,6 +39,11 @@ from app.run_lifecycle.major_catalog import (
     MajorCatalog,
     MajorCatalogSnapshot,
     MajorCatalogUnavailable,
+)
+from app.run_lifecycle.policy_answer_presenter import (
+    DEFAULT_POLICY_ANSWER_PRESENTER,
+    PolicyAnswerPresenter,
+    PolicyAnswerRenderContext,
 )
 from app.run_lifecycle import policy_answer as pa
 from app.run_lifecycle import report_explain_agent as rea
@@ -368,8 +374,15 @@ async def run_durable_policy_answer(
     report_explain_contract_version: str = (
         CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION
     ),
+    policy_answer_presenter: (
+        PolicyAnswerPresenter | None
+    ) = None,
 ) -> pa.PolicyAnswerOutcome:
     """在官方 checkpoint 上执行 prepare -> compose_answer -> finalize。"""
+    presenter = (
+        policy_answer_presenter
+        or DEFAULT_POLICY_ANSWER_PRESENTER
+    )
     validate_agent_execution_identity(
         execution,
         graph_name=AGENT_GRAPH_POLICY_ANSWER,
@@ -796,37 +809,26 @@ async def run_durable_policy_answer(
                     "MAJOR_CATALOG_UNAVAILABLE"
                 )
         if model is not None and not failure_reason:
-            def render_policy_answer(
-                prepared: rea.ReportAnswerDraft,
-                *,
-                require_all_facts: bool = True,
-            ) -> dict[str, Any]:
-                return rea._render_model_answer(
-                    draft=prepared,
-                    fact_bundle=model_bundle,
-                    result_version=result_version,
-                    parent_result_version=(
-                        pa._UNKNOWN_PARENT_VERSION
-                    ),
-                    question_text=query_text,
-                    required_policy_fact_ids=(
-                        required_policy_fact_ids
-                        if require_all_facts
-                        else ()
-                    ),
-                    require_policy_evidence=True,
-                    allow_fact_only_policy_answer=True,
-                    extra_limitations=(
-                        (outcome.limitation,)
-                        if outcome.limitation
-                        else ()
-                    ),
-                    major_catalog=major_catalog_snapshot,
-                    remove_classification_labels=True,
-                )
-
+            render_context = PolicyAnswerRenderContext(
+                result_version=result_version,
+                parent_result_version=(
+                    pa._UNKNOWN_PARENT_VERSION
+                ),
+                question_text=query_text,
+                required_policy_fact_ids=(
+                    required_policy_fact_ids
+                ),
+                allow_fact_only_policy_answer=True,
+                extra_limitations=(
+                    (outcome.limitation,)
+                    if outcome.limitation
+                    else ()
+                ),
+                remove_classification_labels=True,
+                major_catalog=major_catalog_snapshot,
+            )
             try:
-                answer_result = await rea._answer_and_render_model_answer(
+                answer_result = await presenter.answer(
                     model=model,
                     request=rea.ReportAnswerRequest(
                         principal_id=principal_id,
@@ -849,9 +851,8 @@ async def run_durable_policy_answer(
                             execution.agent_execution_id
                         ),
                     ),
-                        fact_bundle=model_bundle,
-                    prepare_draft=lambda draft: draft,
-                    render_answer=render_policy_answer,
+                    fact_bundle=model_bundle,
+                    context=render_context,
                 )
                 if answer_result.failure_reason:
                     if (
@@ -861,9 +862,13 @@ async def run_durable_policy_answer(
                         raise rea.ReportExplainRejected(
                             answer_result.failure_reason
                         )
-                    rendered = render_policy_answer(
-                        answer_result.draft,
-                        require_all_facts=False,
+                    rendered = presenter.present(
+                        draft=answer_result.draft,
+                        fact_bundle=model_bundle,
+                        context=replace(
+                            render_context,
+                            required_policy_fact_ids=(),
+                        ),
                     )
                     rendered = (
                         rea._complete_school_wide_policy_payload(

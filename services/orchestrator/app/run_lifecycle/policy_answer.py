@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 import json
 from time import perf_counter
@@ -29,6 +29,11 @@ from app.run_lifecycle.policy_scope import (
     POLICY_SCOPE_VALUES,
     resolve_policy_scope_decision,
 )
+from app.run_lifecycle.policy_answer_presenter import (
+    DEFAULT_POLICY_ANSWER_PRESENTER,
+    PolicyAnswerPresenter,
+    PolicyAnswerRenderContext,
+)
 from app.run_lifecycle.policy_answer_routing import (
     POLICY_ANSWER_MODE_DETERMINISTIC,
     POLICY_ANSWER_MODE_DETERMINISTIC_FALLBACK,
@@ -43,7 +48,6 @@ from app.run_lifecycle.policy_answer_routing import (
 from app.run_lifecycle.report_explain_agent import (
     POLICY_SEARCH_TOOL_NAME,
     CandidateResolution,
-    ReportAnswerDraft,
     ReportAnswerRequest,
     ReportEvidenceRegistry,
     ReportExplanationModel,
@@ -55,7 +59,6 @@ from app.run_lifecycle.report_explain_agent import (
     ReportPolicyTool,
     ReportToolCall,
     ReportToolTrace,
-    _answer_and_render_model_answer,
     _REPORT_ANSWER_SCOPE_INCOMPLETE_REASON,
     _POLICY_CHARTER_SCOPE_LIMITATION,
     _POLICY_CROSS_YEAR_REUSE_BOUNDARY_TEXT,
@@ -71,7 +74,6 @@ from app.run_lifecycle.report_explain_agent import (
     _policy_cross_year_reuse_boundary_question,
     _policy_model_fact_bundle,
     _policy_question_major_group,
-    _render_model_answer,
     _trace_evidence_ids,
     _validated_policy_scope,
 )
@@ -231,10 +233,17 @@ class PolicyAnswerAgent:
         *,
         policy_retriever: ReportPolicyRetriever | None,
         major_catalog: MajorCatalog | None = None,
+        policy_answer_presenter: (
+            PolicyAnswerPresenter | None
+        ) = None,
     ) -> None:
         self._model = model
         self._policy_retriever = policy_retriever
         self._major_catalog = major_catalog
+        self._policy_answer_presenter = (
+            policy_answer_presenter
+            or DEFAULT_POLICY_ANSWER_PRESENTER
+        )
 
     async def answer(
         self,
@@ -537,37 +546,26 @@ class PolicyAnswerAgent:
                     "MAJOR_CATALOG_UNAVAILABLE"
                 )
         if self._model is not None and not failure_reason:
-            def render_policy_answer(
-                prepared: ReportAnswerDraft,
-                *,
-                require_all_facts: bool = True,
-            ) -> dict[str, Any]:
-                return _render_model_answer(
-                    draft=prepared,
-                    fact_bundle=model_bundle,
-                    result_version=result_version,
-                    parent_result_version=(
-                        _UNKNOWN_PARENT_VERSION
-                    ),
-                    question_text=query_text,
-                    required_policy_fact_ids=(
-                        required_policy_fact_ids
-                        if require_all_facts
-                        else ()
-                    ),
-                    require_policy_evidence=True,
-                    allow_fact_only_policy_answer=True,
-                    extra_limitations=(
-                        (outcome.limitation,)
-                        if outcome.limitation
-                        else ()
-                    ),
-                    major_catalog=major_catalog_snapshot,
-                    remove_classification_labels=True,
-                )
-
+            render_context = PolicyAnswerRenderContext(
+                result_version=result_version,
+                parent_result_version=(
+                    _UNKNOWN_PARENT_VERSION
+                ),
+                question_text=query_text,
+                required_policy_fact_ids=(
+                    required_policy_fact_ids
+                ),
+                allow_fact_only_policy_answer=True,
+                extra_limitations=(
+                    (outcome.limitation,)
+                    if outcome.limitation
+                    else ()
+                ),
+                remove_classification_labels=True,
+                major_catalog=major_catalog_snapshot,
+            )
             try:
-                answer_result = await _answer_and_render_model_answer(
+                answer_result = await self._policy_answer_presenter.answer(
                     model=self._model,
                     request=ReportAnswerRequest(
                         principal_id=principal_id,
@@ -588,8 +586,7 @@ class PolicyAnswerAgent:
                         ),
                     ),
                     fact_bundle=model_bundle,
-                    prepare_draft=lambda draft: draft,
-                    render_answer=render_policy_answer,
+                    context=render_context,
                 )
                 if answer_result.failure_reason:
                     if (
@@ -599,9 +596,15 @@ class PolicyAnswerAgent:
                         raise ReportExplainRejected(
                             answer_result.failure_reason
                         )
-                    rendered = render_policy_answer(
-                        answer_result.draft,
-                        require_all_facts=False,
+                    rendered = (
+                        self._policy_answer_presenter.present(
+                            draft=answer_result.draft,
+                            fact_bundle=model_bundle,
+                            context=replace(
+                                render_context,
+                                required_policy_fact_ids=(),
+                            ),
+                        )
                     )
                     rendered = _complete_school_wide_policy_payload(
                         rendered=rendered,
@@ -802,6 +805,9 @@ class PolicyAnswerAgent:
             model=self._model,
             policy_retriever=self._policy_retriever,
             major_catalog=self._major_catalog,
+            policy_answer_presenter=(
+                self._policy_answer_presenter
+            ),
             result_version=durable_result_version,
             run_id=run_id,
             principal_id=principal_id,

@@ -2775,6 +2775,115 @@ class PolicyAnswerFailureTests(
             "MAJOR_CATALOG_UNAVAILABLE",
         )
 
+    async def test_policy_answer_agent_uses_injected_presenter(
+        self,
+    ):
+        import json
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import (
+            PolicyAnswerAgent,
+        )
+        from app.run_lifecycle.policy_answer_presenter import (
+            PolicyAnswerPresenter,
+        )
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        evidence = _fixture_result(
+            dataset,
+            (
+                "ri-052-policy-bju203-"
+                "multi-requirement-summary"
+            ),
+        ).evidence[0]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            def __init__(self):
+                self.calls = 0
+
+            async def answer(self, request):
+                self.calls += 1
+                facts = json.loads(request.facts_json)
+                policy_fact_id = next(
+                    item["fact_id"]
+                    for item in facts
+                    if item["fact_id"].startswith(
+                        "policy.evidence."
+                    )
+                )
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=f"[[fact:{policy_fact_id}]]",
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        class TrackingPresenter(PolicyAnswerPresenter):
+            def __init__(self):
+                self.answer_calls = 0
+                self.present_calls = 0
+
+            async def answer(self, *args, **kwargs):
+                self.answer_calls += 1
+                return await super().answer(*args, **kwargs)
+
+            def present(self, *args, **kwargs):
+                self.present_calls += 1
+                return super().present(*args, **kwargs)
+
+        model = Model()
+        presenter = TrackingPresenter()
+        outcome = await PolicyAnswerAgent(
+            model,
+            policy_retriever=Retriever(),
+            policy_answer_presenter=presenter,
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-presenter",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text=(
+                "北京工业大学 203 专业组外语单科要多少分？"
+                "色盲的话哪些专业不能报？"
+            ),
+            resolution=replace(
+                _policy_resolution(school_id="30"),
+                resolved_major_group="203",
+                policy_scope_kind="MAJOR_GROUP",
+                deterministic_policy_scope="MAJOR_GROUP",
+                policy_scope_decision_source="DETERMINISTIC",
+            ),
+            school_name="北京工业大学",
+        )
+
+        self.assertEqual(outcome.payload["answer_mode"], "LLM_ASSISTED")
+        self.assertEqual(model.calls, 1)
+        self.assertEqual(presenter.answer_calls, 1)
+        self.assertGreaterEqual(presenter.present_calls, 1)
+
     async def test_school_wide_incomplete_answer_retries_once_with_feedback(
         self,
     ):

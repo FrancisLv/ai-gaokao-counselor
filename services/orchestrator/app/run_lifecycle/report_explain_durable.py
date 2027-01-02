@@ -35,7 +35,17 @@ from app.run_lifecycle.agent_execution_store import (
     RunLeaseFence,
     persist_agent_node_duration_samples,
 )
+from app.run_lifecycle.major_catalog import (
+    MajorCatalog,
+    MajorCatalogSnapshot,
+    MajorCatalogUnavailable,
+)
 from app.run_lifecycle.models import ReportExplanationCitationView
+from app.run_lifecycle.policy_answer_presenter import (
+    DEFAULT_POLICY_ANSWER_PRESENTER,
+    PolicyAnswerPresenter,
+    PolicyAnswerRenderContext,
+)
 from app.run_lifecycle.policy_scope import POLICY_SCOPE_TARGETED_POLICY
 from app.run_lifecycle import report_explain_agent as rea
 from app.run_lifecycle.report_explain_contract import (
@@ -630,8 +640,16 @@ async def run_durable_report_explanation(
     resolved_candidate_ref: str = "",
     validated_resolution: Mapping[str, Any] | None = None,
     precomputed_payload: Mapping[str, Any] | None = None,
+    major_catalog: MajorCatalog | None = None,
+    policy_answer_presenter: (
+        PolicyAnswerPresenter | None
+    ) = None,
 ) -> rea.ReportExplanationOutcome:
     """在官方 PostgreSQL checkpoint 上运行五节点报告解释图。"""
+    presenter = (
+        policy_answer_presenter
+        or DEFAULT_POLICY_ANSWER_PRESENTER
+    )
     validate_agent_execution_identity(
         execution,
         graph_name=AGENT_GRAPH_REPORT_EXPLANATION,
@@ -2191,6 +2209,31 @@ async def run_durable_report_explanation(
             if policy_subanswer is not None
             else None
         )
+        policy_major_catalog: (
+            MajorCatalogSnapshot | None
+        ) = None
+        policy_catalog_failure = ""
+        if (
+            policy_attempted
+            and policy_found
+            and deterministic_policy_payload is None
+            and major_catalog is not None
+        ):
+            try:
+                policy_year = int(
+                    scope.get("application_year") or 0
+                )
+                policy_major_catalog = (
+                    await major_catalog.snapshot(policy_year)
+                )
+            except (
+                MajorCatalogUnavailable,
+                TypeError,
+                ValueError,
+            ):
+                policy_catalog_failure = (
+                    "MAJOR_CATALOG_UNAVAILABLE"
+                )
 
         def failed_payload(reason: str) -> dict[str, Any]:
             if state.get("policy_evidence_found"):
@@ -2334,6 +2377,10 @@ async def run_durable_report_explanation(
         ).strip()
         if failure_reason:
             payload = failed_payload(failure_reason)
+        elif policy_catalog_failure:
+            payload = failed_payload(
+                policy_catalog_failure
+            )
         else:
             planner_failure = str(
                 state.get("planner_failure_reason") or ""
@@ -2492,70 +2539,62 @@ async def run_durable_report_explanation(
                                     contract=contract,
                                 )
                             )
-                            answer_result = await (
-                                rea._answer_and_render_model_answer(
-                                    model=model,
-                                    request=rea.ReportAnswerRequest(
-                                        principal_id=principal_id,
-                                        session_id=str(session_id),
-                                        run_id=str(run_id),
-                                        release_id=release_id,
-                                        parent_result_version=str(
-                                            parent_result_version
-                                        ),
-                                        question=(
-                                            policy_subanswer
-                                            .policy_focus_text
-                                        ),
-                                        facts_json=(
-                                            policy_only_bundle
-                                            .facts_json()
-                                        ),
-                                        conversation_context_json=(
-                                            conversation_context_json
-                                        ),
-                                        answer_skeleton_json="[]",
-                                        report_explain_contract_version=(
-                                            contract.contract_version
-                                        ),
-                                        agent_execution_id=str(
-                                            execution
-                                            .agent_execution_id
-                                        ),
+                            policy_context = PolicyAnswerRenderContext(
+                                result_version=result_version,
+                                parent_result_version=(
+                                    parent_result_version
+                                ),
+                                question_text=(
+                                    policy_subanswer
+                                    .policy_focus_text
+                                ),
+                                allow_fact_only_policy_answer=True,
+                                extra_limitations=tuple(
+                                    state.get(
+                                        "policy_limitations",
+                                        (),
+                                    )
+                                ),
+                                major_catalog=(
+                                    policy_major_catalog
+                                ),
+                                remove_classification_labels=(
+                                    effective_mode
+                                    == rea.MIXED_READONLY_EFFECTIVE_MODE
+                                ),
+                            )
+                            answer_result = await presenter.answer(
+                                model=model,
+                                request=rea.ReportAnswerRequest(
+                                    principal_id=principal_id,
+                                    session_id=str(session_id),
+                                    run_id=str(run_id),
+                                    release_id=release_id,
+                                    parent_result_version=str(
+                                        parent_result_version
                                     ),
-                                    fact_bundle=policy_only_bundle,
-                                    prepare_draft=lambda draft: draft,
-                                    render_answer=lambda prepared: (
-                                        rea._render_model_answer(
-                                            draft=prepared,
-                                            fact_bundle=(
-                                                policy_only_bundle
-                                            ),
-                                            result_version=(
-                                                result_version
-                                            ),
-                                            parent_result_version=(
-                                                parent_result_version
-                                            ),
-                                            question_text=(
-                                                policy_subanswer
-                                                .policy_focus_text
-                                            ),
-                                            require_policy_evidence=True,
-                                            allow_fact_only_policy_answer=True,
-                                            extra_limitations=tuple(
-                                                state.get(
-                                                    "policy_limitations",
-                                                    (),
-                                                )
-                                            ),
-                                            remove_classification_labels=(
-                                                effective_mode
-                                                == rea.MIXED_READONLY_EFFECTIVE_MODE
-                                            ),
-                                        )
+                                    question=(
+                                        policy_subanswer
+                                        .policy_focus_text
                                     ),
-                                )
+                                    facts_json=(
+                                        policy_only_bundle
+                                        .facts_json()
+                                    ),
+                                    conversation_context_json=(
+                                        conversation_context_json
+                                    ),
+                                    answer_skeleton_json="[]",
+                                    report_explain_contract_version=(
+                                        contract.contract_version
+                                    ),
+                                    agent_execution_id=str(
+                                        execution
+                                        .agent_execution_id
+                                    ),
+                                ),
+                                fact_bundle=policy_only_bundle,
+                                context=policy_context,
                             )
                             if answer_result.failure_reason:
                                 raise rea.ReportExplainRejected(
@@ -2645,105 +2684,166 @@ async def run_durable_report_explanation(
                             )
                             else question
                         )
-                        answer_result = await (
-                            rea._answer_and_render_model_answer(
-                                model=model,
-                                request=rea.ReportAnswerRequest(
-                                    principal_id=principal_id,
-                                    session_id=str(session_id),
-                                    run_id=str(run_id),
-                                    release_id=release_id,
-                                    parent_result_version=str(
+                        answer_request = rea.ReportAnswerRequest(
+                            principal_id=principal_id,
+                            session_id=str(session_id),
+                            run_id=str(run_id),
+                            release_id=release_id,
+                            parent_result_version=str(
+                                parent_result_version
+                            ),
+                            question=model_question,
+                            facts_json=(
+                                answer_fact_bundle.facts_json()
+                                if answer_fact_bundle is not None
+                                else "[]"
+                            ),
+                            conversation_context_json=(
+                                conversation_context_json
+                            ),
+                            answer_skeleton_json=(
+                                rea._tier_skeleton_json(
+                                    tier_skeleton
+                                )
+                                if tier_skeleton is not None
+                                else "[]"
+                            ),
+                            report_explain_contract_version=(
+                                contract.contract_version
+                            ),
+                            agent_execution_id=str(
+                                execution.agent_execution_id
+                            ),
+                        )
+                        allowed_fact_ids = (
+                            tuple(tier_skeleton.required_fact_ids)
+                            if tier_skeleton is not None
+                            else None
+                        )
+                        prepare_draft = lambda draft: (
+                            rea
+                            ._without_candidate_eligibility_policy_blocks(
+                                draft,
+                                answer_bundle,
+                            )
+                            if policy_attempted
+                            else draft
+                        )
+                        requires_policy_answer = (
+                            policy_attempted
+                            and not deterministic_policy_mode
+                        )
+                        if requires_policy_answer:
+                            if model is None:
+                                raise rea.ReportExplainRejected(
+                                    "MODEL_UNAVAILABLE"
+                                )
+                            policy_context = (
+                                PolicyAnswerRenderContext(
+                                    result_version=(
+                                        result_version
+                                    ),
+                                    parent_result_version=(
                                         parent_result_version
                                     ),
-                                    question=model_question,
-                                    facts_json=(
-                                        answer_fact_bundle.facts_json()
-                                        if answer_fact_bundle is not None
-                                        else "[]"
-                                    ),
-                                    conversation_context_json=(
-                                        conversation_context_json
-                                    ),
-                                    answer_skeleton_json=(
-                                        rea._tier_skeleton_json(
-                                            tier_skeleton
+                                    question_text=question,
+                                    required_fact_prefix=(
+                                        rea._candidate_fact_prefix(
+                                            candidate_resolution
+                                            .candidate_ref
                                         )
-                                        if tier_skeleton is not None
-                                        else "[]"
+                                        if candidate_resolution
+                                        .status == "RESOLVED"
+                                        else None
                                     ),
-                                    report_explain_contract_version=(
-                                        contract.contract_version
+                                    allow_fact_only_policy_answer=(
+                                        effective_mode
+                                        != rea.MIXED_READONLY_EFFECTIVE_MODE
                                     ),
-                                    agent_execution_id=str(
-                                        execution.agent_execution_id
+                                    remove_classification_labels=(
+                                        effective_mode
+                                        == rea.MIXED_READONLY_EFFECTIVE_MODE
                                     ),
-                                ),
-                                fact_bundle=answer_fact_bundle,
-                                allowed_fact_ids=(
-                                    tuple(
+                                    extra_limitations=tuple(
+                                        state.get(
+                                            "policy_limitations",
+                                            (),
+                                        )
+                                    ),
+                                    major_catalog=(
+                                        policy_major_catalog
+                                    ),
+                                    tier_skeleton=(
                                         tier_skeleton
-                                        .required_fact_ids
-                                    )
-                                    if tier_skeleton is not None
-                                    else None
-                                ),
-                                prepare_draft=lambda draft: (
-                                    rea
-                                    ._without_candidate_eligibility_policy_blocks(
-                                        draft,
-                                        answer_bundle,
-                                    )
-                                    if policy_attempted
-                                    else draft
-                                ),
-                                render_answer=lambda prepared: (
-                                    rea._render_model_answer(
-                                        draft=prepared,
-                                        fact_bundle=(
-                                            answer_fact_bundle
-                                        ),
-                                        result_version=(
-                                            result_version
-                                        ),
-                                        parent_result_version=(
-                                            parent_result_version
-                                        ),
-                                        question_text=question,
-                                        required_fact_prefix=(
-                                            rea._candidate_fact_prefix(
-                                                candidate_resolution
-                                                .candidate_ref
-                                            )
-                                            if candidate_resolution.status
-                                            == "RESOLVED"
-                                            else None
-                                        ),
-                                        require_policy_evidence=(
-                                            policy_attempted
-                                            and not deterministic_policy_mode
-                                        ),
-                                        allow_fact_only_policy_answer=(
-                                            policy_attempted
-                                            and not deterministic_policy_mode
-                                            and effective_mode
-                                            != rea.MIXED_READONLY_EFFECTIVE_MODE
-                                        ),
-                                        remove_classification_labels=(
-                                            effective_mode
-                                            == rea.MIXED_READONLY_EFFECTIVE_MODE
-                                        ),
-                                        extra_limitations=tuple(
-                                            state.get(
-                                                "policy_limitations",
-                                                (),
-                                            )
-                                        ),
-                                        tier_skeleton=tier_skeleton,
-                                    )
-                                ),
+                                    ),
+                                )
                             )
-                        )
+                            answer_result = await presenter.answer(
+                                model=model,
+                                request=answer_request,
+                                fact_bundle=answer_fact_bundle,
+                                context=policy_context,
+                                allowed_fact_ids=allowed_fact_ids,
+                                prepare_draft=prepare_draft,
+                            )
+                        else:
+                            answer_result = await (
+                                rea._answer_and_render_model_answer(
+                                    model=model,
+                                    request=answer_request,
+                                    fact_bundle=(
+                                        answer_fact_bundle
+                                    ),
+                                    allowed_fact_ids=(
+                                        allowed_fact_ids
+                                    ),
+                                    prepare_draft=prepare_draft,
+                                    render_answer=lambda prepared: (
+                                        rea._render_model_answer(
+                                            draft=prepared,
+                                            fact_bundle=(
+                                                answer_fact_bundle
+                                            ),
+                                            result_version=(
+                                                result_version
+                                            ),
+                                            parent_result_version=(
+                                                parent_result_version
+                                            ),
+                                            question_text=question,
+                                            required_fact_prefix=(
+                                                rea._candidate_fact_prefix(
+                                                    candidate_resolution
+                                                    .candidate_ref
+                                                )
+                                                if candidate_resolution
+                                                .status
+                                                == "RESOLVED"
+                                                else None
+                                            ),
+                                            require_policy_evidence=(
+                                                False
+                                            ),
+                                            allow_fact_only_policy_answer=(
+                                                False
+                                            ),
+                                            remove_classification_labels=(
+                                                effective_mode
+                                                == rea.MIXED_READONLY_EFFECTIVE_MODE
+                                            ),
+                                            extra_limitations=tuple(
+                                                state.get(
+                                                    "policy_limitations",
+                                                    (),
+                                                )
+                                            ),
+                                            tier_skeleton=(
+                                                tier_skeleton
+                                            ),
+                                        )
+                                    ),
+                                )
+                            )
                         policy_draft = answer_result.draft
                         if answer_result.failure_reason:
                             recovered_fact_id = (

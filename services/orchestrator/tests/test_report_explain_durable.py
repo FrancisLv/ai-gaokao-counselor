@@ -349,10 +349,16 @@ class DurableReportExplanationTests(
         policy_retriever=None,
         effective_mode: str
         | None = rea.REPORT_EXPLANATION_EFFECTIVE_MODE,
+        major_catalog=None,
+        policy_answer_presenter=None,
     ):
         agent = rea.ReportExplanationAgent(
             model,
             policy_retriever=policy_retriever,
+            major_catalog=major_catalog,
+            policy_answer_presenter=(
+                policy_answer_presenter
+            ),
         )
         return await agent.explain_durable(
             dsn=self.dsn,
@@ -679,6 +685,14 @@ class DurableReportExplanationTests(
     async def test_mixed_complex_policy_answers_only_policy_part(
         self,
     ):
+        from app.run_lifecycle.major_catalog import (
+            MajorCatalogSnapshot,
+            StaticMajorCatalog,
+        )
+        from app.run_lifecycle.policy_answer_presenter import (
+            PolicyAnswerPresenter,
+        )
+
         seeded = await self._seed_execution()
         retriever = (
             conversation_tests.ScriptedPolicyRetriever(
@@ -760,6 +774,18 @@ class DurableReportExplanationTests(
                 )
 
         model = PolicyOnlyModel()
+
+        class TrackingPresenter(PolicyAnswerPresenter):
+            def __init__(self):
+                self.answer_calls = 0
+                self.contexts = []
+
+            async def answer(self, *args, **kwargs):
+                self.answer_calls += 1
+                self.contexts.append(kwargs["context"])
+                return await super().answer(*args, **kwargs)
+
+        presenter = TrackingPresenter()
         outcome = await self._explain(
             seeded,
             model,
@@ -772,6 +798,19 @@ class DurableReportExplanationTests(
             effective_mode=(
                 rea.MIXED_READONLY_EFFECTIVE_MODE
             ),
+            major_catalog=StaticMajorCatalog((
+                MajorCatalogSnapshot(
+                    catalog_version=(
+                        "cn-undergraduate-2025-full-v1"
+                    ),
+                    application_year=2025,
+                    major_names=(
+                        "英语",
+                        "视觉传达设计",
+                    ),
+                ),
+            )),
+            policy_answer_presenter=presenter,
         )
 
         self.assertEqual(outcome.payload["status"], "ANSWERED")
@@ -783,6 +822,11 @@ class DurableReportExplanationTests(
             "LLM_ASSISTED",
         )
         self.assertEqual(len(model.answer_requests), 1)
+        self.assertEqual(presenter.answer_calls, 1)
+        self.assertEqual(
+            presenter.contexts[0].major_catalog.catalog_version,
+            "cn-undergraduate-2025-full-v1",
+        )
         self.assertIn(
             "policy.evidence.evidence-durable-complex-policy",
             model.answer_requests[0].facts_json,
