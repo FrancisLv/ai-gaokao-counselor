@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r7 机械硬门禁通过，r7 人工复核发现的具名专业聚焦、近义重复与身份顺序问题已在 `9f78aae` 修复；待新真实批次 r8 复验，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r8 产出 54/54 但机械门禁 52/54；内嵌数字占位符与范围误判已在 `8288fe1` 修复并通过 r8 响应回放；待 r9 复验，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -374,6 +374,27 @@ r7 确认上一轮五类问题已修复，但人工复核发现三条新的用�
   回归通过。
 
 r7 保持不可变。下一步需确认新批次 r8 预算，完成后才进入最终人工签核。
+
+### 11.3 r8 失败用例修复
+
+2027-01-02 的 r8 产出 54/54、65 attempts、费用
+`1,124,559 CNY_MICRO`、104,673 tokens，但机械门禁为 52/54：
+
+- `ri-052` 把“不得低于 `[[fact:...]]` 分”中的内嵌占位符提前折叠成隐藏引用，
+  导致数字 `110` 缺失；
+- `ri-004` 把“特殊专业限制”“但进专业”“确定专业”等普通措辞识别为新增专业，
+  触发 `MODEL_OUTPUT_POLICY_SCOPE_EXPANSION`。
+
+提交 `8288fe1` 修复：
+
+- 内嵌占位符从同一绑定事实按最长上下文唯一提取数字，保留隐藏事实引用并清理
+  数字两侧空格；
+- “特殊”和常见非专业动词片段不进入新增专业范围判断，证据外真实专业仍拒绝；
+- 学校规则补全丢弃模型自写未绑定 `FACT` 要点，只保留摘要和完整规范事实；
+- r8 保存的真实响应离线回放均恢复正常 `LLM_ASSISTED`，完整 Python、Go 与
+  durable 回归通过。
+
+r8 保持不可变，下一步需 r9 真实模型复验后再做最终人工签核。
 
 ## 12. 非目标
 

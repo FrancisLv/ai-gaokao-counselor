@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r7 机械硬门禁通过，r7 人工复核发现的具名专业聚焦、近义重复与身份顺序问题已在 `9f78aae` 修复并通过 r7 响应回放；待新真实批次 r8 验证和人工签核，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r8 产出 54/54 但因内嵌数字占位符丢失和范围误判导致 52/54、`hard_gate=FAIL`；两处问题已在 `8288fe1` 修复并通过 r8 真实响应回放，待新批次 r9 验证，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -284,6 +284,22 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
   - 纯 `FACT` 政策回答将候选身份块稳定前置。
 - 三条用例均使用 r7 真实模型响应离线回放通过，完整 Python、Go 与 14 项
   durable PolicyAnswer 回归通过。r7 保持不可变，下一步需授权新批次 r8。
+- 2027-01-02 按授权上限执行 `readonly-inquiry-20270102-v032-r8`：
+  - 54/54 产出，65 attempts、`1,124,559 CNY_MICRO`、104,673 tokens；
+  - P50 / P95 / P99：`2,525 / 6,005 / 7,718 ms`；
+  - EvalRun
+    `eval_bdfbff2cf295a3f2963170b3d0efb12a222cab7bb3b2558fa17c661777bf731f`
+    已持久化，`52/54`、`hard_gate=FAIL`、`release_gate=FAIL`；
+  - `ri-004` 因“特殊专业/但进专业/确定专业”等普通叙述被误判为扩围，导致
+    `MODEL_OUTPUT_POLICY_SCOPE_EXPANSION`；
+  - `ri-052` 的内嵌占位符被提前折叠，真实数值 `110` 丢失，回答成为
+    “不得低于  分”。
+- 提交 `8288fe1` 修复：
+  - 内嵌占位符从绑定事实按最长上下文提取真实数值并保留隐藏引用；
+  - “特殊”和常见动词性片段不再被当作新增专业，证据外真实专业继续拒绝；
+  - 学校级规则补全丢弃模型自写未绑定点，只保留摘要与完整规范事实；
+  - r8 两条失败响应离线回放均恢复正常 `LLM_ASSISTED`，完整 Python、Go 和
+    14 项 durable Regressions 通过。r8 保持不可变，需新批次 r9。
 
 ## 1. 目标与边界
 
