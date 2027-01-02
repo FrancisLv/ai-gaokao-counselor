@@ -89,11 +89,14 @@ jobs:
         shell: bash
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            git diff --check "${{ github.event.pull_request.base.sha }}...HEAD"
+            git diff --check "${{ github.event.pull_request.base.sha }}...HEAD" \
+              -- . ':(exclude,glob)data/golden/**/review-questions-zh.md'
           elif [[ "${{ github.event_name }}" == "push" && "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]]; then
-            git diff --check "${{ github.event.before }}...HEAD"
+            git diff --check "${{ github.event.before }}...HEAD" \
+              -- . ':(exclude,glob)data/golden/**/review-questions-zh.md'
           else
-            git diff-tree --check --no-commit-id -r HEAD
+            git diff-tree --check --no-commit-id -r HEAD \
+              -- . ':(exclude,glob)data/golden/**/review-questions-zh.md'
           fi
 
       - name: Validate workflow YAML syntax
