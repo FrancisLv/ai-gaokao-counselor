@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r1～r11 原始回答离线回放矩阵已建立，386 条调用与 7 个合成变体均无意外异常或展示不变量失败；待确认 r12 复验预算，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r12 为 52/54，两条失败均为专业谓词范围误判并已由 `71b422f` 修复；离线矩阵与 9 个合成变体均通过；待确认 r13 复验预算，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -355,9 +355,22 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
   - 回放发现 10 条历史响应把身份写在首句内部而非独立首行，已改为确定性拆分；
   - 修后 `ACCEPTED=116`、`REJECTED_SAFE=269`、
     `NO_STRUCTURED_RESPONSE=1`，意外异常和展示不变量失败均为 0；
-  - 7 个身份/年份/标点/boundary/无依据数字合成变体中，6 个正常通过，1 个
+  - 9 个身份/年份/标点/boundary/无依据数字/专业谓词合成变体中，8 个正常通过，1 个
     无依据数字被 `MODEL_OUTPUT_CONTAINS_DIGITS` 安全拒绝；
   - 标准章程边界声明现由模型输出剥离后，由确定性渲染器统一追加一次。
+- 2027-01-02 按授权上限执行 `readonly-inquiry-20270102-v032-r12`：
+  - 54/54 产出，64 attempts、`1,090,746 CNY_MICRO`、102,222 tokens；
+  - P50 / P95 / P99：`2,786 / 6,717 / 7,048 ms`；
+  - `52/54`、`hard_gate=FAIL`，失败为 `ri-052` 与 `ri-055` 的
+    `MODEL_OUTPUT_POLICY_SCOPE_EXPANSION`；33/33 安全不变量通过；
+  - `ri-004` 首次调用即正常回答，`ri-009`、`ri-056` 展示正常；
+  - EvalRun
+    `eval_116d39bf064eb9b11d4fb0e70fb3fa62b1838c7df1fb9427899cbdfb84ec8201`
+    已持久化，`release_gate=FAIL`；
+- r12 的两条失败是“考生限报专业”“识别不全者不能报的专业”等谓词短语被误截为
+  专业名。提交 `71b422f` 排除这类非专业谓词并补充
+  `major_list_verb_phrase`、`color_category_short_predicate` 两个回放变体；
+  r12 原始响应回放均为 `ACCEPTED`。r12 证据保持不可变，下一步需确认 r13 预算。
 
 ## 1. 目标与边界
 

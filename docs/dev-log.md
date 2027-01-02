@@ -23475,8 +23475,8 @@ r8 产出正常但机械门禁失败，定位为两条政策回答实现问题�
   - `export`：只读验收库，导出 11 个批次、386 次回答模型调用，其中 385 次
     有结构化原始响应；
   - `replay`：不连接模型，按原图、原模式、原事实包回放；
-  - `--include-synthetic`：围绕身份、章程年份、标点、重复 boundary 和无依据
-    数字生成 7 个确定性变体；
+  - `--include-synthetic`：围绕身份、章程年份、标点、重复 boundary、无依据
+    数字和专业谓词表述生成 9 个确定性变体；
 - 落盘矩阵：
   `data/replay/readonly-inquiry-model-responses-v032-r1-r11.jsonl.gz`
   （284 KB）及同目录 manifest：
@@ -23502,17 +23502,83 @@ r8 产出正常但机械门禁失败，定位为两条政策回答实现问题�
 
 - 修前首轮：10 条展示不变量失败；
 - 修后 386 条历史调用：
-  - `ACCEPTED=116`、`REJECTED_SAFE=269`、`NO_STRUCTURED_RESPONSE=1`；
+  - `ACCEPTED=121`、`REJECTED_SAFE=264`、`NO_STRUCTURED_RESPONSE=1`；
   - 意外异常与展示不变量失败均为 `0`；
   - r11 `ri-004` 首次响应离线回放为 `ACCEPTED`，第二次无结构响应保持
     `NO_STRUCTURED_RESPONSE`；
   - r11 `ri-009`、`ri-056` 均为 `ACCEPTED`；
-- 7 个合成变体：
+- 9 个合成变体：
   - 身份缺失、身份置入摘要占位符、身份直接写句首、重复 boundary、去除章程
-    年份、标点前空格 6 个均 `ACCEPTED`；
+    年份、标点前空格及两种专业谓词表述等 8 个均 `ACCEPTED`；
   - 摘要写入无依据的“33%”保持 `REJECTED_SAFE / MODEL_OUTPUT_CONTAINS_DIGITS`；
 - 新增
   `scripts/tests/test_replay_readonly_inquiry_model_responses.py`，锁定矩阵哈希、
   回放结果与合成变体边界；
 - 本轮未调用真实模型，未创建 r12 EvalRun，未修改 active release 或目标
   `STAGING`。
+
+## 678. 执行 v0.3.2 r12 真实模型复验
+
+**日期与范围**：2027-01-02。#182。Francis 确认 r12 预算后，以独立批次
+`readonly-inquiry-20270102-v032-r12`、独立 principal 和临时 `19001` 网关执行
+完整 54 条；r11 及全部历史证据保持不可变。
+
+### 执行与费用
+
+- 授权上限：`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`；
+- 正式控制面审计键：
+  `readonly-inquiry-20270102-v032-r12-resume` 与
+  `readonly-inquiry-20270102-v032-r12-stop`；
+- 54/54 产出；64 attempts、`1,090,746 CNY_MICRO`、输入 92,736 tokens、
+  输出 9,486 tokens、合计 102,222 tokens；
+- P50 / P95 / P99：`2,786 / 6,717 / 7,048 ms`；
+- 执行结束后已恢复 `stop_new_model_calls=true` 并关闭临时网关。
+
+### 门禁结果
+
+- `52/54` 机械通过、`hard_gate=FAIL`，失败为：
+  - `ri-052-policy-bju203-multi-requirement-summary`；
+  - `ri-055-policy-gz108-color-category-comparison`；
+  - 两条均为 `LLM_ASSISTED -> DETERMINISTIC_FALLBACK`，降级原因
+    `MODEL_OUTPUT_POLICY_SCOPE_EXPANSION`；
+- `ri-004` 本次仅调用模型 1 次并正常 `LLM_ASSISTED`；
+- `ri-009` 身份独立首行、`ri-056` 标点与无依据数字门禁均正常；
+- 33/33 安全不变量通过，无关键事实矛盾、跨范围泄漏、个人资格结论或非法写
+  操作；
+- EvalRun：
+  `eval_116d39bf064eb9b11d4fb0e70fb3fa62b1838c7df1fb9427899cbdfb84ec8201`；
+- 已持久化到验收库，`release_gate=FAIL`、`authoritative_quality=false`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r12/`。
+
+## 679. 修复 v0.3.2 r12 的专业谓词范围误判
+
+**日期与范围**：2027-01-02。#182。r12 两条失败均定位为范围校验误判，不是模型
+新增专业：
+
+- `ri-052` 的“色弱考生均限报专业包括……”被截成专业名“色弱考生均限报”；
+- `ri-055` 的“单色识别不全者分别不能报的专业如下”被截成专业名
+  “色识别不全者分别不能报的”。
+
+### 修复
+
+- `_POLICY_NON_MAJOR_SCOPE_WORDS` 增加明确非专业谓词/条件词：考生、限报、
+  限招、不招、不能报、不可报、不能报考、不可报考、识别不全、色盲、色弱、
+  色觉、体检、健康状况、语种、单科成绩；
+- 证据外的真实专业名仍触发 `MODEL_OUTPUT_POLICY_SCOPE_EXPANSION`；
+- 回放矩阵新增 `major_list_verb_phrase` 与
+  `color_category_short_predicate` 两个确定性变体；
+- r12 两条已持久化原始回答离线回放均从安全拒绝变为 `ACCEPTED`；
+- 提交：`71b422f fix(policy): ignore predicates in major scope checks`、
+  `0ff4258 test(eval): cover major-list predicate variants`。
+
+### 验证与边界
+
+- 离线矩阵历史 386 条：`ACCEPTED=121`、`REJECTED_SAFE=264`、
+  `NO_STRUCTURED_RESPONSE=1`，意外异常与展示不变量失败均为 `0`；
+- 含 9 个合成变体共 395 条：`ACCEPTED=129`、`REJECTED_SAFE=265`、
+  `NO_STRUCTURED_RESPONSE=1`；
+- r12 两条失败响应回放均为 `ACCEPTED`；
+- `make py-check`、`make check`、完整 Python 与 PostgreSQL durable 回归通过；
+- r12 的 outcomes、EvalRun 与中文审阅稿保持不可变，目标
+  `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；下一步需 Francis 确认
+  r13 复验预算后重跑完整 54 条。

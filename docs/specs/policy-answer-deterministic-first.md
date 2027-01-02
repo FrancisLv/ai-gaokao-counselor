@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；r1～r11 离线响应回放矩阵和 7 个确定性展示变体无意外异常，标准边界与身份布局由确定性渲染器独占；待确认 r12 复验预算，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r12 为 52/54，两条专业谓词范围误判已由 `71b422f` 修复；离线矩阵与 9 个合成变体无意外异常；待确认 r13 复验预算，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -483,12 +483,31 @@ r11 证据保持不可变，下一步需确认 r12 复验预算并重跑完整 5
 - 模型给出的近似章程免责边界被丢弃，标准
   `_POLICY_CHARTER_SCOPE_LIMITATION` 只由确定性渲染器追加一次；
 - 数字仍必须绑定到受控事实，候选歧义与无依据数字继续失败关闭；
-- 矩阵修后结果：`ACCEPTED=116`、`REJECTED_SAFE=269`、
+- 矩阵修后结果：`ACCEPTED=121`、`REJECTED_SAFE=264`、
   `NO_STRUCTURED_RESPONSE=1`，意外异常与展示不变量失败均为 0；
-- 7 个合成变体中 6 个正常通过，含无依据“33%”的变体保持
+- 9 个合成变体中 8 个正常通过，含无依据“33%”的变体保持
   `REJECTED_SAFE / MODEL_OUTPUT_CONTAINS_DIGITS`。
 
 离线矩阵通过后才申请 r12 预算；目标 STAGING 仍未激活。
+
+r12 已完成 54/54 产出、64 attempts、`1,090,746 CNY_MICRO`、102,222 tokens；
+`52/54`、`hard_gate=FAIL`，唯一失败域是 `ri-052` 与 `ri-055` 的
+`MODEL_OUTPUT_POLICY_SCOPE_EXPANSION`。EvalRun
+`eval_116d39bf064eb9b11d4fb0e70fb3fa62b1838c7df1fb9427899cbdfb84ec8201`
+已持久化。
+
+### 11.8 r12 专业谓词范围误判修复
+
+r12 两条失败都不是模型增加证据外专业，而是范围校验把语法谓词截成专业名：
+
+- “色弱考生均限报专业包括……”被识别为“色弱考生均限报”；
+- “单色识别不全者分别不能报的专业如下”被识别为
+  “色识别不全者分别不能报的”。
+
+提交 `71b422f` 在 `_POLICY_NON_MAJOR_SCOPE_WORDS` 中排除“考生、限报、不招、
+不能报、识别不全、色盲色弱、体检、语种、单科成绩”等明确非专业谓词/条件词；
+真实证据外专业名仍会失败关闭。回放矩阵新增两个对应变体，r12 两条原始响应
+回放均为 `ACCEPTED`。r12 证据不可变，下一步需确认 r13 预算并重跑完整 54 条。
 
 ## 12. 非目标
 
