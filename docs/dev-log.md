@@ -23938,3 +23938,33 @@ outcomes。
 - 运行中的 `127.0.0.1:9001` LLM Gateway 实时返回同一状态；
 - active release 保持 `rel_vp_aa13c51be91f812b4687276f`；
 - 临时 `127.0.0.1:19001` 网关仍保持关闭；本轮未调用模型。
+
+## 690. 修复旧 Orchestrator 进程导致的 POLICY_QA TypeError
+
+**日期与范围**：2027-01-02。用户提问“北京工业大学 102专业组有哪些资格限制？”
+时返回 `READONLY_POLICY_ANSWER_FAILED`。本轮只处理运行中进程与磁盘代码版本
+不一致的问题，不修改业务代码、active release 或历史 run。
+
+### 根因
+
+- 失败 run `d046c645-05fb-4781-872c-86d7824b8aba` 的检索工具已成功返回
+  `FOUND` 与 4 条政策事实，失败发生在后续 `compose_answer` 节点；
+- 官方 checkpoint 的 `__error__` 记录明确为：
+  `TypeError: _deterministic_policy_answer_payload() got an unexpected keyword argument 'remove_classification_labels'`；
+- 验收 Orchestrator PID 69322 启动于 1 月 1 日 14:33，早于当日后续代码更新；
+  进程内已加载旧版 `report_explain_agent`，而请求时又懒加载了新版
+  `policy_answer_durable`，形成同一进程内的新旧模块签名混用。
+
+### 修复与验证
+
+- 确认验收库无非终态 run 后，通过 launchd 重启
+  `com.francis.ai-gaokao-release.orchestrator`，新 PID 79712 在 `9100` 正常监听；
+- 通过真实 Orchestrator RPC 在同一 session 重放原问题，创建受控验证 run
+  `826b9c5f-7cd4-42c8-b18e-015c4f34ef13`；
+- 新 run 到达 `POLICY_ANSWER_READY`，`status=ANSWERED`、
+  `answer_mode=DETERMINISTIC`、`degraded=false`，正确返回北京-都柏林国际学院
+  外语单科 110 分要求与资格边界；
+- 验证过程中未调用真实模型，未修改 active release；原失败 run 保留用于审计。
+
+**防复发**：更新 Python 服务源代码后必须重启对应 launchd 进程，不能让长驻
+进程继续运行旧模块并与磁盘上的懒加载模块混用。
