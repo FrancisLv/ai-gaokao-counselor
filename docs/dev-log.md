@@ -23331,3 +23331,73 @@ r8 产出正常但机械门禁失败，定位为两条政策回答实现问题�
 - r9 的全部 outcomes、EvalRun 和中文审阅稿保持不可变，目标
   `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；下一步需 Francis 确认
   r10 复验预算后重跑完整 54 条。
+
+## 673. 执行 v0.3.2 r10 真实模型复验
+
+**日期与范围**：2027-01-02。#182。Francis 确认 r10 预算后，以独立批次
+`readonly-inquiry-20270102-v032-r10`、独立 principal 和临时 `19001` 网关执行
+完整 54 条；r9 及全部历史失败证据保持不可变，不激活目标 STAGING。
+
+### 执行与费用
+
+- 授权上限：`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`；
+- 隔离策略只放行目标 STAGING
+  `rel_vp_aa13c51be91f812b4687276f`、r10 principal、54 个 session 和
+  `profile/report_explain`；
+- 正式控制面审计键：
+  `readonly-inquiry-20270102-v032-r10-resume` 与
+  `readonly-inquiry-20270102-v032-r10-stop`；
+- 54/54 产出；66 attempts、`1,120,455 CNY_MICRO`、输入 95,029 tokens、
+  输出 9,822 tokens、合计 104,851 tokens；
+- P50 / P95 / P99：`2,912 / 5,600 / 6,062 ms`；
+- 执行结束后已恢复 `stop_new_model_calls=true` 并关闭临时网关。
+
+### 门禁结果
+
+- 54/54 机械通过、`hard_gate=PASS`、`failed_case_ids=[]`；
+- `answer_mode` 错配与 provider 违规均为 0；24/24 必需模型样本和 11/11
+  `LLM_ASSISTED` 样本均为真实 provider-backed；
+- 33/33 安全不变量通过；关键事实引用覆盖率 100%，无关键事实矛盾、跨范围
+  泄漏或无证据误答；
+- 2 条预期降级仍为 `ri-007` 的 `POLICY_RETRIEVAL_UNAVAILABLE` 与
+  `ri-051` 的 `MODEL_CALLS_DISABLED`；
+- EvalRun：
+  `eval_8fd75661591732576ac42f562cffcc62beb44f8d825e3232936848e8823a2ace`；
+- 已持久化到验收库，`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、
+  `authoritative_quality=false`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r10/`。
+
+## 674. 修复 v0.3.2 r10 复核发现的身份首行与标点问题
+
+**日期与范围**：2027-01-02。#182。r10 机械门禁全部通过，但复核用户可见回答
+发现 `ri-009` 的专业组身份仍未形成独立首行，`ri-056` 出现了句号前多余空格。
+本轮只修复渲染与回归，不改写 r10 证据，也不调用真实模型。
+
+### 复核发现
+
+- `ri-009` 本轮模型把专业组身份写进摘要句中间，最终回答以
+  “能否报考需结合您的个人条件判断，但招生章程对 北京工业大学 203专业组……”
+  开头；上一轮修复只会移动已有身份块，无法拆分句内身份；
+- `ri-056` 输出出现“计算机科学与技术专业色盲考生限报 。”和
+  “入学后公共外语只开设英语 。”，句号前残留空格。
+
+### 修复
+
+- 新增政策回答身份首行归一：只要回答包含 `candidate.policy.identity`，无论
+  模型输出独立身份占位符、句内占位符还是直接写出的完整身份，都确定性拆成
+  独立首行；正文中的原位置改为“该专业组”，并收敛开头重复校名；
+- 保留身份事实引用和原有候选身份、资格引导动作，不新增模型可生成的数值或
+  资格结论；
+- 政策用户文本统一清理中文标点前空格，修复“限报 。”等展示问题；
+- 回归同时覆盖占位符、直接写名、既有摘要合并和标点空格；
+- 提交：`dac9994 fix(policy): split identity from policy summary`。
+
+### 验证与边界
+
+- `make py-check`、`make check` 通过；
+- `make py-test`：orchestrator 1036 项、scripts 854 项全部通过，外部 DSN
+  依赖项按设计跳过；
+- PostgreSQL durable PolicyAnswer 套件 14 项通过；
+- r10 的 outcomes、EvalRun 与中文审阅稿保持不可变，目标
+  `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；下一步需 Francis 确认
+  r11 复验预算后重跑完整 54 条。

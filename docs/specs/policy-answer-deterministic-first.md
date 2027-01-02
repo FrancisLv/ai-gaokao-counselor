@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r9 机械硬门禁通过，人工复核发现的 `ri-009` 身份顺序与资格边界重复已由 `f55eac0` 修复并回放通过；待确认 r10 复验预算，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r10 机械硬门禁通过（54/54），复核发现的 `ri-009` 身份首行与 `ri-056` 标点空格已由 `dac9994` 修复；待确认 r11 复验预算，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -420,6 +420,30 @@ r9 人工复核只发现 `ri-009-policy-personal-eligibility` 两项用户可见
 - 完整 Python、Go 与 PostgreSQL durable 回归通过。
 
 r9 证据保持不可变，下一步需确认 r10 复验预算并重跑完整 54 条；完成人工签核
+前目标 STAGING 不得激活。
+
+r10 已完成 54/54、66 attempts、`1,120,455 CNY_MICRO`、104,851 tokens，
+`hard_gate=PASS`、33/33 安全不变量通过、`answer_mode` 错配与 provider 违规
+均为 0；EvalRun
+`eval_8fd75661591732576ac42f562cffcc62beb44f8d825e3232936848e8823a2ace`
+当前为 `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`。
+
+### 11.5 r10 复核与修复
+
+r10 机械门禁全部通过，但用户可见回答复核发现两项展示问题：
+
+- `ri-009` 模型把专业组身份写进摘要句中，回答没有以独立专业组身份行开头；
+- `ri-056` 在“限报”和“只开设英语”这类结尾后、句号前残留空格。
+
+提交 `dac9994` 在渲染层修复：
+
+- 对占位符、句内占位符以及模型直接写出的完整身份统一拆出独立首行，正文原
+  位置改为“该专业组”，并去除重复的句首校名；
+- 清理政策用户文本中中文标点前的空白；
+- 回归覆盖 r9 独立身份块、r10 句内占位符、直接写名、既有摘要合并以及标点
+  空格；完整 Python/Go 与 PostgreSQL durable 回归通过。
+
+r10 证据保持不可变，下一步需确认 r11 复验预算并重跑完整 54 条；完成人工签核
 前目标 STAGING 不得激活。
 
 ## 12. 非目标

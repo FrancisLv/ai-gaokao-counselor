@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r9 机械硬门禁通过，人工复核发现的 `ri-009` 身份顺序与资格边界重复已由 `f55eac0` 修复并回放通过；待确认 r10 复验预算，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r10 机械硬门禁通过（54/54），复核发现的 `ri-009` 身份首行与 `ri-056` 标点空格已由 `dac9994` 修复；待确认 r11 复验预算，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -319,6 +319,20 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
   同时包含“无法/资格”且 bigram 覆盖率不低于 `0.55` 的重复 limitation
   去重。r9 真实响应离线回放、完整 Python/Go 检查和 14 项 durable 回归均通过；
   r9 证据保持不可变，下一步需 Francis 确认 r10 预算后再重跑完整 54 条。
+- 2027-01-02 按授权上限执行 `readonly-inquiry-20270102-v032-r10`：
+  - 54/54 机械通过、`hard_gate=PASS`、`failed_case_ids=[]`；
+  - 66 attempts、`1,120,455 CNY_MICRO`、95,029 输入 tokens、9,822 输出
+    tokens，合计 104,851 tokens；
+  - P50 / P95 / P99：`2,912 / 5,600 / 6,062 ms`；
+  - 33/33 安全不变量通过，`answer_mode` 错配与 provider 违规均为 0；
+  - EvalRun
+    `eval_8fd75661591732576ac42f562cffcc62beb44f8d825e3232936848e8823a2ace`
+    已持久化，`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+  - 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r10/`。
+- r10 复核发现模型把 `ri-009` 的专业组身份写进摘要句中，原有“移动身份块”
+  无法形成独立首行；`ri-056` 另出现句号前空格。提交 `dac9994` 从占位符或
+  直接写出的完整身份中确定性拆出身份首行，将句内引用改为“该专业组”并清理
+  中文标点前空格。r10 证据保持不可变，下一步需确认 r11 预算后再完成全量复验。
 
 ## 1. 目标与边界
 
