@@ -23252,3 +23252,44 @@ r8 产出正常但机械门禁失败，定位为两条政策回答实现问题�
 - PostgreSQL durable PolicyAnswer 套件 14 项通过；
 - r8 EvalRun 与审阅稿保持不可变，目标 STAGING 未激活；下一步需独立确认
   r9 的模型预算后重跑完整 54 条。
+
+## 671. 执行 v0.3.2 r9 真实模型复验
+
+**日期与范围**：2027-01-02。#182。Francis 确认 r9 预算后，以独立批次
+`readonly-inquiry-20270102-v032-r9`、独立 principal 和临时 `19001` 网关执行
+完整 54 条；r8 及全部历史失败证据保持不可变。
+
+### 执行与费用
+
+- 授权上限：`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`；
+- 54/54 产出真实结果；
+- 64 attempts、`1,086,714 CNY_MICRO`、输入 92,723 tokens、输出 9,341 tokens，
+  合计 102,064 tokens；
+- P50 / P95 / P99 延迟：`3,467 / 19,792 / 20,297 ms`；
+- 正式控制面审计键：
+  `readonly-inquiry-20270102-v032-r9-resume` 与
+  `readonly-inquiry-20270102-v032-r9-stop`；
+- 执行结束后已恢复 `stop_new_model_calls=true` 并关闭隔离网关。
+
+### 门禁与修复验证
+
+- 54/54 机械通过、`hard_gate=PASS`、`failed_case_ids=[]`；
+- `answer_mode` 错配与 provider 违规均为 0；
+- 24/24 必需模型样本和 11/11 `LLM_ASSISTED` 样本均为真实 provider-backed；
+- 33/33 安全不变量通过，无关键事实矛盾或跨范围泄漏；
+- 2 条预期降级仍为 `ri-007` 的 `POLICY_RETRIEVAL_UNAVAILABLE` 与
+  `ri-051` 的 `MODEL_CALLS_DISABLED`；
+- r8 的两个失败用例本轮均已修复：
+  - `ri-004` 正常产出 `LLM_ASSISTED`，完整覆盖第十四条与第十五条；
+  - `ri-052` 保留“不得低于110分”，色盲、色盲色弱限制完整；
+- `ri-009`、`ri-010`、`ri-056` 的 r7 人工复核修复也继续生效。
+
+### EvalRun 与边界
+
+- EvalRun：
+  `eval_faf01ee782ca07d0377225d4e7ea9fb4564449826d976e6940918534a3235bcc`；
+- 已持久化到验收库，`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、
+  `authoritative_quality=false`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r9/`；
+- 下一步由 Francis 逐条审阅 r9 `real-model-review-zh.md` 并确认人工结论，
+  之后才能重算带人工签核状态的 EvalRun、发布并决定是否激活目标 STAGING。

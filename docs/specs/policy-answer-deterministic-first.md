@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r8 产出 54/54 但机械门禁 52/54；内嵌数字占位符与范围误判已在 `8288fe1` 修复并通过 r8 响应回放；待 r9 复验，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r9 机械硬门禁通过（54/54、64 attempts、`1,086,714 CNY_MICRO`），r8 两个失败用例均已恢复；待 Francis 人工签核，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -395,6 +395,15 @@ r7 保持不可变。下一步需确认新批次 r8 预算，完成后才进入�
   durable 回归通过。
 
 r8 保持不可变，下一步需 r9 真实模型复验后再做最终人工签核。
+
+r9 已完成 54/54、64 attempts、`1,086,714 CNY_MICRO`、102,064 tokens；
+`hard_gate=PASS`、33/33 安全不变量通过、`answer_mode` 错配与 provider
+违规均为 0。r8 的 `ri-004`、`ri-052` 均已恢复正常回答，EvalRun
+`eval_faf01ee782ca07d0377225d4e7ea9fb4564449826d976e6940918534a3235bcc`
+当前为 `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`。
+
+下一步由 Francis 审阅 r9 中文审阅稿并确认人工结论，完成发布签核前目标
+STAGING 不得激活。
 
 ## 12. 非目标
 
