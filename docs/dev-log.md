@@ -24314,3 +24314,60 @@ active release。
   token 上限；
 - r3 全量机械门禁通过后再生成中文人工审阅稿；人工审阅通过前不得生成正式质量
   EvalRun 或修改 active release。
+
+## 699. 执行 v0.2.7 current active r3 真实模型复验并生成中文审阅稿
+
+**日期与范围**：2027-01-02。#190。Francis 批准在新的独立批次中使用
+`50 attempts / ¥1.50 / 1,000,000 tokens`。本轮执行完整 23 条真实评测、持久化
+机械 EvalRun 并生成中文逐条审阅稿；未修改 active release，未把待人工审阅结果写成
+发布质量证据。
+
+### 执行前门禁
+
+- 当前 active release 为 `rel_vp_aa13c51be91f812b4687276f`，状态 `PUBLISHED`，
+  最新切换为 operation 13 的 `ACTIVATE`；
+- 签核数据集为
+  `report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f`，
+  23 条、`evaluation_target=active`；
+- r3 预算上限以提交 `407b9004e29f72ffd82a4198b9f7a4efe309b0f6` 固化，执行前工作树
+  干净；
+- 临时 LLM Gateway 仅监听 `127.0.0.1:19001`，加载只放行 r3 principal/session 的
+  策略文件；执行结束后立即停止，端口无残留监听。
+
+### r3 执行结果
+
+- 批次：`spec190-20270102-active-r3`；
+- 23/23 条完整产出，0 降级、0 关键事实矛盾、关键事实引用覆盖率 100%；
+- 实际 33 attempts、`485,001 CNY_MICRO`（`¥0.485001`）、44,195 tokens，待对账 0；
+- 12 条回答由模型参与，11 条由确定性路径回答；`rex-213`～`rex-217` 与
+  `rex-221`、`rex-222` 均为 0 模型调用；
+- 机械硬门禁：23/23 通过、19/19 可回答样本通过，`hard_gate=PASS`、
+  `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、`authoritative_quality=false`；
+- P95 延迟 7,201 ms；
+- 不可变机械 EvalRun：
+  `eval_5c38ee6cb616cb4ce5deb7a0a9f63d1704053c46544372b958771c2612514616`，
+  已持久化到验收库。
+
+### 与 v0.2.6 基线对比
+
+- 样本数 20→23，可回答样本 16→19；
+- 契约通过率、可回答样本检查通过率和关键事实引用覆盖率均保持 100%；
+- 降级率和关键事实矛盾数均保持 0；
+- 模型参与回答 16→12，平均 provider attempts 1.8→1.4348；
+- v0.2.6 历史费用 `79,395 USD_MICRO` 按 6.82 换算为 `541,474 CNY_MICRO`，
+  r3 为 `485,001 CNY_MICRO`，下降 56,473 CNY_MICRO；
+- P95 延迟 6,752→7,201 ms。
+
+### 审阅产物与下一步
+
+- 原始 outcomes：
+  `data/eval/report-explain-20270102-v027-active-r3/outcomes.jsonl`；
+- 机械 EvalRun：
+  `data/eval/report-explain-20270102-v027-active-r3/eval-run.json`；
+- 中文逐条审阅稿：
+  `data/eval/report-explain-20270102-v027-active-r3/real-model-review-zh.md`；
+- 新增 `scripts/render_report_explain_real_review.py`，从 outcomes 与 EvalRun 生成
+  不覆盖已有文件的中文审阅稿，并可附上一基线指标 diff；
+- 下一步由 Francis 逐条审阅 19 条可回答样本；确认通过前，不更新
+  `real-model-baseline-status.json`、不改变 `authoritative_quality`、不修改
+  active release。

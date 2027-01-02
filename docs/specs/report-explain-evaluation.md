@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5、v0.2.6 与 v0.2.7 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7 当前 active release r2 完成诊断执行（17/23，`hard_gate=FAIL`），六条失败已修复并通过离线契约，待新批次预算批准后复验 |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5、v0.2.6 与 v0.2.7 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7 当前 active release r3 已完成真实复验（23/23，`hard_gate=PASS`），待 Francis 人工逐条审阅 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -346,8 +346,28 @@ tokens、待对账 0，17/23 通过；`rex-213`～`rex-217` 与 `rex-221` 共 6 
 - 当前代码的 `v0.2.7` 离线契约回放为 23/23、`hard_gate=PASS`、
   `release_gate=BLOCKED_CONTRACT_ONLY`，不替代真实模型质量证据。
 
-下一次真实模型执行必须使用新的独立批次，并由 Francis 明确批准新的 attempt、费用
-和 token 上限；不得复用 r1／r2 批次身份，也不得把已消费的预算当作后续批次授权。
+r3 使用 Francis 新批准的独立批次 `spec190-20270102-active-r3`，上限为 50
+attempts、`1,500,000 CNY_MICRO`（`¥1.50`）和 1,000,000 tokens；执行时工作树
+干净，绑定代码提交 `407b9004e29f72ffd82a4198b9f7a4efe309b0f6`：
+
+- 23/23 完整产出，`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+- 19/19 可回答样本质量检查通过，0 降级、0 关键事实矛盾、引用覆盖率 100%；
+- 12 条由模型参与回答，11 条由确定性路径回答；`rex-213`～`rex-217` 与
+  `rex-221` 均零模型调用完成；
+- 实际 33 attempts、`485,001 CNY_MICRO`、44,195 tokens、待对账 0，未超过批准
+  上限；
+- 机械 EvalRun：
+  `eval_5c38ee6cb616cb4ce5deb7a0a9f63d1704053c46544372b958771c2612514616`；
+- 中文逐条审阅稿：
+  `data/eval/report-explain-20270102-v027-active-r3/real-model-review-zh.md`；
+- 与 v0.2.6 基线相比：样本 20→23、可回答样本 16→19、模型参与回答 16→12、
+  平均 attempts 1.8→1.4348、总费用（历史 USD 按 6.82 换算后）`541,474→485,001
+  CNY_MICRO`、P95 延迟 `6,752→7,201 ms`；契约通过率、可回答检查通过率和引用
+  覆盖率均保持 100%，降级和关键事实矛盾均保持 0。
+
+`authoritative_quality` 仍为 `false`，基线状态保持 `NOT_RUN`；在 Francis 人工审阅
+通过前不得改写为正式发布证据或修改 active release。后续若需新的真实批次，仍须使用
+独立批次并重新批准预算；不得复用 r1／r2／r3 批次身份或已消费预算。
 
 临时 LLM Gateway 必须通过 `--evaluation-policy-file` 加载同一组上限。Gateway 在
 预算预占事务内同时校验 attempt、费用和 token，任一项将超过上限时拒绝请求，不能

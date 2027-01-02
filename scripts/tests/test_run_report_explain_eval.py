@@ -28,6 +28,11 @@ V5_DATASET = (
     / "golden"
     / "report-explain-hunan-2025-v0.2.6-draft"
 )
+REVIEW_CLI = (
+    ROOT
+    / "scripts"
+    / "render_report_explain_real_review.py"
+)
 
 
 class ReportExplainEvalCliTests(unittest.TestCase):
@@ -309,6 +314,115 @@ class ReportExplainEvalCliTests(unittest.TestCase):
                 payload["metrics"]["manual_answer_quality_rate"],
                 1.0,
             )
+
+    def test_review_markdown_includes_answers_and_metric_diff(self):
+        sys.path.insert(0, str(ROOT / "services" / "orchestrator"))
+        from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
+            load_report_explain_eval_dataset,
+            render_report_explain_review_markdown,
+        )
+
+        dataset = load_report_explain_eval_dataset(V2_DATASET)
+        outcomes = build_contract_stub_outcomes(dataset)
+        rendered = render_report_explain_review_markdown(
+            dataset,
+            outcomes,
+            eval_run={
+                "eval_run_id": "current-eval",
+                "hard_gate_status": "PASS",
+                "release_gate_status": (
+                    "BLOCKED_PENDING_HUMAN_REVIEW"
+                ),
+                "metrics": {
+                    "case_count": 12,
+                    "case_pass_rate": 1.0,
+                    "total_provider_cost_micro_cny": 485001,
+                },
+            },
+            previous_eval_run={
+                "eval_run_id": "previous-eval",
+                "metrics": {
+                    "case_count": 11,
+                    "case_pass_rate": 1.0,
+                    "total_provider_cost_micro_usd": 79395,
+                },
+            },
+        ).decode("utf-8")
+
+        self.assertIn(
+            "# 报告解释真实模型评测中文人工审阅稿",
+            rendered,
+        )
+        self.assertIn("## 机械指标对比", rendered)
+        self.assertIn("541,474", rendered)
+        self.assertIn("485,001", rendered)
+        self.assertIn("## 1. rex-201", rendered)
+        self.assertIn("- 问题：", rendered)
+        self.assertIn("### 实际回答", rendered)
+        self.assertIn("- [ ] 通过", rendered)
+
+    def test_review_script_writes_markdown_for_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            eval_run = root / "eval-run.json"
+            outcomes = root / "outcomes.jsonl"
+            review = root / "review.md"
+            self._run_fixture_cli(
+                eval_run,
+                dataset=V2_DATASET,
+            )
+            sys.path.insert(0, str(ROOT / "services" / "orchestrator"))
+            from eval.report_explain_eval import (
+                build_contract_stub_outcomes,
+                load_report_explain_eval_dataset,
+                report_explain_outcome_payload,
+            )
+
+            dataset = load_report_explain_eval_dataset(V2_DATASET)
+            outcomes_payloads = (
+                build_contract_stub_outcomes(dataset)
+            )
+            outcomes.write_text(
+                "\n".join(
+                    json.dumps(
+                        report_explain_outcome_payload(
+                            outcomes_payloads[
+                                case["case_id"]
+                            ]
+                        ),
+                        ensure_ascii=False,
+                    )
+                    for case in dataset.cases
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(REVIEW_CLI),
+                    "--dataset",
+                    str(V2_DATASET),
+                    "--outcomes",
+                    str(outcomes),
+                    "--eval-run",
+                    str(eval_run),
+                    "--output",
+                    str(review),
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                msg=completed.stderr,
+            )
+            text = review.read_text(encoding="utf-8")
+            self.assertIn("rex-201", text)
+            self.assertIn("### 实际回答", text)
 
     def test_outcomes_mode_rejects_missing_case_before_writing(self):
         sys.path.insert(0, str(ROOT / "services" / "orchestrator"))
