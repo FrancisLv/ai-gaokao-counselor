@@ -164,8 +164,8 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                     binding=binding,
                     conn=_LedgerConnection(),
                     llm_gateway="unused",
-                    max_provider_attempts=70,
-                    cost_limit_micro_cny=2_000_000,
+                    max_provider_attempts=50,
+                    cost_limit_micro_cny=1_500_000,
                     token_limit=1_000_000,
                     report_explain_contract_version=(
                         "report-explain-v3"
@@ -212,8 +212,8 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                 binding=binding,
                 conn=_LedgerConnection(),
                 llm_gateway="unused",
-                max_provider_attempts=70,
-                cost_limit_micro_cny=2_000_000,
+                max_provider_attempts=50,
+                cost_limit_micro_cny=1_500_000,
                 token_limit=1_000_000,
                 report_explain_contract_version=(
                     "report-explain-v3"
@@ -272,10 +272,10 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
             RUNNER._execute_cases(
                 dataset=dataset,
                 binding=binding,
-                conn=_LedgerConnection(attempts=70),
+                conn=_LedgerConnection(attempts=50),
                 llm_gateway="unused",
-                max_provider_attempts=70,
-                cost_limit_micro_cny=2_000_000,
+                max_provider_attempts=50,
+                cost_limit_micro_cny=1_500_000,
                 token_limit=1_000_000,
                 report_explain_contract_version=(
                     "report-explain-v3"
@@ -330,10 +330,10 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                 RUNNER._execute_cases(
                     dataset=dataset,
                     binding=binding,
-                    conn=_LedgerConnection(attempts=70),
+                    conn=_LedgerConnection(attempts=50),
                     llm_gateway="unused",
-                    max_provider_attempts=70,
-                    cost_limit_micro_cny=2_000_000,
+                    max_provider_attempts=50,
+                    cost_limit_micro_cny=1_500_000,
                     token_limit=1_000_000,
                     report_explain_contract_version=(
                         "report-explain-v3"
@@ -424,26 +424,26 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
 
     def test_limits_cannot_exceed_authorized_caps(self):
         RUNNER.validate_run_limits(
-            max_provider_attempts=70,
-            cost_limit_micro_cny=2_000_000,
+            max_provider_attempts=50,
+            cost_limit_micro_cny=1_500_000,
             token_limit=1_000_000,
         )
         with self.assertRaisesRegex(ValueError, "provider"):
             RUNNER.validate_run_limits(
-                max_provider_attempts=71,
-                cost_limit_micro_cny=2_000_000,
+                max_provider_attempts=51,
+                cost_limit_micro_cny=1_500_000,
                 token_limit=1_000_000,
             )
         with self.assertRaisesRegex(ValueError, "cost_limit"):
             RUNNER.validate_run_limits(
-                max_provider_attempts=70,
-                cost_limit_micro_cny=2_000_001,
+                max_provider_attempts=50,
+                cost_limit_micro_cny=1_500_001,
                 token_limit=1_000_000,
             )
         with self.assertRaisesRegex(ValueError, "token"):
             RUNNER.validate_run_limits(
-                max_provider_attempts=70,
-                cost_limit_micro_cny=2_000_000,
+                max_provider_attempts=50,
+                cost_limit_micro_cny=1_500_000,
                 token_limit=1_000_001,
             )
 
@@ -458,8 +458,8 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
             dataset,
             batch_id="active-revalidation",
             evaluation_target="active",
-            max_provider_attempts=70,
-            cost_limit_micro_cny=2_000_000,
+            max_provider_attempts=50,
+            cost_limit_micro_cny=1_500_000,
             token_limit=1_000_000,
         )
 
@@ -471,8 +471,8 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                 "principal_id": binding["principal_id"],
                 "session_ids": [binding["session_id"]],
                 "roles": ["report_explain"],
-                "max_provider_attempts": 70,
-                "max_cost_micro_cny": 2_000_000,
+                "max_provider_attempts": 50,
+                "max_cost_micro_cny": 1_500_000,
                 "max_tokens": 1_000_000,
             },
         )

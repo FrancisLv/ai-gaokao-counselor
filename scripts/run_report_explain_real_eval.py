@@ -56,9 +56,9 @@ from eval.release_evaluation_target import (  # noqa: E402
 from rag.policy_retrieval import PolicyRetrievalError  # noqa: E402
 
 
-AUTHORIZED_MAX_PROVIDER_ATTEMPTS = 70
-# #190 r2 已执行上限；这不是后续 r3 新批次的自动授权。
-AUTHORIZED_COST_LIMIT_MICRO_CNY = 2_000_000
+AUTHORIZED_MAX_PROVIDER_ATTEMPTS = 50
+# #190：Francis 批准的 r3 独立复验上限（¥1.50 / 50 attempts / 1M tokens）。
+AUTHORIZED_COST_LIMIT_MICRO_CNY = 1_500_000
 AUTHORIZED_TOKEN_LIMIT = 1_000_000
 DEFAULT_BATCH_ID = "spec141-20261227-batch1"
 REPORT_EXPLAIN_SCOPE = {
