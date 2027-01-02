@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r11 为 53/54，`ri-009`/`ri-056` 已确认修复，唯一失败 `ri-004` 的招生章程年份回绑已由 `c93ace4` 修复；待确认 r12 复验预算，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r1～r11 原始回答离线回放矩阵已建立，386 条调用与 7 个合成变体均无意外异常或展示不变量失败；待确认 r12 复验预算，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -348,6 +348,16 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
   模型 schema 校验失败。提交 `c93ace4` 仅对“招生章程”摘要中的四位年份附加
   共同事实的隐藏引用，实质数字与候选歧义门禁保持不变。r11 证据不可变，下一步
   需确认 r12 预算后再完成全量复验。
+- 2027-01-02 暂停 r12，新增
+  `scripts/replay_readonly_inquiry_model_responses.py` 和可哈希矩阵
+  `data/replay/readonly-inquiry-model-responses-v032-r1-r11.jsonl.gz`：
+  - 覆盖 v0.3.2 r1～r11 共 386 次回答模型调用，其中 385 次有结构化响应；
+  - 回放发现 10 条历史响应把身份写在首句内部而非独立首行，已改为确定性拆分；
+  - 修后 `ACCEPTED=116`、`REJECTED_SAFE=269`、
+    `NO_STRUCTURED_RESPONSE=1`，意外异常和展示不变量失败均为 0；
+  - 7 个身份/年份/标点/boundary/无依据数字合成变体中，6 个正常通过，1 个
+    无依据数字被 `MODEL_OUTPUT_CONTAINS_DIGITS` 安全拒绝；
+  - 标准章程边界声明现由模型输出剥离后，由确定性渲染器统一追加一次。
 
 ## 1. 目标与边界
 

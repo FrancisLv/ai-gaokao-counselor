@@ -23461,3 +23461,58 @@ r8 产出正常但机械门禁失败，定位为两条政策回答实现问题�
 - r11 的 outcomes、EvalRun 与中文审阅稿保持不可变，目标
   `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；下一步需 Francis 确认
   r12 复验预算后重跑完整 54 条。
+
+## 677. 建立 r1～r11 离线回放矩阵并收口政策回答展示契约
+
+**日期与范围**：2027-01-02。#182。为避免继续用付费真实模型调用充当回归测试，
+本轮暂停 r12：从验收库导出 v0.3.2 r1～r11 的原始模型回答、原始问题、
+运行时解析和绑定事实包，建立不产生模型费用的离线回放矩阵；同时把可由代码
+决定的展示职责收口到确定性渲染器。
+
+### 回放矩阵
+
+- 新增 `scripts/replay_readonly_inquiry_model_responses.py`，支持：
+  - `export`：只读验收库，导出 11 个批次、386 次回答模型调用，其中 385 次
+    有结构化原始响应；
+  - `replay`：不连接模型，按原图、原模式、原事实包回放；
+  - `--include-synthetic`：围绕身份、章程年份、标点、重复 boundary 和无依据
+    数字生成 7 个确定性变体；
+- 落盘矩阵：
+  `data/replay/readonly-inquiry-model-responses-v032-r1-r11.jsonl.gz`
+  （284 KB）及同目录 manifest：
+  - `matrix_sha256=4269a72676f4398ce0d52d992a925dc1aeab2646db82c6a7a8e290198981feaa`；
+  - 回放测试锁定哈希、11 个批次、386 条调用、385 条结构化响应；
+- Makefile 新增：
+  - `readonly-inquiry-response-replay`；
+  - `readonly-inquiry-response-export`（需显式 DSN，只读导出）。
+
+### 矩阵发现与修复
+
+首轮回放发现 10 条历史响应违反展示不变量：模型把身份写成
+“湖南农业大学 112专业组（院校代码 432000900）的体检要求……”，身份虽在首句
+开头，但不是独立首行。修复内容：
+
+- `_ensure_policy_identity_block_first` 现在把句首身份拆成独立 `FACT` 首行，
+  后续内容另起一段，并移除句首连接词“的”；句中身份继续替换为“该专业组”；
+- 标准章程边界声明由确定性渲染器独占：模型提供的近似 boundary 文案会被丢弃，
+  最终只追加一次 `_POLICY_CHARTER_SCOPE_LIMITATION`；
+- 身份、来源事实引用、数字回绑、标点空白和 boundary 顺序不再由模型自由决定。
+
+### 回放结果与验证
+
+- 修前首轮：10 条展示不变量失败；
+- 修后 386 条历史调用：
+  - `ACCEPTED=116`、`REJECTED_SAFE=269`、`NO_STRUCTURED_RESPONSE=1`；
+  - 意外异常与展示不变量失败均为 `0`；
+  - r11 `ri-004` 首次响应离线回放为 `ACCEPTED`，第二次无结构响应保持
+    `NO_STRUCTURED_RESPONSE`；
+  - r11 `ri-009`、`ri-056` 均为 `ACCEPTED`；
+- 7 个合成变体：
+  - 身份缺失、身份置入摘要占位符、身份直接写句首、重复 boundary、去除章程
+    年份、标点前空格 6 个均 `ACCEPTED`；
+  - 摘要写入无依据的“33%”保持 `REJECTED_SAFE / MODEL_OUTPUT_CONTAINS_DIGITS`；
+- 新增
+  `scripts/tests/test_replay_readonly_inquiry_model_responses.py`，锁定矩阵哈希、
+  回放结果与合成变体边界；
+- 本轮未调用真实模型，未创建 r12 EvalRun，未修改 active release 或目标
+  `STAGING`。
