@@ -340,8 +340,17 @@ func loadBudgetPolicy() llmgw.BudgetPolicy {
 			log.Fatal("正式和预发环境禁止 GLOBAL_BUDGET_UNLIMITED_LOCAL")
 		}
 	}
-	if globalLimit <= 0 && appEnv != "production" && appEnv != "staging" {
-		unlimitedLocal = true
+	if unlimitedLocal {
+		if appEnv != "local" && appEnv != "test" {
+			log.Fatal(
+				"GLOBAL_BUDGET_UNLIMITED_LOCAL 只允许用于 APP_ENV=local/test",
+			)
+		}
+	} else if globalLimit <= 0 {
+		log.Fatal(
+			"必须配置 GLOBAL_DAILY_BUDGET_MICRO_CNY，或显式启用" +
+				"本地/test 无限额度",
+		)
 	}
 	return llmgw.BudgetPolicy{
 		GlobalDailyLimitMicroCNY:   globalLimit,

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +54,101 @@ func TestLoadEvaluationPolicyFileRejectsUnknownFields(t *testing.T) {
 
 	if _, err := loadEvaluationPolicyFile(path); err == nil {
 		t.Fatal("unknown policy field must be rejected")
+	}
+}
+
+func TestBudgetPolicyStartupBehavior(t *testing.T) {
+	if os.Getenv("AI_GAOKAO_BUDGET_POLICY_HELPER") == "1" {
+		policy := loadBudgetPolicy()
+		fmt.Printf("unlimited=%t\n", policy.UnlimitedLocal)
+		return
+	}
+
+	baseEnv := make([]string, 0, len(os.Environ())+4)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "APP_ENV=") ||
+			strings.HasPrefix(entry, "GLOBAL_DAILY_BUDGET_MICRO_CNY=") ||
+			strings.HasPrefix(entry, "GLOBAL_BUDGET_UNLIMITED_LOCAL=") {
+			continue
+		}
+		baseEnv = append(baseEnv, entry)
+	}
+	baseEnv = append(
+		baseEnv,
+		"AI_GAOKAO_BUDGET_POLICY_HELPER=1",
+	)
+
+	tests := []struct {
+		name           string
+		env            []string
+		wantsFailure   bool
+		wantsUnlimited bool
+	}{
+		{
+			name:         "local environment without limit or explicit override fails closed",
+			env:          []string{"APP_ENV=local"},
+			wantsFailure: true,
+		},
+		{
+			name: "development environment cannot explicitly disable the limit",
+			env: []string{
+				"APP_ENV=development",
+				"GLOBAL_BUDGET_UNLIMITED_LOCAL=true",
+			},
+			wantsFailure: true,
+		},
+		{
+			name: "local test environment may explicitly disable the limit",
+			env: []string{
+				"APP_ENV=local",
+				"GLOBAL_BUDGET_UNLIMITED_LOCAL=true",
+			},
+			wantsUnlimited: true,
+		},
+		{
+			name: "positive global limit stays enforced in local",
+			env: []string{
+				"APP_ENV=local",
+				"GLOBAL_DAILY_BUDGET_MICRO_CNY=10000000",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := exec.Command(
+				os.Args[0],
+				"-test.run=^TestBudgetPolicyStartupBehavior$",
+			)
+			command.Env = append(append([]string{}, baseEnv...), test.env...)
+			output, err := command.CombinedOutput()
+			if test.wantsFailure {
+				if err == nil {
+					t.Fatalf(
+						"expected startup failure, output=%s",
+						output,
+					)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf(
+					"unexpected startup failure: %v, output=%s",
+					err,
+					output,
+				)
+			}
+			expected := fmt.Sprintf(
+				"unlimited=%t",
+				test.wantsUnlimited,
+			)
+			if !strings.Contains(string(output), expected) {
+				t.Fatalf(
+					"expected %q, output=%s",
+					expected,
+					output,
+				)
+			}
+		})
 	}
 }
