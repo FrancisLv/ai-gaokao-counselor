@@ -23968,3 +23968,25 @@ outcomes。
 
 **防复发**：更新 Python 服务源代码后必须重启对应 launchd 进程，不能让长驻
 进程继续运行旧模块并与磁盘上的懒加载模块混用。
+
+## 691. 人工验收前统一重启业务服务
+
+**日期与范围**：2027-01-02。为人工验收准备统一运行基线，在确认验收库
+`QUEUED/RUNNING` run 为 0、运行中的章程抽取/投影/导入任务为 0 后，通过
+launchd 重启全部六个业务服务：
+
+- Algo（PID 81393，`9002`）；
+- LLM Gateway（PID 81395，`9001`）；
+- Orchestrator（PID 81400，`9100`）；
+- Gateway（PID 81403，`18002`）；
+- Frontend（PID 81406，`5173`）；
+- 章程抽取 worker（PID 81408）。
+
+重启后健康检查：
+
+- Frontend `GET /`：HTTP 200；
+- Gateway `GET /v1/admin/auth/mode`：HTTP 200；
+- Gateway `GET /v1/account/quota` 未认证：HTTP 401；
+- active release 保持 `rel_vp_aa13c51be91f812b4687276f`；
+- `stop_new_model_calls=false`；
+- 非终态 run 为 0；六个 launchd 服务均为 running。
