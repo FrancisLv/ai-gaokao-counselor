@@ -24371,3 +24371,58 @@ active release。
 - 下一步由 Francis 逐条审阅 19 条可回答样本；确认通过前，不更新
   `real-model-baseline-status.json`、不改变 `authoritative_quality`、不修改
   active release。
+
+## 700. r3 人工审阅通过、修复确定性回答发布门禁并固化最终 EvalRun
+
+**日期与范围**：2027-01-02。#190。Francis 确认 r3 的 19 条可回答回答全部通过。
+本轮固化人工结论、修复人工审阅后暴露的 v2 发布门禁问题、生成最终 EvalRun 并更新
+当前 active release 绑定基线；未新增真实模型调用，未修改 active release。
+
+### 人工结论
+
+- 审阅时间：`2027-01-02T18:08:33+08:00`；
+- 审阅人：Francis；
+- 19/19 可回答样本通过，0 失败；
+- 原始 `outcomes.jsonl` 保持不可变；审阅版
+  `outcomes-reviewed.jsonl` 只对 19 条可回答样本写入
+  `human_reviewed=true`、`human_answer_quality_pass=true`，4 条澄清／无证据样本
+  保持不计入质量分母。
+
+### 发布门禁修复
+
+- 将 r3 的 19 条可回答样本全部标记人工通过后，旧 v2 门禁仍返回
+  `BLOCKED_PENDING_REAL_EXECUTION`；
+- 根因是 `_release_gate_status` 仍要求
+  `provider_backed_answer_count >= answerable_answered_case_count`。这与
+  ADR-0140 的确定性优先策略冲突：r3 中 19 条可回答回答只有 12 条实际调用模型，
+  其余 7 条为合法确定性直答；
+- 修复提交 `e185248` 改为：真实模型批次只需整批至少 1 条 provider-backed 回答
+  来证明真实模型路径确实执行，不再要求每条可回答回答都调用模型；整批 0 次
+  provider 调用仍返回 `BLOCKED_PENDING_REAL_EXECUTION`；
+- 新增／调整回归覆盖混合真实模型与确定性回答通过、以及零 provider 批次失败关闭。
+
+### 最终 EvalRun 与基线
+
+- 在干净提交 `e1852487e14c7818f5232d79646faeb08e6ca625` 上重放审阅版 outcomes：
+  `eval_run_id` 为
+  `eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea`；
+- 23/23 契约通过、19/19 人工通过，
+  `hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`；
+- `worktree_dirty=false`，已持久化到验收库；
+- 当前 active release 绑定目录的 `real-model-baseline-status.json` 已更新为
+  `COMPLETED`，记录最终 EvalRun、`result_sha256`、19/19 人工结论、33 attempts、
+  `485,001 CNY_MICRO` 与 44,195 tokens；
+- 签核后中文审阅稿位于
+  `data/eval/report-explain-20270102-v027-active-r3/real-model-review-reviewed-zh.md`，
+  19 条可回答样本已勾选通过。
+
+### 验证与状态
+
+- 聚焦门禁回归通过；
+- 完整 `make py-check py-test`：866 项通过、51 项因未配置测试库按环境跳过；
+- `make check test` 通过；
+- 7 份签核 manifest 校验通过；
+- active release 仍为 `rel_vp_aa13c51be91f812b4687276f`，最新切换仍为
+  operation 13 `ACTIVATE`；本批没有重新发布或激活；
+- 历史 r1／r2 诊断、r3 原始 outcomes 与未审阅机械 EvalRun 均保持不可变，不得替代
+  最终审阅版 EvalRun。

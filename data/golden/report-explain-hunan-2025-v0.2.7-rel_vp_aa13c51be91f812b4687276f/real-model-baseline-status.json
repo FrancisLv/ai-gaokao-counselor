@@ -24,18 +24,25 @@
     "signed_off_at": "2027-01-02T17:07:50+08:00",
     "version": "report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f"
   },
+  "eval_run_id": "eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea",
   "evaluation_target": "active",
   "execution_mode": "REAL_MODEL",
-  "reason": "已完成当前 active release绑定；真实模型尚未执行，不得用契约 fixture 冒充真实模型质量。",
-  "release_gate": "BLOCKED_CONTRACT_ONLY",
+  "human_review": {
+    "answerable_case_count": 19,
+    "answerable_quality_pass_count": 19,
+    "answerable_quality_reviewed_count": 19,
+    "answerable_quality_review_rate": 1.0,
+    "reviewed_at": "2027-01-02T18:08:33+08:00",
+    "reviewed_by": "Francis"
+  },
+  "reason": "已在当前 active release 上完成 23 条真实模型执行；19 条可回答样本均由 Francis 逐条审阅并通过，其余 4 条为澄清或无证据样本。",
+  "release_gate": "PASS",
   "release_id": "rel_vp_aa13c51be91f812b4687276f",
-  "reproduction_command": "make report-explain-eval-real DATASET='report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f' OUTCOMES=/path/to/outcomes.jsonl OUTPUT=/tmp/report-explain-real-baseline.json DSN=postgresql://...",
-  "required_before_run": [
-    "明确授权的真实模型费用上限",
-    "绑定当前 active release的临时 LLM Gateway",
-    "23 条真实执行 outcomes.jsonl",
-    "人工逐条审阅全部可回答样本"
-  ],
+  "reproduction_command": "make report-explain-eval-real DATASET='data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f' OUTCOMES='data/eval/report-explain-20270102-v027-active-r3/outcomes-reviewed.jsonl' OUTPUT='/tmp/report-explain-real-baseline.json' DSN=postgresql://...",
+  "result_sha256": "2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea",
   "schema_version": "report-explain-real-baseline-status-v1",
-  "status": "NOT_RUN"
+  "status": "COMPLETED",
+  "total_provider_attempts": 33,
+  "total_provider_cost_micro_cny": 485001,
+  "total_provider_tokens": 44195
 }

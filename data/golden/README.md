@@ -115,6 +115,19 @@ provider attempts、费用 `79,395 USD_MICRO`，基线状态为 `COMPLETED`；�
 operation 9 激活，当前 active release 为 `rel_vp_844b0bc4a4f485e3f4f9d2b3`；
 旧 release 保持历史记录不变。
 
+报告解释直接专业列表与混合问题复验的当前正式版本为
+`report-explain-hunan-2025-v0.2.7/`，由 Francis 于
+`2027-01-02T17:07:50+08:00` 签核；原 `v0.2.6/` 与
+`v0.2.7-draft/` 保持不可变。当前 active release
+`rel_vp_aa13c51be91f812b4687276f` 的绑定目录
+`report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f/`
+已完成 r3 真实模型复验：23/23 契约通过、19/19 可回答样本由 Francis 人工审阅
+通过，实际 33 次 provider attempts、`485,001 CNY_MICRO`、44,195 tokens；最终
+EvalRun 为
+`eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea`，
+`release_gate=PASS`、`authoritative_quality=true`，基线状态已更新为
+`COMPLETED`。本轮只补充当前 release 的质量证据，没有修改或重新激活 release。
+
 专用验收库的 STAGING release `rel_vp_d5061c4067507029d069c417` 另派生绑定目录
 `report-explain-hunan-2025-v0.2.3-rel_vp_d5061c4067507029d069c417/`：继承已签核
 `v0.2.3` 的用例与审阅稿，只把 manifest 和两个 fixture 的 `release_id` 改为目标

@@ -18,7 +18,9 @@
 项目已经形成一条可以对外解释和面试展示的 AI 可靠性证据链：
 
 1. **当前上线版本有正式签核。** v0.3.2 政策问答 r16 已完成 54 条真实模型执行、
-   41 条可人工判定样本逐条审阅、机械硬门禁和发布门禁，并通过正式发布操作激活。
+   41 条可人工判定样本逐条审阅、机械硬门禁和发布门禁，并通过正式发布操作激活；
+   当前 active release 的报告解释又通过 v0.2.7 r3 完成 23 条复验和 19/19 人工
+   通过，最终 `release_gate=PASS`。
 2. **运行时行为可观测。** Gateway、Orchestrator、Algo、LLM Gateway、Agent 工具、
    Provider Attempt 和发布事务可以进入同一 Trace；Grafana 展示 26 个运行面板。
 3. **关键故障和大模型相关安全边界有自动化回归。** 覆盖 lease fencing、durable
@@ -83,12 +85,13 @@ SLA 已完成。每项能力只在对应版本、数据和环境边界内成立�
 2. `8ab46e9` / `fbc8877`：普通与 Durable 报告解释允许直接专业列表使用已验证的
    `FACT` 回答，避免正确专业列表被报告概览覆盖。
 
-这些后续修复已有单元测试、PostgreSQL 回归和运行时人工验收记录，但**没有生成新的
-完整真实模型 EvalRun**。因此：
+这些后续修复当时只有单元测试、PostgreSQL 回归和运行时人工验收记录。随后 #190
+在相同 active release 上建立了 v0.2.7 报告解释复验证据，补齐了这一缺口。因此：
 
 - r16 是当前 release 的正式**政策问答**发布证据；
-- r16 不能冒充后续报告解释修复的完整真实模型质量结论；
-- v0.2.6 报告解释基线也不能冒充当前 release 的完整基线。
+- v0.2.7 r3 是当前 release 的正式**报告解释**补充质量证据；
+- r16 与 v0.2.7 分别覆盖政策问答和报告解释，不能互相替代；
+- v0.2.6 报告解释基线仍是历史 release 基线，不作为当前 release 替代证据。
 
 当前 `release` 分支 HEAD
 `c059e26ce9c02a43a071d7983f81f3a2553cc88f` 的 3 个 GitHub Actions workflow
@@ -100,7 +103,7 @@ SLA 已完成。每项能力只在对应版本、数据和环境边界内成立�
 | --- | --- | --- | --- | --- |
 | 自然语言画像采集 | `profile-intake-hunan-2025-v0.1.0` | 20 条真实模型语义与确认链路 | 20/20 通过；累计 50 attempts；历史费用 128,844 `USD_MICRO` | [验收摘要](../../data/golden/profile-intake-hunan-2025-v0.1.0/acceptance-summary-20261206.md) |
 | 受控只读查询／政策问答 | `readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f` | 当前 active release 的真实模型、安全边界和人工质量 | 54/54 机械通过；41/41 人工通过；65 attempts；1,128,420 `CNY_MICRO`；P50/P95/P99 为 3,294／8,008／10,871 ms | [正式 EvalRun](../../data/eval/readonly-inquiry-20270102-v032-real-r16/eval-run-release-ready.json) |
-| 报告解释 | `report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3` | 历史 release 的报告解释真实基线 | 20 条执行；16/16 可回答样本人工通过；36 attempts；历史费用 79,395 `USD_MICRO` | [真实基线状态](../../data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/real-model-baseline-status.json) |
+| 报告解释（当前 release） | `report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f` | 当前 active release 的补充真实模型质量证据 | 23/23 契约通过；19/19 人工通过；33 attempts；`485,001 CNY_MICRO`；P95 7,201 ms | [最终 EvalRun](../../data/eval/report-explain-20270102-v027-active-r3/eval-run-final.json)、[真实基线状态](../../data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f/real-model-baseline-status.json) |
 | Agent 轨迹 | `agent-trajectory-hunan-2025-v0.1.1-rel_vp_aa13c51be91f812b4687276f` | 历史签核的 39 条工具路径与结果基线 | 39/39；31/31 人工通过；必需工具 41/41；精确参数 22/22；语义参数 13/13；禁止工具违规 0 | [EvalRun](../../data/eval/agent-trajectory-20261230-pilot-r3/eval-run-final.json) |
 | 历史估计概率 | `history-probability-hunan-2025-v0.1.1` | `weighted-hit-v2` 固定场景与分布 | 10/10；24 个 cohort；单调性、边界、可信度、单年稳拿保底门禁通过 | [分布门禁](../../data/eval/readonly-inquiry-20270102-v032-real-r16/history-probability-gate-release-ready.json) |
 | 招生章程规则抽取 | `charter-rule-extraction-hunan-2025-v0.10.1` | 52 条校级规则抽取契约 | fixture 52/52；真实模式 51/51，另 1 条仅保留 fixture 失败关闭契约 | [manifest](../../data/golden/charter-rule-extraction-hunan-2025-v0.10.1/manifest.json)、[开发日志 §485](../dev-log.md) |
@@ -110,12 +113,34 @@ SLA 已完成。每项能力只在对应版本、数据和环境边界内成立�
 
 **口径说明**：
 
-1. 画像采集、报告解释和 Agent 轨迹保留原始历史币种 `USD_MICRO`；它们不参与当前
-   `CNY_MICRO` 账本重算。
-2. 报告解释 v0.2.6 和 Agent 轨迹 v0.1.1 是各自版本的历史签核基线，不作为当前
-   v0.3.2 r16 激活证据的替代。
+1. 画像采集、历史报告解释 v0.2.6 和 Agent 轨迹保留原始历史币种 `USD_MICRO`；
+   当前报告解释 v0.2.7 使用 `CNY_MICRO`，不参与历史 USD 回算。
+2. 报告解释 v0.2.7 补充当前 active release 的质量证据；v0.2.6 和 Agent 轨迹
+   v0.1.1 仍是各自版本的历史签核基线，不作为当前 release 激活证据的替代。
 3. Agent 轨迹 r3 早于政策问答确定性优先改造，记录 `degraded_case_count=18`；
    该数字描述当时基线，不能拿来推断当前 r16 的降级率。
+
+### 4.1 当前 release 的报告解释复验
+
+当前 active release 的 v0.2.7 r3 使用
+`50 attempts / ¥1.50 / 1,000,000 tokens` 独立预算执行 23 条，实际使用 33
+attempts、`¥0.485001` 和 44,195 tokens：
+
+- 机械硬门禁 23/23，19/19 可回答样本人工通过；
+- 0 降级、0 关键事实矛盾，关键事实引用覆盖率 100%；
+- 12 条回答有真实模型参与，11 条由确定性路径完成；
+- `rex-213`～`rex-217`、`rex-221`、`rex-222` 均为零模型调用；
+- 最终 EvalRun：
+  `eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea`，
+  `hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`。
+
+与历史 v0.2.6 基线相比，样本数由 20 增至 23，可回答样本由 16 增至 19；模型参与
+回答由 16 降至 12，平均 provider attempts 由 1.8 降至 1.4348，历史费用按 6.82
+换算后由 `541,474` 降至 `485,001 CNY_MICRO`，P95 延迟由 6,752 增至 7,201 ms。
+契约通过率、人工通过率和引用覆盖率均保持 100%。
+
+本轮只补充当前 release 的证据，不修改 release 状态，也不触发重新激活；它仍只
+代表该数据集和固定环境，不等同于零幻觉或商业 SLA。
 
 ## 5. 政策问答 v0.3.2 r16 详细结果
 

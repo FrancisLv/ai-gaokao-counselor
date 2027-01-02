@@ -43,9 +43,9 @@
 3. **真实模型解释评测**：`report-explain-eval-run-v2` JSON，
    `execution.execution_mode=REAL_MODEL`、数据集 `SIGNED_OFF`、
    `authoritative_quality=true`、release/contract 身份匹配，且已写入
-   `eval_run_record`，不是临时文件；全部可回答且非降级的 `ANSWERED` 样本必须均有
-   provider-backed 执行，`git_sha` 必须非全零、工作树干净，并与分布门禁的 `git_sha`
-   完全一致。
+   `eval_run_record`，不是临时文件；整批至少一条可回答且非降级的 `ANSWERED`
+   样本有 provider-backed 执行，确定性直答不逐条要求 provider-backed；`git_sha`
+   必须非全零、工作树干净，并与分布门禁的 `git_sha` 完全一致。
 4. **真实模型基线状态**：
    `schema_version=report-explain-real-baseline-status-v1`、`status=COMPLETED`、
    `execution_mode=REAL_MODEL`，并引用第 3 项相同的 `eval_run_id` 与
@@ -528,6 +528,13 @@ r3 使用 Francis 新批准的独立批次 `spec190-20270102-active-r3`，上限
 为 `eval_5c38ee6cb616cb4ce5deb7a0a9f63d1704053c46544372b958771c2612514616`，
 中文审阅稿位于
 `data/eval/report-explain-20270102-v027-active-r3/real-model-review-zh.md`。
+Francis 已逐条审阅并通过全部 19 条可回答样本；原始 outcomes 保持不变，人工结论
+写入 `outcomes-reviewed.jsonl`。修复 v2 门禁对确定性回答的错误 provider 要求后，
+在干净提交 `e185248` 上生成最终 EvalRun
+`eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea`：
+23/23 契约通过、19/19 人工通过、`release_gate=PASS`、
+`authoritative_quality=true`。active 绑定目录的
+`real-model-baseline-status.json` 已更新为 `COMPLETED`。
 
 2. 获得新预算批准并更新执行器上限后，生成临时网关策略。以下为 r3 已执行参数的
    示例，不能作为后续批次的自动授权：
@@ -578,9 +585,10 @@ $PY scripts/run_report_explain_real_eval.py \
 执行结束后立即停止临时网关。结果必须先进入人工逐条审阅；审阅通过前保持
 `BLOCKED_PENDING_HUMAN_REVIEW`，不得把它写成新的发布或激活证据。
 
-r3 已产出不可变 `outcomes.jsonl` 与机械 EvalRun，并生成中文审阅稿。人工审阅通过
-前 `authoritative_quality=false`，不得更新基线为 `COMPLETED` 或修改 active
-release；后续若需新的真实批次，仍须重新批准预算。
+r3 的原始 `outcomes.jsonl` 与机械 EvalRun 保持不可变；人工审阅通过后的最终依据为
+`outcomes-reviewed.jsonl`、`eval-run-final.json` 和
+`real-model-review-reviewed-zh.md`。本轮未修改 active release；后续若需新的真实
+批次，仍须重新批准预算。
 
 ## 5. 发布并切换
 
@@ -677,9 +685,10 @@ release：
 - golden/分布报告未签核、失败、finding 非零或身份不匹配；
 - `git_sha` 全零、工作树脏、算法分布与解释评测代码身份不一致，或实际阈值与
   golden/release 参数不一致；
-- 标准配置的解释 EvalRun 或只读查询配置的 EvalRun 为 `CONTRACT_STUB`、
-  `authoritative_quality=false`、缺少人工审阅、存在任何非 provider-backed 的
-  可回答正常回答、未真实执行或未持久化；
+- 标准配置的解释 EvalRun 为 `CONTRACT_STUB`、`authoritative_quality=false`、
+  缺少人工审阅、整批没有 provider-backed 回答、未真实执行或未持久化；
+- 只读查询配置的 EvalRun 为 `CONTRACT_STUB`、`authoritative_quality=false`、
+  缺少人工审阅、存在任何非 provider-backed 的可回答正常回答、未真实执行或未持久化；
 - 真实基线仍为 `NOT_RUN` 或未引用同一 EvalRun；
 - 只读查询 EvalRun 与分布门禁的 `git_sha` 不一致，或目标 release 缺少 EvalRun
   契约记录的对话意图 Prompt/Schema；

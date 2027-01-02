@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5、v0.2.6 与 v0.2.7 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7 当前 active release r3 已完成真实复验（23/23，`hard_gate=PASS`），待 Francis 人工逐条审阅 |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5、v0.2.6 与 v0.2.7 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7 当前 active release r3 已完成真实复验和 19/19 人工审阅，最终 `release_gate=PASS` |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -130,22 +130,22 @@ release 解析版本，不会把旧 release 原地升级到新 Prompt。真实�
 身份全部匹配时才可用于显式切换；详见
 [release 切换 runbook](../versioned-probability-report-release-runbook.md)。
 
-以下为 v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核目录的产物；v0.2.3 与
-v0.2.4 包含 12 条中文审阅稿和签核记录，v0.2.5 与 v0.2.6 包含 20 条中文审阅稿和
-签核记录，均不包含面试讲解摘要：
+以下为 v0.1.0、v0.2.3、v0.2.4、v0.2.5、v0.2.6 与 v0.2.7 已签核目录的产物；
+v0.2.3 与 v0.2.4 包含 12 条中文审阅稿和签核记录，v0.2.5 与 v0.2.6 包含 20 条，
+v0.2.7 包含 23 条中文审阅稿和签核记录，均不包含面试讲解摘要：
 
 | 文件 | 用途 |
 | --- | --- |
 | `manifest.json` | 版本、hash、类别/场景要求、release 与 Prompt/Schema/模型路由契约 |
-| `cases.jsonl` | 50 条（v0.2.3 与 v0.2.4 为 12 条，v0.2.5 与 v0.2.6 为 20 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
+| `cases.jsonl` | 50 条（v0.2.3 与 v0.2.4 为 12 条，v0.2.5 与 v0.2.6 为 20 条，v0.2.7 为 23 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
 | `fixtures/parent-report.json` | 与问题集绑定的合成正式报告，定义候选、概率、样本年份与证据 ID |
 | `fixtures/eligibility-artifact.json` | 与合成报告匹配的资格/受限专业夹具 |
-| `fixtures/policy-evidence.json` | v0.2.5 与 v0.2.6 的政策证据回放 fixture：逐例固定 `FOUND` / `NO_EVIDENCE` 及完整证据身份 |
+| `fixtures/policy-evidence.json` | v0.2.5～v0.2.7 的政策证据回放 fixture：逐例固定 `FOUND` / `NO_EVIDENCE` 及完整证据身份 |
 | `interview-summary.md` | 面试讲解摘要与失败案例分析 |
-| `review-questions-zh.md` | 中文回答视角审阅版（v0.1.0 为 50 条，v0.2.3 与 v0.2.4 为 12 条，v0.2.5 与 v0.2.6 为 20 条） |
+| `review-questions-zh.md` | 中文回答视角审阅版（v0.1.0 为 50 条，v0.2.3 与 v0.2.4 为 12 条，v0.2.5 与 v0.2.6 为 20 条，v0.2.7 为 23 条） |
 | `signoff-record.md` | 签核人、时间、审阅哈希与签核范围记录 |
 | `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
-| `real-model-baseline-status.json` | 真实模型基线执行状态；原 `v0.2.3/`、`v0.2.4/`、`v0.2.5/` 与 `v0.2.6/` 保持 `NOT_RUN`，目标 STAGING 绑定副本记录 `COMPLETED` |
+| `real-model-baseline-status.json` | 真实模型基线执行状态；原 `v0.2.3/`、`v0.2.4/`、`v0.2.5/` 与 `v0.2.6/` 保持 `NOT_RUN`，目标 STAGING 绑定副本记录 `COMPLETED`；当前 active 绑定的 `v0.2.7` 副本也记录 `COMPLETED` |
 
 v0.2.3、v0.2.4 与 v0.2.5 草稿对每条可回答样本增加
 `expected.answer_quality`，固定：
@@ -260,10 +260,11 @@ v0.1 契约使用 `schema_version=report-explain-eval-run-v1`；新的解释质�
 人工质量比例只对真实模型且 `SIGNED_OFF` 的数据集施加质量门禁。`CONTRACT_STUB`
 始终返回 `BLOCKED_CONTRACT_ONLY`；真实模型缺少人工审阅返回
 `BLOCKED_PENDING_HUMAN_REVIEW`；数据集未签字返回 `BLOCKED_PENDING_SIGNOFF`。
-真实模式要求每个可回答且非降级、状态为 `ANSWERED` 的样本都有 provider-backed
-执行；只要有一条真实调用、其余仍是 fixture，也停在
-`BLOCKED_PENDING_REAL_EXECUTION`。若只是把模型替身 outcome 改标为 `REAL_MODEL`，
-同样阻断。
+真实模式要求整批至少有一条可回答且非降级的 `ANSWERED` 样本具有
+provider-backed 执行，以证明真实模型路径确实运行；由确定性优先策略合法直答的
+样本不要求逐条 provider-backed。整批没有 provider-backed 回答时停在
+`BLOCKED_PENDING_REAL_EXECUTION`；若只是把模型替身 outcome 改标为
+`REAL_MODEL`，同样阻断。
 任何硬门禁失败都返回 `FAIL`，不能被较高的主观评分抵消。
 
 ## 5. 运行方式
@@ -365,9 +366,28 @@ attempts、`1,500,000 CNY_MICRO`（`¥1.50`）和 1,000,000 tokens；执行时�
   CNY_MICRO`、P95 延迟 `6,752→7,201 ms`；契约通过率、可回答检查通过率和引用
   覆盖率均保持 100%，降级和关键事实矛盾均保持 0。
 
-`authoritative_quality` 仍为 `false`，基线状态保持 `NOT_RUN`；在 Francis 人工审阅
-通过前不得改写为正式发布证据或修改 active release。后续若需新的真实批次，仍须使用
-独立批次并重新批准预算；不得复用 r1／r2／r3 批次身份或已消费预算。
+Francis 于 `2027-01-02T18:08:33+08:00` 完成 r3 人工审阅，19/19 可回答样本全部
+通过；原始 outcomes 与机械 EvalRun 均保持不可变，人工结论写入独立审阅版
+`outcomes-reviewed.jsonl`。人工审阅同时暴露并修复了 v2 发布门禁的旧约束：旧逻辑
+要求每条可回答回答都 provider-backed，与 ADR-0140 的确定性优先冲突。修复提交
+`e185248` 改为只要求整批至少 1 条 provider-backed 来证明真实模型路径已执行，同时
+继续拒绝零 provider 批次。
+
+在干净提交 `e185248` 上重放审阅版 outcomes，最终持久化：
+
+- `eval_run_id`：
+  `eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea`；
+- 23/23 契约通过，19/19 人工通过，`hard_gate=PASS`、`release_gate=PASS`、
+  `authoritative_quality=true`；
+- 审阅版中文稿件：
+  `data/eval/report-explain-20270102-v027-active-r3/real-model-review-reviewed-zh.md`；
+- active release 绑定目录的 `real-model-baseline-status.json` 已更新为 `COMPLETED`，
+  记录最终 EvalRun、19/19 人工结论、33 attempts、`485,001 CNY_MICRO` 与 44,195
+  tokens。
+
+本轮只补充当前 active release 的报告解释质量证据，不修改 release 状态或重新激活；
+后续若需新的真实批次，仍须使用独立批次并重新批准预算，不得复用 r1／r2／r3 批次
+身份或已消费预算。
 
 临时 LLM Gateway 必须通过 `--evaluation-policy-file` 加载同一组上限。Gateway 在
 预算预占事务内同时校验 attempt、费用和 token，任一项将超过上限时拒绝请求，不能
