@@ -2548,6 +2548,10 @@ async def run_durable_report_explanation(
                                     policy_subanswer
                                     .policy_focus_text
                                 ),
+                                policy_scope_kind=(
+                                    policy_subanswer
+                                    .policy_scope_kind
+                                ),
                                 allow_fact_only_policy_answer=True,
                                 extra_limitations=tuple(
                                     state.get(
@@ -2747,6 +2751,14 @@ async def run_durable_report_explanation(
                                         parent_result_version
                                     ),
                                     question_text=question,
+                                    policy_scope_kind=(
+                                        policy_subanswer
+                                        .policy_scope_kind
+                                        if policy_subanswer
+                                        is not None
+                                        else rea
+                                        .POLICY_SCOPE_TARGETED_POLICY
+                                    ),
                                     required_fact_prefix=(
                                         rea._candidate_fact_prefix(
                                             candidate_resolution

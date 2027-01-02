@@ -1104,6 +1104,7 @@ def _policy_render_context(
             call_id,
         ),
         question_text=query_text,
+        policy_scope_kind=scope_kind,
         required_policy_fact_ids=(
             required_policy_fact_ids
         ),

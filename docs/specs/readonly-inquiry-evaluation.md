@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r14 为 `54/54`、`hard_gate=PASS`，`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；r1～r12 离线矩阵与 12 个合成变体无意外异常；待 Francis 人工审阅签核，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r14 为 `54/54`、`hard_gate=PASS`；人工审阅后已修复身份连接词残留与专业组范围说明，待 r15 真实证据复验；r1～r12 离线矩阵与 12 个合成变体无意外异常；目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -828,3 +828,11 @@ data/golden/
     `data/eval/readonly-inquiry-20270102-v032-real-r14/`；
   - 执行后已恢复 `stop_new_model_calls=true` 并关闭临时 `19001` 网关；
     中文审阅稿位于证据目录 `real-model-review-zh.md`，目标 STAGING 保持未激活。
+- 2027-01-02 对 r14 中文审阅稿逐条分析发现：
+  - `ri-055` 身份拆分后残留“中，”孤行；
+  - `ri-035`、`ri-054`、`ri-052` 在缺少候选专业名单时列出全校专业名单，未明确
+    学校章程范围。
+- 已修复身份连接词清理，并在 `PolicyAnswerPresenter` 与确定性政策回答路径统一
+  追加专业组范围说明；新增 Presenter/确定性政策回答回归。离线回放仍为
+  `141 ACCEPTED / 289 REJECTED_SAFE / 1 NO_STRUCTURED_RESPONSE`，durable 29 项
+  回归通过。r14 证据保持不可变，正式发布需等待 r15 真实模型复验。

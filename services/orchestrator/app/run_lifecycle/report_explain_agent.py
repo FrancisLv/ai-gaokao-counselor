@@ -29,6 +29,7 @@ from app.run_lifecycle.policy_answer_presenter import (
     DEFAULT_POLICY_ANSWER_PRESENTER,
     PolicyAnswerPresenter,
     PolicyAnswerRenderContext,
+    clarify_group_scoped_policy_payload,
 )
 from app.run_lifecycle.policy_answer_routing import (
     POLICY_ANSWER_MODE_DETERMINISTIC,
@@ -3649,6 +3650,9 @@ class ReportExplanationAgent:
                         question_text=(
                             policy_subanswer.policy_focus_text
                         ),
+                        policy_scope_kind=(
+                            policy_subanswer.policy_scope_kind
+                        ),
                         allow_fact_only_policy_answer=True,
                         extra_limitations=tuple(
                             state.get(
@@ -3794,6 +3798,11 @@ class ReportExplanationAgent:
                             parent_result_version
                         ),
                         question_text=question,
+                        policy_scope_kind=(
+                            policy_subanswer.policy_scope_kind
+                            if policy_subanswer is not None
+                            else POLICY_SCOPE_TARGETED_POLICY
+                        ),
                         required_fact_prefix=(
                             _candidate_fact_prefix(
                                 candidate_resolution
@@ -8890,6 +8899,13 @@ def _ensure_policy_identity_block_first(
     else:
         remainder = stripped[len(identity_text):]
     remainder = remainder.lstrip(" \t，,。；;：:")
+    remainder = re.sub(
+        r"^[中内里]\s*[，,：:]\s*",
+        "",
+        remainder,
+    )
+    if remainder in {"中", "内", "里"}:
+        remainder = ""
     if remainder.startswith("的"):
         remainder = remainder[1:].lstrip()
     remainder = normalize_reference(remainder)
@@ -11543,7 +11559,7 @@ def _deterministic_policy_answer_payload(
         and resolution.candidate_ref
     ):
         candidate_refs.append(resolution.candidate_ref)
-    return {
+    payload = {
         "result_version": str(result_version),
         "result_kind": "EXPLAIN_RESULT",
         "parent_result_version": str(parent_result_version),
@@ -11570,6 +11586,13 @@ def _deterministic_policy_answer_payload(
             else ""
         ),
     }
+    return clarify_group_scoped_policy_payload(
+        payload,
+        policy_scope_kind=policy_scope_kind,
+        candidate_major_names=(
+            fact_bundle.candidate_major_names
+        ),
+    )
 
 
 def _policy_evidence_only_fact_bundle(

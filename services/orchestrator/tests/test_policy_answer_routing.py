@@ -1942,6 +1942,87 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
                     ),
                 )
 
+    def test_group_scoped_deterministic_answer_clarifies_school_wide_list(
+        self,
+    ):
+        from app.run_lifecycle.policy_answer_presenter import (
+            POLICY_GROUP_SCOPE_CLARIFICATION,
+        )
+        from app.run_lifecycle.report_explain_agent import (
+            CandidateResolution,
+            _deterministic_policy_answer_payload,
+        )
+
+        fact = ReportOverviewFact(
+            fact_id="policy.evidence.e-health.source",
+            text=(
+                "学校2025年招生专业中除法学外，其余专业"
+                "均不接收色盲色弱考生就读。"
+            ),
+        )
+        base_bundle = ReportFactBundle(
+            facts=(fact,),
+            citations=(),
+            forbidden_names=(),
+        )
+        resolution = CandidateResolution(
+            status="RESOLVED",
+            candidate_ref="candidate:4305|（112）",
+            candidate_labels=(
+                "湖南农业大学 112专业组",
+            ),
+            school_id="392",
+        )
+
+        unscoped = _deterministic_policy_answer_payload(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            fact_bundle=base_bundle,
+            resolution=resolution,
+            failure_reason="",
+            query_text=(
+                "湖南农业大学 112 专业组对健康状况"
+                "有哪些要求？"
+            ),
+            policy_scope_kind="MAJOR_GROUP",
+        )
+
+        self.assertIsNotNone(unscoped)
+        self.assertIn(
+            POLICY_GROUP_SCOPE_CLARIFICATION,
+            unscoped["answer"],
+        )
+        self.assertIn(
+            POLICY_GROUP_SCOPE_CLARIFICATION,
+            unscoped["limitations"],
+        )
+
+        scoped_bundle = ReportFactBundle(
+            facts=(fact,),
+            citations=(),
+            forbidden_names=(),
+            candidate_major_names=(
+                "电子信息工程",
+                "计算机科学与技术",
+            ),
+        )
+        scoped = _deterministic_policy_answer_payload(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            fact_bundle=scoped_bundle,
+            resolution=resolution,
+            failure_reason="",
+            query_text=(
+                "湖南农业大学 112 专业组对健康状况"
+                "有哪些要求？"
+            ),
+            policy_scope_kind="MAJOR_GROUP",
+        )
+        self.assertNotIn(
+            POLICY_GROUP_SCOPE_CLARIFICATION,
+            scoped["answer"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

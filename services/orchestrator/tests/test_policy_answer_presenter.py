@@ -10,6 +10,7 @@ from app.run_lifecycle.models import (
     ReportExplanationCitationView,
 )
 from app.run_lifecycle.policy_answer_presenter import (
+    POLICY_GROUP_SCOPE_CLARIFICATION,
     PolicyAnswerPresenter,
     PolicyAnswerRenderContext,
 )
@@ -339,6 +340,84 @@ class PolicyAnswerPresenterTests(unittest.TestCase):
         self.assertIn(
             "外语单科",
             payload["answer"],
+        )
+
+    def test_group_scope_list_clarifies_scope_and_strips_locative(self):
+        identity = "广州大学 108专业组（院校代码 442001400）"
+        policy_fact_id = (
+            "policy.evidence.evidence-r14-group.source"
+        )
+        policy_text = (
+            "不招色盲的专业：美术学、环境设计。"
+            "不招色盲色弱的专业：化学、生物科学。"
+            "不招单色识别不全者的专业：人工智能、"
+            "计算机科学与技术。"
+        )
+        fact_bundle = ReportFactBundle(
+            facts=(
+                ReportOverviewFact(
+                    fact_id="candidate.policy.identity",
+                    text=identity,
+                ),
+                ReportOverviewFact(
+                    fact_id=policy_fact_id,
+                    text=policy_text,
+                    evidence_ids=(
+                        "evidence-r14-group",
+                    ),
+                ),
+            ),
+            citations=(),
+            forbidden_names=(),
+        )
+        context = PolicyAnswerRenderContext(
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            question_text=(
+                "广州大学 108 专业组里，色盲、色盲色弱"
+                "和分不清单色分别不能报哪些专业？"
+            ),
+            policy_scope_kind="MAJOR_GROUP",
+        )
+        draft = ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                ReportAnswerBlockDraft(
+                    kind="SUMMARY",
+                    text=(
+                        f"{identity}中，色盲、色盲色弱和"
+                        "单色识别不全者分别不能报的"
+                        "专业如下。"
+                    ),
+                ),
+                ReportAnswerBlockDraft(
+                    kind="FACT",
+                    text=f"[[fact:{policy_fact_id}]]",
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+        )
+
+        payload = PolicyAnswerPresenter().present_recorded(
+            draft=draft,
+            fact_bundle=fact_bundle,
+            context=context,
+        )
+        lines = payload["answer"].splitlines()
+
+        self.assertEqual(lines[0], identity)
+        self.assertFalse(lines[1].startswith("中，"))
+        self.assertTrue(
+            lines[1].startswith("色盲、色盲色弱")
+        )
+        self.assertIn(
+            POLICY_GROUP_SCOPE_CLARIFICATION,
+            payload["answer"],
+        )
+        self.assertIn(
+            POLICY_GROUP_SCOPE_CLARIFICATION,
+            payload["limitations"],
         )
 
 

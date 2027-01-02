@@ -552,6 +552,7 @@ class PolicyAnswerAgent:
                     _UNKNOWN_PARENT_VERSION
                 ),
                 question_text=query_text,
+                policy_scope_kind=policy_scope_kind,
                 required_policy_fact_ids=(
                     required_policy_fact_ids
                 ),

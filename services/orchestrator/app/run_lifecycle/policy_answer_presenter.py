@@ -1,8 +1,9 @@
 """政策回答唯一的绑定、校验与呈现入口。"""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import re
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -19,6 +20,18 @@ if TYPE_CHECKING:
     )
 
 
+POLICY_GROUP_SCOPE_CLARIFICATION = (
+    "以上招生章程中的专业名单按学校条款列出；"
+    "具体是否属于当前专业组，请以该专业组当年招生专业目录为准。"
+)
+_POLICY_GROUP_MAJOR_LIST_CUE_PATTERN = re.compile(
+    r"(?:招生专业中.{0,32}(?:除|外)|"
+    r"限报专业|谨慎填报的专业|慎重填报的专业|"
+    r"专业(?:包括|如下|有|为)|"
+    r"不招.{0,16}专业)"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class PolicyAnswerRenderContext:
     """政策回答呈现所需的最小确定性上下文。"""
@@ -26,6 +39,7 @@ class PolicyAnswerRenderContext:
     result_version: UUID
     parent_result_version: UUID
     question_text: str = ""
+    policy_scope_kind: str = ""
     required_fact_prefix: str | None = None
     required_policy_fact_ids: Sequence[str] = ()
     allow_fact_only_policy_answer: bool = True
@@ -59,7 +73,7 @@ class PolicyAnswerPresenter:
             _render_model_answer,
         )
 
-        return _render_model_answer(
+        payload = _render_model_answer(
             draft=draft,
             fact_bundle=fact_bundle,
             result_version=context.result_version,
@@ -81,6 +95,15 @@ class PolicyAnswerPresenter:
                 context.remove_classification_labels
             ),
             major_catalog=context.major_catalog,
+        )
+        return clarify_group_scoped_policy_payload(
+            payload,
+            policy_scope_kind=context.policy_scope_kind,
+            candidate_major_names=(
+                fact_bundle.candidate_major_names
+                if fact_bundle is not None
+                else ()
+            ),
         )
 
     def present_recorded(
@@ -172,12 +195,52 @@ class PolicyAnswerPresenter:
         )
 
 
+def clarify_group_scoped_policy_payload(
+    payload: Mapping[str, Any],
+    *,
+    policy_scope_kind: str,
+    candidate_major_names: Sequence[str],
+) -> dict[str, Any]:
+    """在缺少候选专业名单时，明确全校名单不等于当前专业组名单。"""
+    updated = dict(payload)
+    if (
+        str(policy_scope_kind or "")
+        .strip()
+        .upper()
+        != "MAJOR_GROUP"
+        or any(
+            str(name).strip()
+            for name in candidate_major_names
+        )
+    ):
+        return updated
+    answer = str(updated.get("answer") or "")
+    if (
+        not answer
+        or not _POLICY_GROUP_MAJOR_LIST_CUE_PATTERN.search(
+            answer
+        )
+        or POLICY_GROUP_SCOPE_CLARIFICATION in answer
+    ):
+        return updated
+    limitations = list(updated.get("limitations") or ())
+    if POLICY_GROUP_SCOPE_CLARIFICATION not in limitations:
+        limitations.append(POLICY_GROUP_SCOPE_CLARIFICATION)
+    updated["limitations"] = limitations
+    updated["answer"] = (
+        f"{answer}\n{POLICY_GROUP_SCOPE_CLARIFICATION}"
+    )
+    return updated
+
+
 DEFAULT_POLICY_ANSWER_PRESENTER = PolicyAnswerPresenter()
 
 
 __all__ = (
     "DEFAULT_POLICY_ANSWER_PRESENTER",
+    "POLICY_GROUP_SCOPE_CLARIFICATION",
     "PolicyAnswerPresentationResult",
     "PolicyAnswerPresenter",
     "PolicyAnswerRenderContext",
+    "clarify_group_scoped_policy_payload",
 )

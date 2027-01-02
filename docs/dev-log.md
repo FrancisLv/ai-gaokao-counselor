@@ -23735,3 +23735,35 @@ Francis 已批准 `1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`。
 
 r14 尚未人工签核，未激活目标 STAGING；下一步由 Francis 审阅中文人工审阅稿，
 确认后再进行签核与激活流程。
+
+## 683. r14 人工审阅后的两项展示修复
+
+**日期与范围**：2027-01-02。对 r14 的 54 条回答逐条做人工前分析，机械门禁
+（54/54、33/33 安全不变量、模式错配 0）通过，但发现两项用户可见质量问题：
+
+- `ri-055` 原始摘要为“广州大学 108专业组（院校代码 442001400）中，……”，
+  身份首行拆分后第二行残留“中，”，形成孤行；
+- `ri-035`、`ri-054`、`ri-052` 在专业组范围且没有候选专业名单时，展示全校
+  专业名单，未明确说明名单是学校章程通用名单，可能让用户误以为名单中所有
+  专业都属于当前专业组。
+
+### 修复
+
+- `_ensure_policy_identity_block_first` 在拆分身份后清理“中/内/里 + 标点”的
+  位置连接语，避免身份行后的孤行连接词；
+- 新增 `clarify_group_scoped_policy_payload`，仅在 `MAJOR_GROUP` 且候选专业名
+  为空、回答包含专业名单时追加一次范围说明：
+  “以上招生章程中的专业名单按学校条款列出；具体是否属于当前专业组，请以该
+  专业组当年招生专业目录为准。”；
+- 同时接入 `PolicyAnswerPresenter` 模型呈现和确定性
+  `_deterministic_policy_answer_payload`，覆盖普通、Durable、报告混合与
+  离线回放路径；已有候选专业名单的混合回答不追加该说明。
+
+### 验证与边界
+
+- 新增 Presenter、确定性政策回答回归；离线回放保持
+  `141 ACCEPTED / 289 REJECTED_SAFE / 1 NO_STRUCTURED_RESPONSE`；
+- `make py-check`、`make py-test`、`make check`、`make build`、`make test`、
+  PostgreSQL durable 29 项回归通过；
+- r14 的 outcomes、EvalRun 与人工审阅稿保持不可变。代码修复发生在 r14 之后，
+  严格发布证据需要在下一轮 r15 真实模型复验中重新采集；本轮未调用新模型。

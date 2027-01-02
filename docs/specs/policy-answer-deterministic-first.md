@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 与 #183 阶段一/二已实现；专业范围由权威目录与结构化名单校验，`PolicyAnswerPresenter` 统一政策回答呈现；r1～r12 离线矩阵与 12 个合成变体无意外异常；r14 为 `54/54`、`hard_gate=PASS`，待人工审阅签核，目标 STAGING 未激活 |
+| 状态 | #180/#181 与 #183 阶段一/二已实现；r14 为 `54/54`、`hard_gate=PASS`；人工审阅后已修复 `ri-055` 身份残留连接词及专业组范围说明，待 r15 真实证据复验，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) · [目录与 Presenter #183](https://github.com/FrancisLv/ai-gaokao-counselor/issues/183) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -577,6 +577,18 @@ r13 证据保持不可变，目标 STAGING 未激活；下一步需批准 r14 �
 
 r14 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r14/`；目标 STAGING
 未激活，下一步由 Francis 审阅 `real-model-review-zh.md` 并完成人工签核。
+
+### 11.12 r14 人工审阅后的展示修复
+
+r14 机械门禁通过后的逐条分析发现两项用户可见问题：`ri-055` 身份首行拆分后
+残留“中，”孤行；`ri-035`、`ri-054`、`ri-052` 在缺少候选专业名单时展开全校
+专业名单，未明确其学校章程范围。修复保持事实和安全边界不变：
+
+- 身份拆分清理“中/内/里 + 标点”残留连接语；
+- `PolicyAnswerPresenter` 与确定性政策回答统一在 `MAJOR_GROUP`、候选专业
+  名单为空且回答包含专业名单时追加一次范围说明，已有候选名单的回答不追加；
+- r14 及历史证据不改写；当前代码修复需在 r15 真实模型轮次重新验证后才能作为
+  正式发布证据。
 
 ## 12. 非目标
 
