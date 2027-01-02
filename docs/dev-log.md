@@ -23821,3 +23821,42 @@ active release。
 - PostgreSQL durable 政策问答与报告解释回归 29 项通过；
 - r15 的 outcomes、EvalRun 与人工审阅稿保持不可变；本修复提交晚于 r15，严格
   发布证据仍需下一轮 r16 真实模型复验、人工签核与激活门禁。本轮未调用新模型。
+
+## 686. 执行 v0.3.2 r16 真实模型复验
+
+**日期与范围**：2027-01-02。Francis 批准
+`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens` 后，以执行代码
+`ca420ff554a4ffb5f7c834bf7a551f8945abff98`（工作树干净）执行 v0.3.2 r16，
+复验 r15 人工复核后补充的“等专业……限报”范围说明触发修复。
+
+- 批次：`readonly-inquiry-20270102-v032-r16`；
+- 正式控制面审计键：`readonly-inquiry-20270102-v032-r16-resume` 与
+  `readonly-inquiry-20270102-v032-r16-stop`；
+- 隔离 LLM Gateway 仅监听 `127.0.0.1:19001`，策略只放行目标 STAGING、
+  r16 独立主体、54 个绑定 session 和 `profile/report_explain` 两个角色；
+- 54/54 产出；65 attempts、`1,128,420 CNY_MICRO`、输入 94,477 tokens、
+  输出 10,301 tokens、合计 104,778 tokens；
+- P50 / P95 / P99：`3,294 / 8,008 / 10,871 ms`；
+- 执行结束后立即通过正式控制面恢复 `stop_new_model_calls=true`，并关闭临时
+  `127.0.0.1:19001` 网关。
+
+### 门禁结果
+
+- `54/54` 通过、`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+- `answer_mode` 错配 0；33/33 安全不变量通过；`degraded_case_count=2` 均为
+  合同预期项：`ri-007`（检索不可用）与 `ri-051`（禁用模型调用）；
+- 无关键事实矛盾、跨范围真实泄漏、个人资格结论、非法工具/写操作或 provider
+  违规；
+- 与 r15 相比只有 6 条模型增强回答发生变化：
+  `ri-004`、`ri-009`、`ri-010`、`ri-052`、`ri-055`、`ri-056`；已核对变更
+  内容，未发现新的机械或明显质量问题；
+- `ri-052` 已追加“以上招生章程中的专业名单按学校条款列出；具体是否属于当前
+  专业组，请以该专业组当年招生专业目录为准。”，r15 遗留问题已消除；
+- EvalRun：
+  `eval_02fd5462630dbf52728d2a3b2d1cdaf4ade9996cb2ad1ee1af39d2d5ac779c30`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r16/`；
+- 中文人工审阅稿：
+  `data/eval/readonly-inquiry-20270102-v032-real-r16/real-model-review-zh.md`。
+
+r16 机械门禁已通过，但尚未由 Francis 完成人工逐条审阅与发布签核；目标 STAGING
+保持未激活，active release 仍为 `rel_vp_235c2554254305a01f673ece`。

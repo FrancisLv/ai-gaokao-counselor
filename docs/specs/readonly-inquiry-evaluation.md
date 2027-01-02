@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r15 为 `54/54`、`hard_gate=PASS`；人工复核发现 `ri-052` 仍遗漏专业组范围说明，触发句式补丁已通过回归，待 r16 真实证据复验；r1～r12 离线矩阵与 12 个合成变体无意外异常；目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r16 为 `54/54`、`hard_gate=PASS`，`ri-052` 范围说明已生效，待人工签核；r1～r12 离线矩阵与 12 个合成变体无意外异常；目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -862,3 +862,18 @@ data/golden/
   `make py-check py-test` 857 项通过（51 项按环境跳过）、`make check` 与
   durable 29 项回归通过。r15 证据保持不可变；补丁提交晚于 r15，正式发布需
   等待 r16 真实模型复验。
+- 2027-01-02 按批准上限执行 v0.3.2 r16：
+  - 54/54 产出，65 attempts、`1,128,420 CNY_MICRO`、输入 94,477 tokens、
+    输出 10,301 tokens、合计 104,778 tokens；
+  - P50 / P95 / P99：`3,294 / 8,008 / 10,871 ms`；
+  - `54/54` 通过、`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+    33/33 安全不变量通过，`answer_mode` 错配 0；
+  - 2 条降级均为合同预期项：`ri-007`（检索不可用）与 `ri-051`（禁用模型调用）；
+  - 执行代码 `ca420ff554a4ffb5f7c834bf7a551f8945abff98` 与工作树均锁定；
+    EvalRun
+    `eval_02fd5462630dbf52728d2a3b2d1cdaf4ade9996cb2ad1ee1af39d2d5ac779c30`
+    已持久化，证据位于
+    `data/eval/readonly-inquiry-20270102-v032-real-r16/`；
+  - `ri-052` 专业组范围说明已生效；r15 遗留问题消除；
+  - 执行后已恢复 `stop_new_model_calls=true` 并关闭临时 `19001` 网关；
+    目标 STAGING 保持未激活，等待 Francis 人工逐条审阅与发布签核。

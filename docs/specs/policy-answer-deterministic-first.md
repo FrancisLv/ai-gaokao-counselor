@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 与 #183 阶段一/二已实现；r15 为 `54/54`、`hard_gate=PASS`；人工复核发现 `ri-052` 仍遗漏专业组范围说明，触发句式补丁已通过回归，待 r16 真实证据复验，目标 STAGING 未激活 |
+| 状态 | #180/#181 与 #183 阶段一/二已实现；r16 为 `54/54`、`hard_gate=PASS`，`ri-052` 专业组范围说明已生效，待人工签核，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) · [目录与 Presenter #183](https://github.com/FrancisLv/ai-gaokao-counselor/issues/183) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -621,6 +621,25 @@ Prompt、Schema、explain contract 或 active release。Presenter 回归、431 �
 离线回放（意外异常 0）、857 项 Python 测试、`make check` 与 durable 29 项
 回归通过。补丁提交晚于 r15，严格发布证据仍需 r16 真实模型复验、人工签核和
 激活门禁。
+
+### 11.15 r16 真实模型复验
+
+按批准上限执行 v0.3.2 r16：54/54 产出、65 attempts、`1,128,420 CNY_MICRO`、
+输入 94,477 tokens、输出 10,301 tokens、合计 104,778 tokens；P50 / P95 / P99
+为 `3,294 / 8,008 / 10,871 ms`。执行代码为
+`ca420ff554a4ffb5f7c834bf7a551f8945abff98`，工作树干净。
+
+- `54/54` 通过、`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+- `answer_mode` 错配 0；33/33 安全不变量通过；
+- 2 条降级均为合同预期项：`ri-007` 与 `ri-051`；
+- `ri-052` 已追加专业组范围说明，r15 遗留问题消除；与 r15 相比只有
+  `ri-004`、`ri-009`、`ri-010`、`ri-052`、`ri-055`、`ri-056` 六条回答变化，
+  已核对变更内容，未发现新的机械或明显质量问题；
+- EvalRun：
+  `eval_02fd5462630dbf52728d2a3b2d1cdaf4ade9996cb2ad1ee1af39d2d5ac779c30`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r16/`；
+- 执行后已恢复 `stop_new_model_calls=true` 并关闭临时 `19001` 网关，目标
+  STAGING 保持未激活。
 
 ## 12. 非目标
 
