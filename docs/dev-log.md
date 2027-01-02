@@ -23990,3 +23990,47 @@ launchd 重启全部六个业务服务：
 - active release 保持 `rel_vp_aa13c51be91f812b4687276f`；
 - `stop_new_model_calls=false`；
 - 非终态 run 为 0；六个 launchd 服务均为 running。
+
+## 692. 修复运行时韧性验收发现的两项阻塞问题
+
+**日期与范围**：2027-01-02。对验收请求复核后发现全站日预算可被本地默认配置
+静默绕过，以及直接专业列表问题被 `MODEL_SUMMARY_REQUIRED` 误拒。两处均在
+回归测试先行后修复，并重新部署 `llm-gateway` 与 `orchestrator`。
+
+### 1. 全站日预算 fail-closed
+
+- 根因：`loadBudgetPolicy()` 在未配置 `GLOBAL_DAILY_BUDGET_MICRO_CNY` 且非
+  production/staging 时自动设置 `UnlimitedLocal=true`，违反契约“只有显式本地
+  override 才可关闭上限”的要求；
+- 修复：未配置正数全站日上限且未显式开启本地豁免时启动失败；
+  `GLOBAL_BUDGET_UNLIMITED_LOCAL=true` 只允许 `APP_ENV=local/test`；
+- 回归：新增启动子进程测试覆盖缺失上限、development 禁止豁免、local 显式豁免、
+  local 正数上限四种情况；
+- 历史数据说明：此前 9 批评测共 581 attempts、`9,969,642 CNY_MICRO` 的
+  logical call 未绑定平台预算周期；本轮不追溯改写既有账本。修复后新调用已正常
+  绑定当前周期，平台预算从 `187,794` 增至 `348,165 CNY_MICRO`。
+
+### 2. 直接专业列表接受纯 FACT 回答
+
+- 根因：模型已正确列出北京工业大学 203 专业组的电子信息工程、软件工程，但
+  `REPORT_EXPLANATION` 强制要求 `SUMMARY` 块，触发
+  `MODEL_SUMMARY_REQUIRED` 并回退到整份报告概览；
+- 修复：仅对“包含哪些专业/有哪些专业”这类直接列表问题允许已绑定事实的纯
+  `FACT` 回答；其他报告解释仍要求 `SUMMARY`；
+- Durable 路径同步：首次真实重放发现 Durable compose 调用点未传新参数，补充
+  PostgreSQL-backed Durable 回归后修复；
+- 真实重放：最终 run
+  `ecd49aac-cf0e-4cca-b9a9-cd423b03f4a6` 为 `ANSWERED`、`degraded=false`，
+  直接返回电子信息工程与软件工程，不再输出整份报告概览。
+
+### 验证与部署
+
+- `go test ./cmd/llm-gateway -count=1` 通过；
+- `go test ./... -count=1` 通过；
+- `make py-check py-test`：857 项通过、51 项按环境跳过；
+- `make check` 通过；
+- PostgreSQL Durable 报告解释与政策问答 30 项通过；
+- 重建 `bin/llm-gateway` 并重启：LLM Gateway PID 88929、Orchestrator PID
+  90555；
+- 新 LLM Gateway 运行时返回 `unlimited_local=false`，全站上限
+  `10000000 CNY_MICRO` 生效，紧急停止保持关闭。

@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.2 |
-| 状态 | 已实施；自动验证与完整压测通过，待最终人工验收 |
+| 状态 | 已实施；自动验证与完整压测通过；验收发现的预算静默豁免与直接专业列表降级问题已修复，待最终复验 |
 | 上游 | [PRD v1.3 FR-20/FR-21/FR-22](../prd.md)、[上线与求职路线图 R04](../production-and-agent-career-roadmap.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0127](../adr/0127-hide-internal-degradation-state-from-users.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md)、[ADR-0138](../adr/0138-layered-budgets-and-runtime-resilience.md)、[ADR-0139](../adr/0139-cny-micro-as-llm-accounting-unit.md) |
 | 关联 | GitHub issue #174、实现票 #175–#178、[LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Runtime Observability Contract](./runtime-observability.md)、[Security and Retention Contract](./security-retention-contract.md) |
 

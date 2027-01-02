@@ -438,6 +438,8 @@ $PY scripts/run_report_explain_real_eval.py \
 临时网关只绑定本机回环地址，执行完毕后立即停止：
 
 ```bash
+APP_ENV=local \
+GLOBAL_DAILY_BUDGET_MICRO_CNY=10000000 \
 LLM_PROVIDER_MODE=deepseek \
 LLMGW_DSN='postgresql://...' \
 go run ./cmd/llm-gateway \
@@ -448,6 +450,10 @@ go run ./cmd/llm-gateway \
   -evaluation-session-id '<binding.session_id>' \
   -evaluation-max-provider-attempts 36
 ```
+
+临时评测网关必须显式配置与主网关一致的 `GLOBAL_DAILY_BUDGET_MICRO_CNY`；
+`APP_ENV=local/test` 下只有显式设置 `GLOBAL_BUDGET_UNLIMITED_LOCAL=true` 才可
+关闭全站日上限，缺省会拒绝启动。
 
 当前授权验收执行器另设 `8,866,000 CNY_MICRO`（`¥8.866`）的保守费用上限，
 对应原 `$1.30` 按迁移口径 `6.82 CNY/USD` 换算后的金额，不扩大授权预算；
