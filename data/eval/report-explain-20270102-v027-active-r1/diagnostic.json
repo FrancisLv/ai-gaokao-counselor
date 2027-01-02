@@ -1,0 +1,30 @@
+{
+  "schema_version": "report-explain-budget-diagnostic-v1",
+  "batch_id": "spec190-20270102-active-r1",
+  "dataset_version": "report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f",
+  "evaluation_target": "active",
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "approved_limits": {
+    "max_cost_micro_cny": 3000000,
+    "max_provider_attempts": 45,
+    "max_tokens": 5000000
+  },
+  "observed": {
+    "pending_reconciliation_attempts": 0,
+    "provider_attempts": 45,
+    "provider_cost_micro_cny": 688761,
+    "provider_tokens": 65345,
+    "report_explain_answer_calls": 24,
+    "report_explain_plan_calls": 21
+  },
+  "failure": {
+    "case_id": "rex-217",
+    "reason": "MODEL_BUDGET_EXHAUSTED"
+  },
+  "result": {
+    "active_release_modified": false,
+    "formal_eval_run_created": false,
+    "outcomes_written": false,
+    "purpose": "diagnostic_only"
+  }
+}

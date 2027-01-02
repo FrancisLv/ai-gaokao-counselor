@@ -24147,3 +24147,282 @@ active release。
 - 本轮没有新真实模型 EvalRun，没有消融对比，也没有改变 active release；
 - 真实供应商容量、数据库短暂故障恢复 SLO、Playwright E2E 和商业 SLA 仍未完成，
   已在统一报告和 `AI-RELIABILITY.md` 中明确列出。
+
+## 696. 实现报告解释当前 active release 复验基础设施与 v0.2.7 审阅稿
+
+**日期与范围**：2027-01-02。#190。Francis 已确认报告解释复验预算
+`¥3.00 / 45 attempts / 5,000,000 tokens`。本轮只实现门禁、执行器和
+`v0.2.7-draft`，未执行真实模型调用，未修改 active release。
+
+### active release evidence-only 复验
+
+- 新增 `eval/release_evaluation_target.py`，统一校验 `staging` 与 `active`；
+  `active` 只接受 `runtime_release_operation` 最新 `ACTIVATE`／`ROLLBACK`
+  指向的未撤销 `PUBLISHED` release；
+- `PostgresPolicyRetriever.preflight_evaluation`、真实报告解释执行器和 release
+  绑定器均支持显式 `--evaluation-target active`；默认 `staging` 行为和门禁保持不变；
+- active 绑定目录与签核记录明确标记 evidence-only，不修改 release 状态、active
+  指针、运行配置或历史 EvalRun；
+- `run_report_explain_real_eval.py` 新增网关策略输出、45 attempts、
+  `3,000,000 CNY_MICRO` 和 `5,000,000` tokens 上限；每次模型调用前复核账本，
+  未知费用或 token 失败关闭；
+- LLM Gateway `EvaluationPolicy` 新增 `max_cost_micro_cny` 与 `max_tokens`，
+  在预算预占事务中与 attempt 上限一起原子检查；评测策略命中的逻辑调用固定最多
+  1 次 provider attempt；
+- `cmd/llm-gateway` policy JSON 测试覆盖三项预算字段。
+
+### 报告解释直接专业列表与混合边界
+
+- 纯直接专业列表问题仍允许已绑定事实的纯 `FACT` 回答；
+- 收窄快捷路径：只有问题本身是直接专业列表时才允许，带额外说明要求的混合问题仍须
+  完整 `SUMMARY`；
+- 混合报告解释中的直接专业列表由确定性报告部分补充 `majors` 事实，
+  Durable 与普通路径共用同一判定；
+- v0.2.7-draft 由 `scripts/build_report_explain_v027_dataset.py` 从已签核 v0.2.6
+  派生，原 20 条逐字节保留，新增 `rex-221`、`rex-222`、`rex-223` 共 23 条；
+- 新增 `report-explain-v027-eval` 离线契约目标，23/23 通过，状态保持
+  `PENDING_SIGNOFF` 和 `BLOCKED_CONTRACT_ONLY`。
+
+### 验证
+
+- `make build` 通过；
+- `make check test` 通过；
+- `make py-check py-test PY=...`：863 项通过、51 项因未配置测试库按环境跳过；
+- `go test ./cmd/llm-gateway ./internal/llmgw -count=1` 通过；
+- 临时 PostgreSQL 16 上新增 LLM Gateway 费用/token 上限集成测试通过，拒绝发生在
+  provider 调用前；
+- 临时 PostgreSQL 16 上 Durable 报告解释 16 项通过，覆盖纯 `FACT` 直接列表与
+  混合问题 `SUMMARY`；staging／当前 active 预检 2 项通过；
+- `make report-explain-v027-eval PY=...`：23/23、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`；
+- `scripts/ci/check_signed_eval_datasets.py`：6 份已签核 manifest 继续通过；
+- `make obs-check compose-check` 通过。
+
+### 待人工门槛
+
+- `report-explain-hunan-2025-v0.2.7-draft` 尚未由 Francis 审阅签核；
+- 签核前不得绑定、不得执行真实模型批次、不得作为质量或发布证据；
+- 审阅文件：
+  `data/golden/report-explain-hunan-2025-v0.2.7-draft/review-questions-zh.md`。
+
+## 697. 签核 v0.2.7、绑定当前 release 并执行预算诊断批次
+
+**日期与范围**：2027-01-02。#190。Francis 确认 `v0.2.7-draft` 审阅通过并同意签核。
+本轮完成正式签核、当前 active release 绑定和首轮真实模型执行；真实执行受批准预算
+硬停止，未产生正式 EvalRun，也未修改 active release。
+
+### 正式签核与绑定
+
+- 新增 `scripts/sign_report_explain_eval_dataset.py`，将 draft 逐字节固化为正式版本，
+  只追加签核记录和正式 manifest 状态；
+- 正式数据集：
+  `report-explain-hunan-2025-v0.2.7`，23 条，`SIGNED_OFF`，签核时间
+  `2027-01-02T17:07:50+08:00`；
+- 当前 active release 绑定目录：
+  `report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f`，
+  `evaluation_target=active`，9 条政策样本通过当前快照真实检索绑定；
+- `scripts/ci/check_signed_eval_datasets.py` 纳入 v0.2.7，7 份签核 manifest 全部通过；
+- `report-explain-v027-eval`：23/23、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`。
+
+### 首轮真实模型预算诊断
+
+- 批次：`spec190-20270102-active-r1`；
+- 批准上限：45 attempts、`3,000,000 CNY_MICRO`、5,000,000 tokens；
+- 临时 LLM Gateway 只监听 `127.0.0.1:19001`，加载同一预算策略；
+- 实际累计：45 attempts、`688,761 CNY_MICRO`、65,345 tokens、待对账 0；
+- 其中模型逻辑调用为 24 次 answer + 21 次 plan；
+- 在 `rex-217` 的后续模型调用前触发 `MODEL_BUDGET_EXHAUSTED`，批次按预算门禁停止；
+- 未写出 `outcomes.jsonl`，未创建正式 EvalRun，不将任何部分结果作为质量证据；
+- 诊断摘要保存于
+  `data/eval/report-explain-20270102-v027-active-r1/diagnostic.json`；
+- active release 保持 `rel_vp_aa13c51be91f812b4687276f`，未发生发布、激活或配置变更。
+
+### 批次预算隔离修正
+
+- 首轮停止暴露出 Gateway 的评测预算统计按 `principal + release` 累计，会阻塞后续独立
+  batch；
+- 已改为在当前 `EvaluationPolicy.SessionIDs` 绑定范围内统计 attempt、费用和 token，
+  同一策略内多会话仍共享上限，不同 batch session 不会继承旧批次已用额度；
+- 临时 PostgreSQL 集成测试覆盖：
+  - 同 session 达到 attempt 上限后拒绝后续调用；
+  - 新 batch session 不继承旧 batch 额度；
+  - 费用与 token 上限在 provider 调用前拒绝。
+
+### 验证
+
+- `make check test` 通过；
+- `make py-check py-test PY=...`：864 项通过、51 项因未配置测试库按环境跳过；
+- `scripts/ci/check_signed_eval_datasets.py`：7 份签核 manifest 通过；
+- `make report-explain-v027-eval PY=...`：23/23、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`；
+- 临时 PostgreSQL 16 上 LLM Gateway 预算与 session 隔离集成测试通过；
+- 临时 PostgreSQL 16 上 Durable 报告解释 16 项、staging／active 预检 2 项通过。
+
+### 下一步
+
+- 首轮实际消费 `¥0.688761`，已完成约 16 条样本，完整 23 条预计需要约 60～65
+  attempts；
+- 是否批准新的独立批次预算并继续执行，等待 Francis 明确确认；本轮不自行提高上限。
+
+## 698. 执行 v0.2.7 active release r2 诊断并修复六条确定性短路遗漏
+
+**日期与范围**：2027-01-02。#190。Francis 批准 r2 使用
+`¥2.00 / 70 attempts / 1,000,000 tokens`。本轮完成 23 条真实执行、失败定位与
+确定性优先收口；未修改 active release、签核数据集或历史 r1／r2 证据，未执行 r3。
+
+### r2 诊断结果
+
+- 批次：`spec190-20270102-active-r2`；
+- 目标：当前 active release
+  `rel_vp_aa13c51be91f812b4687276f`，绑定数据集
+  `report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f`；
+- 实际：54 attempts、`850,536 CNY_MICRO`、81,572 tokens、待对账 0；
+- 23 条完整产出，17/23 通过，`hard_gate=FAIL`、`release_gate=FAIL`；
+- 失败样本：`rex-213`（`MODEL_SCHEMA_FAILED`）、`rex-214`～`rex-216`
+  （`MODEL_SUMMARY_REQUIRED`）、`rex-217`（`MODEL_OUTPUT_CONTAINS_DIGITS`）、
+  `rex-221`（`DUPLICATE_TOOL_CALL`）；
+- r2 未创建正式 EvalRun、未进入人工审阅；摘要保存于
+  `data/eval/report-explain-20270102-v027-active-r2/diagnostic.json`。
+
+### 根因与修复
+
+- r2 的 5 条纯政策单事实问句和 1 条纯直接专业列表问句已经满足确定性直答条件，
+  但仍进入模型 planner/answer，导致本可避免的 Schema、数字门禁和重复工具失败；
+- 报告解释入口现在在 policy routing 明确给出
+  `DIRECT_SINGLE_POLICY_FACT` 时直接返回确定性政策回答，不调用模型；
+- 纯直接专业列表直接由父报告的绑定事实组装 `FACT`，不调用模型；混合问题仍要求
+  完整 `SUMMARY`；
+- 比较、机制解释、多事实归纳、范围不确定问题仍走受控模型；
+- 既有 planner 无效计划、重复 `search_bound_policy` 和数字重试恢复用例改用明确
+  复杂的政策问法，保留全部原断言；新增简单政策直答与直接专业列表不调用模型的
+  回归用例，避免测试被确定性短路绕过。
+
+### 验证
+
+- `make py-check py-test PY=...`：864 项通过、51 项因未配置测试库按环境跳过；
+- 当前代码对签核 active 绑定数据集执行离线契约回放：
+  23/23、`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`；
+- r2 的 6 条失败样本回放均为 `ANSWERED`、`degraded=false`；
+- `make check test`、`scripts/ci/check_signed_eval_datasets.py` 和
+  `git diff --check` 结果见本轮提交验证。
+
+### 下一步
+
+- r2 已消费 `¥0.850536`，不追溯、不改写；
+- 合并 r2 诊断与短路修复后，需由 Francis 为新的独立 r3 批次批准 attempt、费用和
+  token 上限；
+- r3 全量机械门禁通过后再生成中文人工审阅稿；人工审阅通过前不得生成正式质量
+  EvalRun 或修改 active release。
+
+## 699. 执行 v0.2.7 current active r3 真实模型复验并生成中文审阅稿
+
+**日期与范围**：2027-01-02。#190。Francis 批准在新的独立批次中使用
+`50 attempts / ¥1.50 / 1,000,000 tokens`。本轮执行完整 23 条真实评测、持久化
+机械 EvalRun 并生成中文逐条审阅稿；未修改 active release，未把待人工审阅结果写成
+发布质量证据。
+
+### 执行前门禁
+
+- 当前 active release 为 `rel_vp_aa13c51be91f812b4687276f`，状态 `PUBLISHED`，
+  最新切换为 operation 13 的 `ACTIVATE`；
+- 签核数据集为
+  `report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f`，
+  23 条、`evaluation_target=active`；
+- r3 预算上限以提交 `407b9004e29f72ffd82a4198b9f7a4efe309b0f6` 固化，执行前工作树
+  干净；
+- 临时 LLM Gateway 仅监听 `127.0.0.1:19001`，加载只放行 r3 principal/session 的
+  策略文件；执行结束后立即停止，端口无残留监听。
+
+### r3 执行结果
+
+- 批次：`spec190-20270102-active-r3`；
+- 23/23 条完整产出，0 降级、0 关键事实矛盾、关键事实引用覆盖率 100%；
+- 实际 33 attempts、`485,001 CNY_MICRO`（`¥0.485001`）、44,195 tokens，待对账 0；
+- 12 条回答由模型参与，11 条由确定性路径回答；`rex-213`～`rex-217` 与
+  `rex-221`、`rex-222` 均为 0 模型调用；
+- 机械硬门禁：23/23 通过、19/19 可回答样本通过，`hard_gate=PASS`、
+  `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`、`authoritative_quality=false`；
+- P95 延迟 7,201 ms；
+- 不可变机械 EvalRun：
+  `eval_5c38ee6cb616cb4ce5deb7a0a9f63d1704053c46544372b958771c2612514616`，
+  已持久化到验收库。
+
+### 与 v0.2.6 基线对比
+
+- 样本数 20→23，可回答样本 16→19；
+- 契约通过率、可回答样本检查通过率和关键事实引用覆盖率均保持 100%；
+- 降级率和关键事实矛盾数均保持 0；
+- 模型参与回答 16→12，平均 provider attempts 1.8→1.4348；
+- v0.2.6 历史费用 `79,395 USD_MICRO` 按 6.82 换算为 `541,474 CNY_MICRO`，
+  r3 为 `485,001 CNY_MICRO`，下降 56,473 CNY_MICRO；
+- P95 延迟 6,752→7,201 ms。
+
+### 审阅产物与下一步
+
+- 原始 outcomes：
+  `data/eval/report-explain-20270102-v027-active-r3/outcomes.jsonl`；
+- 机械 EvalRun：
+  `data/eval/report-explain-20270102-v027-active-r3/eval-run.json`；
+- 中文逐条审阅稿：
+  `data/eval/report-explain-20270102-v027-active-r3/real-model-review-zh.md`；
+- 新增 `scripts/render_report_explain_real_review.py`，从 outcomes 与 EvalRun 生成
+  不覆盖已有文件的中文审阅稿，并可附上一基线指标 diff；
+- 下一步由 Francis 逐条审阅 19 条可回答样本；确认通过前，不更新
+  `real-model-baseline-status.json`、不改变 `authoritative_quality`、不修改
+  active release。
+
+## 700. r3 人工审阅通过、修复确定性回答发布门禁并固化最终 EvalRun
+
+**日期与范围**：2027-01-02。#190。Francis 确认 r3 的 19 条可回答回答全部通过。
+本轮固化人工结论、修复人工审阅后暴露的 v2 发布门禁问题、生成最终 EvalRun 并更新
+当前 active release 绑定基线；未新增真实模型调用，未修改 active release。
+
+### 人工结论
+
+- 审阅时间：`2027-01-02T18:08:33+08:00`；
+- 审阅人：Francis；
+- 19/19 可回答样本通过，0 失败；
+- 原始 `outcomes.jsonl` 保持不可变；审阅版
+  `outcomes-reviewed.jsonl` 只对 19 条可回答样本写入
+  `human_reviewed=true`、`human_answer_quality_pass=true`，4 条澄清／无证据样本
+  保持不计入质量分母。
+
+### 发布门禁修复
+
+- 将 r3 的 19 条可回答样本全部标记人工通过后，旧 v2 门禁仍返回
+  `BLOCKED_PENDING_REAL_EXECUTION`；
+- 根因是 `_release_gate_status` 仍要求
+  `provider_backed_answer_count >= answerable_answered_case_count`。这与
+  ADR-0140 的确定性优先策略冲突：r3 中 19 条可回答回答只有 12 条实际调用模型，
+  其余 7 条为合法确定性直答；
+- 修复提交 `e185248` 改为：真实模型批次只需整批至少 1 条 provider-backed 回答
+  来证明真实模型路径确实执行，不再要求每条可回答回答都调用模型；整批 0 次
+  provider 调用仍返回 `BLOCKED_PENDING_REAL_EXECUTION`；
+- 新增／调整回归覆盖混合真实模型与确定性回答通过、以及零 provider 批次失败关闭。
+
+### 最终 EvalRun 与基线
+
+- 在干净提交 `e1852487e14c7818f5232d79646faeb08e6ca625` 上重放审阅版 outcomes：
+  `eval_run_id` 为
+  `eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea`；
+- 23/23 契约通过、19/19 人工通过，
+  `hard_gate=PASS`、`release_gate=PASS`、`authoritative_quality=true`；
+- `worktree_dirty=false`，已持久化到验收库；
+- 当前 active release 绑定目录的 `real-model-baseline-status.json` 已更新为
+  `COMPLETED`，记录最终 EvalRun、`result_sha256`、19/19 人工结论、33 attempts、
+  `485,001 CNY_MICRO` 与 44,195 tokens；
+- 签核后中文审阅稿位于
+  `data/eval/report-explain-20270102-v027-active-r3/real-model-review-reviewed-zh.md`，
+  19 条可回答样本已勾选通过。
+
+### 验证与状态
+
+- 聚焦门禁回归通过；
+- 完整 `make py-check py-test`：866 项通过、51 项因未配置测试库按环境跳过；
+- `make check test` 通过；
+- 7 份签核 manifest 校验通过；
+- active release 仍为 `rel_vp_aa13c51be91f812b4687276f`，最新切换仍为
+  operation 13 `ACTIVATE`；本批没有重新发布或激活；
+- 历史 r1／r2 诊断、r3 原始 outcomes 与未审阅机械 EvalRun 均保持不可变，不得替代
+  最终审阅版 EvalRun。

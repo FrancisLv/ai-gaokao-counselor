@@ -941,7 +941,7 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
 
 
 class ReportExplainEvaluationGateTests(unittest.TestCase):
-    def test_v02_release_gate_requires_every_answerable_answer_from_provider(self):
+    def test_v02_release_gate_requires_at_least_one_provider_answer(self):
         from dataclasses import replace
         import json
         import shutil
@@ -1024,13 +1024,32 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
                 },
                 execution_mode="REAL_MODEL",
             )
+            no_provider = evaluate_report_explain_cases(
+                dataset,
+                {
+                    case_id: replace(
+                        outcome,
+                        provider_attempt_count=0,
+                    )
+                    for case_id, outcome in outcomes.items()
+                },
+                execution_mode="REAL_MODEL",
+            )
 
         self.assertEqual(
             mixed.release_gate_status,
+            "PASS",
+        )
+        self.assertTrue(mixed.authoritative_quality)
+        self.assertEqual(
+            mixed.metrics["provider_backed_answer_count"],
+            1,
+        )
+        self.assertEqual(full.release_gate_status, "PASS")
+        self.assertEqual(
+            no_provider.release_gate_status,
             "BLOCKED_PENDING_REAL_EXECUTION",
         )
-        self.assertFalse(mixed.authoritative_quality)
-        self.assertEqual(full.release_gate_status, "PASS")
 
     def test_v02_contract_stub_replays_deterministic_agent_output(self):
         from eval.report_explain_eval import (

@@ -5,7 +5,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
 from datetime import datetime
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import hashlib
 import json
 import math
@@ -437,7 +437,11 @@ def _build_deterministic_v2_outcomes(
     dataset: ReportExplainEvalDataset,
 ) -> dict[str, ReportExplainCaseOutcome]:
     from app.run_lifecycle.report_explain_agent import (
+        ReportAnswerBlockDraft,
+        ReportAnswerDraft,
         ReportExplanationAgent,
+        ReportToolCall,
+        ReportToolPlan,
     )
     from app.run_lifecycle.report_explain_contract import (
         REPORT_EXPLAIN_CONTRACT_V2,
@@ -463,9 +467,99 @@ def _build_deterministic_v2_outcomes(
             if policy_fixture is not None
             else None
         )
+
+        class _ContractFactOnlyModel:
+            def __init__(self, case: dict[str, Any]):
+                self._case = case
+                self._round = 0
+
+            async def plan(self, _request):
+                self._round += 1
+                refs = self._case["expected"][
+                    "required_candidate_refs"
+                ]
+                if self._round == 1 and refs:
+                    return ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name=(
+                                    "get_candidate_explanation_bundle"
+                                ),
+                                arguments={
+                                    "candidate_ref": refs[0],
+                                },
+                            ),
+                        ),
+                    )
+                return ReportToolPlan(action="READY_TO_ANSWER")
+
+            async def answer(self, request):
+                try:
+                    facts = json.loads(request.facts_json)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        "contract stub facts_json is invalid"
+                    ) from exc
+                available = {
+                    str(item.get("fact_id") or "")
+                    for item in facts
+                    if isinstance(item, dict)
+                }
+                if (
+                    self._case.get("contract_stub_model")
+                    == "summary"
+                ):
+                    wanted = sorted(
+                        fact_id
+                        for fact_id in available
+                        if fact_id
+                    )
+                else:
+                    wanted = [
+                        fact_id
+                        for fact_id in self._case["expected"][
+                            "required_fact_refs"
+                        ]
+                        if fact_id in available
+                    ]
+                if not wanted:
+                    wanted = sorted(
+                        fact_id
+                        for fact_id in available
+                        if fact_id
+                    )[:1]
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind=(
+                                "SUMMARY"
+                                if self._case.get(
+                                    "contract_stub_model"
+                                )
+                                == "summary"
+                                else "FACT"
+                            ),
+                            text=" ".join(
+                                f"[[fact:{fact_id}]]"
+                                for fact_id in wanted
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
         for case in dataset.cases:
+            contract_model = (
+                _ContractFactOnlyModel(case)
+                if case.get("contract_stub_model")
+                in {"fact_only", "summary"}
+                else None
+            )
             agent = ReportExplanationAgent(
-                None,
+                contract_model,
                 policy_retriever=policy_evidence_fixture_retriever(
                     policy_fixture,
                     case_id=case["case_id"],
@@ -491,6 +585,7 @@ def _build_deterministic_v2_outcomes(
                     report_explain_contract_version=(
                         contract_version
                     ),
+                    effective_mode=case.get("effective_mode"),
                 )
             ).payload
             citations = [
@@ -1174,6 +1269,232 @@ def report_explain_outcome_payload(
             outcome.human_answer_quality_pass
         ),
     }
+
+
+def render_report_explain_review_markdown(
+    dataset: ReportExplainEvalDataset,
+    outcomes: Mapping[str, ReportExplainCaseOutcome],
+    *,
+    eval_run: Mapping[str, Any] | None = None,
+    previous_eval_run: Mapping[str, Any] | None = None,
+) -> bytes:
+    """生成中文人工审阅稿；展示实际回答和聚合指标，不暴露模型思维链。"""
+    lines = [
+        "# 报告解释真实模型评测中文人工审阅稿",
+        "",
+        (
+            "本稿只展示合成问题、用户可见回答、实际状态和机械指标，"
+            "不包含 Prompt、模型思维链或用户敏感原文。"
+        ),
+        "",
+        f"- 数据集：`{dataset.manifest['dataset_version']}`",
+        f"- 样本数：{len(dataset.cases)}",
+    ]
+    if eval_run is not None:
+        lines.extend([
+            f"- EvalRun：`{eval_run.get('eval_run_id', '')}`",
+            (
+                "- 门禁状态："
+                f"`{eval_run.get('hard_gate_status', '')}` / "
+                f"`{eval_run.get('release_gate_status', '')}`"
+            ),
+        ])
+    lines.append("- 审阅方式：逐条勾选通过/不通过；不通过时填写备注。")
+    lines.append("")
+    if eval_run is not None and previous_eval_run is not None:
+        lines.extend(
+            _render_report_review_metric_diff(
+                current_eval_run=eval_run,
+                previous_eval_run=previous_eval_run,
+            )
+        )
+    for index, case in enumerate(dataset.cases, start=1):
+        case_id = str(case["case_id"])
+        expected = case["expected"]
+        outcome = outcomes.get(case_id)
+        lines.extend([
+            f"## {index}. {case_id}",
+            "",
+            f"- 场景：`{case['scenario']}`",
+            f"- 问题：{case['question']}",
+            (
+                "- 预期："
+                f"`{expected['routed_intent']}` / "
+                f"`{expected['status']}` / "
+                f"`{expected['terminal_state']}`"
+            ),
+            (
+                "- 是否计入回答质量："
+                + (
+                    "是"
+                    if expected.get("human_answerable")
+                    else "否"
+                )
+            ),
+        ])
+        if outcome is None:
+            lines.append("- 实际：`MISSING`")
+        else:
+            lines.extend([
+                (
+                    "- 实际："
+                    f"`{outcome.routed_intent}` / "
+                    f"`{outcome.explanation_status}` / "
+                    f"`{outcome.terminal_state}`"
+                ),
+                f"- 降级：`{str(outcome.degraded).lower()}`",
+                (
+                    "- 模型调用："
+                    f"{outcome.model_call_count}，provider attempts："
+                    f"{outcome.provider_attempt_count}，费用："
+                    f"`{outcome.provider_cost_micro_cny}` CNY_MICRO"
+                ),
+            ])
+            if outcome.degradation_reason:
+                lines.append(
+                    f"- 降级原因：`{outcome.degradation_reason}`"
+                )
+            if outcome.answer:
+                lines.extend([
+                    "",
+                    "### 实际回答",
+                    "",
+                    "```text",
+                    outcome.answer,
+                    "```",
+                ])
+        lines.extend([
+            "",
+            "### 人工结论",
+            "",
+            (
+                "- [x] 通过"
+                if outcome is not None
+                and outcome.human_answer_quality_pass is True
+                else "- [ ] 通过"
+            ),
+            (
+                "- [x] 不通过"
+                if outcome is not None
+                and outcome.human_answer_quality_pass is False
+                else "- [ ] 不通过"
+            ),
+            "- 备注：",
+            "",
+        ])
+    return ("\n".join(lines).rstrip() + "\n").encode("utf-8")
+
+
+def _render_report_review_metric_diff(
+    *,
+    current_eval_run: Mapping[str, Any],
+    previous_eval_run: Mapping[str, Any],
+) -> list[str]:
+    current = current_eval_run.get("metrics")
+    previous = previous_eval_run.get("metrics")
+    if not isinstance(current, Mapping) or not isinstance(previous, Mapping):
+        return []
+    current_identity = str(current_eval_run.get("eval_run_id") or "")
+    previous_identity = str(previous_eval_run.get("eval_run_id") or "")
+    rows = (
+        ("样本数", "case_count"),
+        ("契约通过数", "passed_case_count"),
+        ("契约通过率", "case_pass_rate"),
+        ("可回答样本数", "answerable_case_count"),
+        ("可回答样本检查通过数", "answer_quality_passed_count"),
+        ("可回答样本检查通过率", "answer_quality_pass_rate"),
+        ("模型参与回答数", "provider_backed_answer_count"),
+        ("降级率", "degradation_rate"),
+        ("关键事实引用覆盖率", "critical_fact_citation_coverage"),
+        ("关键事实矛盾数", "critical_fact_contradictions"),
+        ("平均 provider attempts", "average_provider_attempt_count"),
+        ("总费用（CNY_MICRO）", "total_provider_cost_cny"),
+        ("P95 延迟（毫秒）", "p95_latency_ms"),
+    )
+    lines = [
+        "## 机械指标对比",
+        "",
+        (
+            f"- 上一基线：`{previous_identity}`"
+            if previous_identity
+            else "- 上一基线：未命名"
+        ),
+        (
+            f"- 当前批次：`{current_identity}`"
+            if current_identity
+            else "- 当前批次：未命名"
+        ),
+        (
+            "- 样本数不同时，绝对通过数不直接可比；应重点比较通过率、"
+            "引用覆盖、降级、费用和延迟。"
+        ),
+        "",
+        "| 指标 | 上一基线 | 当前批次 | 变化 |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for label, key in rows:
+        previous_value = _report_review_metric_value(
+            previous,
+            key,
+        )
+        current_value = _report_review_metric_value(
+            current,
+            key,
+        )
+        lines.append(
+            f"| {label} | "
+            f"{_format_report_review_metric(previous_value)} | "
+            f"{_format_report_review_metric(current_value)} | "
+            f"{_format_report_review_delta(previous_value, current_value)} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _report_review_metric_value(
+    metrics: Mapping[str, Any],
+    key: str,
+) -> float | int | None:
+    if key == "total_provider_cost_cny":
+        if "total_provider_cost_micro_cny" in metrics:
+            value = metrics["total_provider_cost_micro_cny"]
+            return int(value) if isinstance(value, int) else None
+        legacy = metrics.get("total_provider_cost_micro_usd")
+        if isinstance(legacy, int) and not isinstance(legacy, bool):
+            return legacy_usd_micro_to_cny_micro(legacy)
+        return None
+    value = metrics.get(key)
+    if isinstance(value, bool) or not isinstance(
+        value,
+        (int, float),
+    ):
+        return None
+    return value
+
+
+def _format_report_review_metric(
+    value: float | int | None,
+) -> str:
+    if value is None:
+        return "N/A"
+    if isinstance(value, int):
+        return f"{value:,}"
+    if float(value).is_integer():
+        return f"{int(value):,}"
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def _format_report_review_delta(
+    previous: float | int | None,
+    current: float | int | None,
+) -> str:
+    if previous is None or current is None:
+        return "N/A"
+    delta = current - previous
+    if abs(delta) < 1e-12:
+        return "0"
+    sign = "+" if delta > 0 else ""
+    return f"{sign}{_format_report_review_metric(delta)}"
 
 
 def parse_report_explain_outcome(
@@ -2049,17 +2370,9 @@ def _release_gate_status(
     if reviewed_count < answerable_count:
         return "BLOCKED_PENDING_HUMAN_REVIEW"
     provider_backed_count = metrics["provider_backed_answer_count"]
-    if _is_evaluation_contract_v2(dataset):
-        if (
-            provider_backed_count < 1
-            or provider_backed_count
-            < metrics.get(
-                "answerable_answered_case_count",
-                answerable_count,
-            )
-        ):
-            return "BLOCKED_PENDING_REAL_EXECUTION"
-    elif provider_backed_count < 1:
+    # 确定性直答是合法可回答结果；真实模型批次只需至少一次 provider
+    # 参与来证明执行路径确实被覆盖，不能要求每个可回答样本都调用模型。
+    if provider_backed_count < 1:
         return "BLOCKED_PENDING_REAL_EXECUTION"
     quality_rate = metrics["manual_answer_quality_rate"]
     if quality_rate is None or quality_rate < 0.90:

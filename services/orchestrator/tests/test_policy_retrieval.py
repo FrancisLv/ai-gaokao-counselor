@@ -2473,6 +2473,83 @@ class PolicyRetrievalPostgresTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "FOUND")
 
+    def test_evaluation_preflight_verifies_current_active_release(self):
+        from unittest.mock import patch
+
+        from app.run_lifecycle.policy import (
+            PostgresPolicyRetriever,
+        )
+
+        release_id = self._seed_release(
+            "rel-eval-preflight-active"
+        )
+        self._seed_policy_document(
+            release_id,
+            "doc-eval-active",
+            text="北京工业大学外语单科不得低于110分。",
+            school_id="30",
+        )
+        self._bind_policy_snapshot(
+            release_id,
+            policy_as_of=date(2025, 11, 19),
+        )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS runtime_release_operation (
+                operation_id BIGINT GENERATED ALWAYS AS IDENTITY
+                    PRIMARY KEY,
+                scope TEXT NOT NULL DEFAULT 'default',
+                operation_type TEXT NOT NULL,
+                release_id TEXT NOT NULL
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            UPDATE release
+            SET status = 'PUBLISHED',
+                published_at = NOW() - INTERVAL '1 day'
+            WHERE release_id = %s
+            """,
+            (release_id,),
+        )
+        self.conn.execute(
+            """
+            INSERT INTO runtime_release_operation (
+                scope, operation_type, release_id
+            ) VALUES (
+                'default', 'ACTIVATE', %s
+            )
+            """,
+            (release_id,),
+        )
+        scoped_dsn = psycopg.conninfo.make_conninfo(
+            self.dsn,
+            options=f"-c search_path={self.schema},public",
+        )
+        retriever = PostgresPolicyRetriever(
+            scoped_dsn,
+            evaluation_release_id=release_id,
+            evaluation_target="active",
+            strict_embedding=True,
+        )
+        with patch(
+            "rag.embedder.Embedder",
+            return_value=DeterministicEmbedder(),
+        ):
+            snapshot = retriever.preflight_evaluation(
+                release_id
+            )
+
+        self.assertEqual(
+            snapshot["embedding_model"],
+            "deterministic-test",
+        )
+        self.assertEqual(
+            [item["doc_id"] for item in snapshot["documents"]],
+            ["doc-eval-active"],
+        )
+
     def test_policy_snapshot_time_overrides_runtime_clock(self):
         release_id = self._seed_release("rel-snapshot-time")
         self._seed_policy_document(release_id, "doc-snapshot-time")

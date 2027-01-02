@@ -288,6 +288,79 @@ class BindReportExplainEvalReleaseTests(unittest.TestCase):
                 "NOT_RUN",
             )
 
+    def test_active_target_binding_is_explicitly_evidence_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            signed = _signed_dataset(root)
+            dataset = load_report_explain_eval_dataset(signed)
+            results = _actual_results(dataset)
+            output = root / (
+                "report-explain-hunan-2025-v0.2.6-"
+                "rel_vp_policy_binding_test"
+            )
+
+            summary = BINDER.bind_report_explain_eval_release(
+                signed,
+                output,
+                release_id=RELEASE_ID,
+                policy_as_of=date(2025, 11, 19),
+                results_by_case=results,
+                confirmed_by="Francis",
+                confirmed_at=CONFIRMED_AT,
+                target_mode="active",
+            )
+
+            manifest = json.loads(
+                (output / "manifest.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            signoff = (
+                output / "signoff-record.md"
+            ).read_text(encoding="utf-8")
+            baseline = json.loads(
+                (
+                    output / "real-model-baseline-status.json"
+                ).read_text(encoding="utf-8")
+            )
+
+            self.assertEqual(summary["evaluation_target"], "active")
+            self.assertEqual(
+                manifest["evaluation_target"],
+                "active",
+            )
+            self.assertIn("当前 active release", signoff)
+            self.assertIn("evidence-only", signoff)
+            self.assertNotIn("目标 STAGING release", signoff)
+            self.assertEqual(
+                baseline["evaluation_target"],
+                "active",
+            )
+            self.assertIn(
+                "当前 active release",
+                baseline["reason"],
+            )
+
+    def test_binding_rejects_unknown_target_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            signed = _signed_dataset(root)
+            output = root / "bound"
+            with self.assertRaisesRegex(
+                ValueError,
+                "staging 或 active",
+            ):
+                BINDER.bind_report_explain_eval_release(
+                    signed,
+                    output,
+                    release_id=RELEASE_ID,
+                    policy_as_of=date(2025, 11, 19),
+                    results_by_case={},
+                    confirmed_by="Francis",
+                    confirmed_at=CONFIRMED_AT,
+                    target_mode="published",
+                )
+
     def test_binding_accepts_semantically_matching_real_section_ranges(
         self,
     ):

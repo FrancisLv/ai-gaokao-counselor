@@ -433,6 +433,106 @@ class HistoricalRetrievalTests(unittest.TestCase):
         )
         self.assertIs(retriever._embedder, embedder)
 
+    def test_evaluation_preflight_accepts_only_current_active_release_when_requested(self):
+        from rag.policy_retrieval import PolicyRetrievalError
+        from test_policy_snapshot import sample_policy_snapshot
+
+        snapshot = sample_policy_snapshot()
+        embedder = SimpleNamespace(
+            model_name=snapshot["embedding_model"],
+            dim=snapshot["embedding_dim"],
+        )
+        conn = MagicMock()
+        def execute(sql, _params=()):
+            if "runtime_release_operation" in sql:
+                row = {"release_id": "rel-eval"}
+            elif "FROM release" in sql:
+                row = {
+                    "status": "PUBLISHED",
+                    "revoked_at": None,
+                    "manifest": {},
+                }
+            else:
+                row = None
+            return MagicMock(
+                fetchone=MagicMock(return_value=row)
+            )
+
+        conn.execute.side_effect = execute
+        retriever = PostgresPolicyRetriever(
+            "unused",
+            evaluation_release_id="rel-eval",
+            evaluation_target="active",
+            strict_embedding=True,
+        )
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ), patch(
+            "app.run_lifecycle.policy.verify_release_policy_snapshot",
+            return_value=snapshot,
+        ), patch(
+            "rag.embedder.Embedder",
+            return_value=embedder,
+        ):
+            actual = retriever.preflight_evaluation("rel-eval")
+
+        self.assertEqual(actual, snapshot)
+
+        def execute_other_active(sql, _params=()):
+            if "runtime_release_operation" in sql:
+                row = {"release_id": "rel-other-active"}
+            elif "FROM release" in sql:
+                row = {
+                    "status": "PUBLISHED",
+                    "revoked_at": None,
+                    "manifest": {},
+                }
+            else:
+                row = None
+            return MagicMock(
+                fetchone=MagicMock(return_value=row)
+            )
+
+        conn.execute.side_effect = execute_other_active
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ):
+            with self.assertRaises(PolicyRetrievalError) as raised:
+                retriever.preflight_evaluation("rel-eval")
+
+        self.assertEqual(
+            raised.exception.reason,
+            "RELEASE_UNAVAILABLE",
+        )
+
+    def test_staging_evaluation_preflight_rejects_published_release(self):
+        from rag.policy_retrieval import PolicyRetrievalError
+
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = {
+            "status": "PUBLISHED",
+            "revoked_at": None,
+            "manifest": {},
+        }
+        retriever = PostgresPolicyRetriever(
+            "unused",
+            evaluation_release_id="rel-eval",
+            strict_embedding=True,
+        )
+        with patch(
+            "app.run_lifecycle.policy.psycopg.connect",
+            return_value=conn,
+        ):
+            with self.assertRaises(PolicyRetrievalError) as raised:
+                retriever.preflight_evaluation("rel-eval")
+
+        self.assertEqual(
+            raised.exception.reason,
+            "RELEASE_UNAVAILABLE",
+        )
+
     def test_evaluation_preflight_fails_closed_without_snapshot_or_embedding(self):
         from rag.policy_retrieval import PolicyRetrievalError
         from test_policy_snapshot import sample_policy_snapshot

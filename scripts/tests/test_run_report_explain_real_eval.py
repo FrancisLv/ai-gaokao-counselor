@@ -45,14 +45,25 @@ class _LedgerResult:
 
 
 class _LedgerConnection:
-    def __init__(self, *, attempts: int = 0, cost: int = 0):
+    def __init__(
+        self,
+        *,
+        attempts: int = 0,
+        cost: int = 0,
+        tokens: int = 0,
+        unknown_usage: int = 0,
+    ):
         self._attempts = attempts
         self._cost = cost
+        self._tokens = tokens
+        self._unknown_usage = unknown_usage
 
     def execute(self, _sql, _params=()):
         return _LedgerResult({
             "attempts": self._attempts,
             "cost_micro_cny": self._cost,
+            "tokens": self._tokens,
+            "unknown_usage": self._unknown_usage,
             "calls": 0,
         })
 
@@ -153,8 +164,9 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                     binding=binding,
                     conn=_LedgerConnection(),
                     llm_gateway="unused",
-                    max_provider_attempts=36,
-                    cost_limit_micro_cny=8_866_000,
+                    max_provider_attempts=50,
+                    cost_limit_micro_cny=1_500_000,
+                    token_limit=1_000_000,
                     report_explain_contract_version=(
                         "report-explain-v3"
                     ),
@@ -200,8 +212,9 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
                 binding=binding,
                 conn=_LedgerConnection(),
                 llm_gateway="unused",
-                max_provider_attempts=36,
-                cost_limit_micro_cny=8_866_000,
+                max_provider_attempts=50,
+                cost_limit_micro_cny=1_500_000,
+                token_limit=1_000_000,
                 report_explain_contract_version=(
                     "report-explain-v3"
                 ),
@@ -259,10 +272,11 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
             RUNNER._execute_cases(
                 dataset=dataset,
                 binding=binding,
-                conn=_LedgerConnection(attempts=36),
+                conn=_LedgerConnection(attempts=50),
                 llm_gateway="unused",
-                max_provider_attempts=36,
-                cost_limit_micro_cny=8_866_000,
+                max_provider_attempts=50,
+                cost_limit_micro_cny=1_500_000,
+                token_limit=1_000_000,
                 report_explain_contract_version=(
                     "report-explain-v3"
                 ),
@@ -276,6 +290,57 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
             outcomes[0].explanation_status,
             "INSUFFICIENT_EVIDENCE",
         )
+        self.assertEqual(model.plans, [])
+
+    def test_budget_exhaustion_stops_before_next_model_call(self):
+        from eval.report_explain_eval import (
+            ReportExplainEvalDataset,
+        )
+
+        loaded = load_report_explain_eval_dataset(DATASET)
+        case = dict(loaded.cases[0])
+        case["question"] = (
+            "北京工业大学 203专业组包含哪些专业？"
+        )
+        dataset = ReportExplainEvalDataset(
+            manifest=loaded.manifest,
+            cases=(case,),
+            parent_report=loaded.parent_report,
+            eligibility_artifact=loaded.eligibility_artifact,
+            policy_evidence=loaded.policy_evidence,
+        )
+        binding = {
+            "release_id": dataset.manifest["release_id"],
+            "principal_id": "eval-report",
+            "session_id": str(UUID(int=1)),
+            "parent_result_version": str(UUID(int=2)),
+            "case_runs": {
+                case["case_id"]: {
+                    "run_id": str(UUID(int=3)),
+                    "result_version": str(UUID(int=4)),
+                },
+            },
+        }
+        model = _ScriptedPlanModel()
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "MODEL_BUDGET_EXHAUSTED",
+        ):
+            asyncio.run(
+                RUNNER._execute_cases(
+                    dataset=dataset,
+                    binding=binding,
+                    conn=_LedgerConnection(attempts=50),
+                    llm_gateway="unused",
+                    max_provider_attempts=50,
+                    cost_limit_micro_cny=1_500_000,
+                    token_limit=1_000_000,
+                    report_explain_contract_version=(
+                        "report-explain-v3"
+                    ),
+                    model=model,
+                )
+            )
         self.assertEqual(model.plans, [])
 
     def test_real_execution_refuses_unsigned_dataset(self):
@@ -359,19 +424,90 @@ class ReportExplainRealEvalRunnerTests(unittest.TestCase):
 
     def test_limits_cannot_exceed_authorized_caps(self):
         RUNNER.validate_run_limits(
-            max_provider_attempts=36,
-            cost_limit_micro_cny=8_866_000,
+            max_provider_attempts=50,
+            cost_limit_micro_cny=1_500_000,
+            token_limit=1_000_000,
         )
         with self.assertRaisesRegex(ValueError, "provider"):
             RUNNER.validate_run_limits(
-                max_provider_attempts=37,
-                cost_limit_micro_cny=8_866_000,
+                max_provider_attempts=51,
+                cost_limit_micro_cny=1_500_000,
+                token_limit=1_000_000,
             )
         with self.assertRaisesRegex(ValueError, "cost_limit"):
             RUNNER.validate_run_limits(
-                max_provider_attempts=36,
-                cost_limit_micro_cny=8_866_001,
+                max_provider_attempts=50,
+                cost_limit_micro_cny=1_500_001,
+                token_limit=1_000_000,
             )
+        with self.assertRaisesRegex(ValueError, "token"):
+            RUNNER.validate_run_limits(
+                max_provider_attempts=50,
+                cost_limit_micro_cny=1_500_000,
+                token_limit=1_000_001,
+            )
+
+    def test_active_binding_exports_exact_gateway_budget_policy(self):
+        dataset = load_report_explain_eval_dataset(DATASET)
+        binding = RUNNER.evaluation_binding(
+            dataset,
+            batch_id="active-revalidation",
+            evaluation_target="active",
+        )
+        policy = RUNNER.gateway_evaluation_policy(
+            dataset,
+            batch_id="active-revalidation",
+            evaluation_target="active",
+            max_provider_attempts=50,
+            cost_limit_micro_cny=1_500_000,
+            token_limit=1_000_000,
+        )
+
+        self.assertEqual(binding["evaluation_target"], "active")
+        self.assertEqual(
+            policy,
+            {
+                "release_id": binding["release_id"],
+                "principal_id": binding["principal_id"],
+                "session_ids": [binding["session_id"]],
+                "roles": ["report_explain"],
+                "max_provider_attempts": 50,
+                "max_cost_micro_cny": 1_500_000,
+                "max_tokens": 1_000_000,
+            },
+        )
+
+    def test_active_bound_dataset_cannot_run_as_staging(self):
+        from eval.report_explain_eval import (
+            ReportExplainEvalDataset,
+        )
+
+        loaded = load_report_explain_eval_dataset(DATASET)
+        manifest = dict(loaded.manifest)
+        manifest["evaluation_target"] = "active"
+        bound = ReportExplainEvalDataset(
+            manifest=manifest,
+            cases=loaded.cases,
+            parent_report=loaded.parent_report,
+            eligibility_artifact=loaded.eligibility_artifact,
+            policy_evidence=loaded.policy_evidence,
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "绑定目标不一致",
+        ):
+            RUNNER.dataset_evaluation_target(
+                bound,
+                "staging",
+            )
+        self.assertEqual(
+            RUNNER.dataset_evaluation_target(
+                bound,
+                "active",
+            ),
+            "active",
+        )
 
     def test_invalid_batch_id_is_rejected(self):
         dataset = load_report_explain_eval_dataset(DATASET)

@@ -43,9 +43,9 @@
 3. **真实模型解释评测**：`report-explain-eval-run-v2` JSON，
    `execution.execution_mode=REAL_MODEL`、数据集 `SIGNED_OFF`、
    `authoritative_quality=true`、release/contract 身份匹配，且已写入
-   `eval_run_record`，不是临时文件；全部可回答且非降级的 `ANSWERED` 样本必须均有
-   provider-backed 执行，`git_sha` 必须非全零、工作树干净，并与分布门禁的 `git_sha`
-   完全一致。
+   `eval_run_record`，不是临时文件；整批至少一条可回答且非降级的 `ANSWERED`
+   样本有 provider-backed 执行，确定性直答不逐条要求 provider-backed；`git_sha`
+   必须非全零、工作树干净，并与分布门禁的 `git_sha` 完全一致。
 4. **真实模型基线状态**：
    `schema_version=report-explain-real-baseline-status-v1`、`status=COMPLETED`、
    `execution_mode=REAL_MODEL`，并引用第 3 项相同的 `eval_run_id` 与
@@ -438,6 +438,15 @@ $PY scripts/run_report_explain_real_eval.py \
 临时网关只绑定本机回环地址，执行完毕后立即停止：
 
 ```bash
+$PY scripts/run_report_explain_real_eval.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix> \
+  --evaluation-target staging \
+  --batch-id <authorized-batch-id> \
+  --max-provider-attempts 50 \
+  --cost-limit-micro-cny 1500000 \
+  --token-limit 1000000 \
+  --print-gateway-policy > /authorized/gateway-policy.json
+
 APP_ENV=local \
 GLOBAL_DAILY_BUDGET_MICRO_CNY=10000000 \
 LLM_PROVIDER_MODE=deepseek \
@@ -445,27 +454,28 @@ LLMGW_DSN='postgresql://...' \
 go run ./cmd/llm-gateway \
   -conf configs/llm-gateway.yaml \
   -grpc-addr 127.0.0.1:19001 \
-  -evaluation-release-id '<binding.release_id>' \
-  -evaluation-principal-id '<binding.principal_id>' \
-  -evaluation-session-id '<binding.session_id>' \
-  -evaluation-max-provider-attempts 36
+  -evaluation-policy-file /authorized/gateway-policy.json
 ```
 
 临时评测网关必须显式配置与主网关一致的 `GLOBAL_DAILY_BUDGET_MICRO_CNY`；
 `APP_ENV=local/test` 下只有显式设置 `GLOBAL_BUDGET_UNLIMITED_LOCAL=true` 才可
 关闭全站日上限，缺省会拒绝启动。
 
-当前授权验收执行器另设 `8,866,000 CNY_MICRO`（`¥8.866`）的保守费用上限，
-对应原 `$1.30` 按迁移口径 `6.82 CNY/USD` 换算后的金额，不扩大授权预算；
-脚本拒绝通过参数提高该上限或 36 次 attempts 上限：
+当前执行器记录的是已执行 r3 的上限：`1,500,000 CNY_MICRO`（`¥1.50`）、50 次
+attempts 和 `1,000,000` tokens；它不是后续新批次的授权。历史 staging 批次中的
+`8,866,000 CNY_MICRO`／36 次上限和已执行的 r1／r2 上限同样不能复用：
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
   --dataset data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix> \
+  --evaluation-target staging \
   --dsn 'postgresql://...' \
   --llm-gateway 127.0.0.1:19001 \
   --output /authorized/real-model-outcomes.jsonl \
-  --batch-id <authorized-batch-id>
+  --batch-id <authorized-batch-id> \
+  --max-provider-attempts 50 \
+  --cost-limit-micro-cny 1500000 \
+  --token-limit 1000000
 ```
 
 执行器只创建绑定额定 `STAGING` release 的合成 `BLOCKED/REPORT_EXPLAIN_EVAL`
@@ -488,6 +498,97 @@ make report-explain-eval-real \
 真实执行必须由独立任务完成并包含人工逐条审阅；普通离线测试、契约 fixture 和模型
 替身不能作为启用证据。完成审阅后，把对应基线的
 `real-model-baseline-status.json` 更新为 `COMPLETED`，再生成上述人工签核 JSON。
+
+### 当前 active release evidence-only 复验（#190）
+
+该流程只补充当前 active release 的报告解释质量证据，不修改 release 状态或执行新的
+激活。开始前必须确认新数据集已经由 Francis 人工审阅并签核：
+
+1. 将已签核 `report-explain-hunan-2025-v0.2.7` 绑定到当前 active release：
+
+```bash
+$PY scripts/bind_report_explain_eval_release.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.7 \
+  --output data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f \
+  --release-id rel_vp_aa13c51be91f812b4687276f \
+  --target-mode active \
+  --dsn 'postgresql://...' \
+  --confirmed-by Francis \
+  --confirmed-at '<ISO-8601-with-timezone>'
+```
+
+`--target-mode active` 只接受当前 `runtime_release_operation` 最新
+`ACTIVATE`／`ROLLBACK` 指向的未撤销 `PUBLISHED` release；默认
+`--target-mode staging` 行为保持不变。
+
+r3 使用 Francis 新批准的独立批次 `spec190-20270102-active-r3`，上限为
+`50` attempts、`1,500,000 CNY_MICRO`／`¥1.50`、`1,000,000` tokens。实际使用
+33 attempts、`485,001 CNY_MICRO`、44,195 tokens，23/23 通过，
+`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`。正式机械 EvalRun
+为 `eval_5c38ee6cb616cb4ce5deb7a0a9f63d1704053c46544372b958771c2612514616`，
+中文审阅稿位于
+`data/eval/report-explain-20270102-v027-active-r3/real-model-review-zh.md`。
+Francis 已逐条审阅并通过全部 19 条可回答样本；原始 outcomes 保持不变，人工结论
+写入 `outcomes-reviewed.jsonl`。修复 v2 门禁对确定性回答的错误 provider 要求后，
+在干净提交 `e185248` 上生成最终 EvalRun
+`eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea`：
+23/23 契约通过、19/19 人工通过、`release_gate=PASS`、
+`authoritative_quality=true`。active 绑定目录的
+`real-model-baseline-status.json` 已更新为 `COMPLETED`。
+
+2. 获得新预算批准并更新执行器上限后，生成临时网关策略。以下为 r3 已执行参数的
+   示例，不能作为后续批次的自动授权：
+
+```bash
+$PY scripts/run_report_explain_real_eval.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f \
+  --evaluation-target active \
+  --batch-id <authorized-active-batch> \
+  --max-provider-attempts 50 \
+  --cost-limit-micro-cny 1500000 \
+  --token-limit 1000000 \
+  --print-gateway-policy > /authorized/gateway-policy.json
+```
+
+3. 启动只监听本机回环地址的临时 LLM Gateway，并加载上述策略文件：
+
+```bash
+APP_ENV=local \
+GLOBAL_DAILY_BUDGET_MICRO_CNY=10000000 \
+LLM_PROVIDER_MODE=deepseek \
+LLMGW_DSN='postgresql://...' \
+go run ./cmd/llm-gateway \
+  -conf configs/llm-gateway.yaml \
+  -grpc-addr 127.0.0.1:19001 \
+  -evaluation-policy-file /authorized/gateway-policy.json
+```
+
+Gateway 在预算预占事务内同时检查 attempt、费用和 token 上限；任一上限将被突破时，
+在 provider 调用前拒绝。执行器仍在每次模型调用前检查账本，费用或 token 未知时
+失败关闭。
+
+4. 执行真实评测：
+
+```bash
+$PY scripts/run_report_explain_real_eval.py \
+  --dataset data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f \
+  --evaluation-target active \
+  --dsn 'postgresql://...' \
+  --llm-gateway 127.0.0.1:19001 \
+  --output /authorized/real-model-outcomes.jsonl \
+  --batch-id <authorized-active-batch> \
+  --max-provider-attempts 50 \
+  --cost-limit-micro-cny 1500000 \
+  --token-limit 1000000
+```
+
+执行结束后立即停止临时网关。结果必须先进入人工逐条审阅；审阅通过前保持
+`BLOCKED_PENDING_HUMAN_REVIEW`，不得把它写成新的发布或激活证据。
+
+r3 的原始 `outcomes.jsonl` 与机械 EvalRun 保持不可变；人工审阅通过后的最终依据为
+`outcomes-reviewed.jsonl`、`eval-run-final.json` 和
+`real-model-review-reviewed-zh.md`。本轮未修改 active release；后续若需新的真实
+批次，仍须重新批准预算。
 
 ## 5. 发布并切换
 
@@ -584,9 +685,10 @@ release：
 - golden/分布报告未签核、失败、finding 非零或身份不匹配；
 - `git_sha` 全零、工作树脏、算法分布与解释评测代码身份不一致，或实际阈值与
   golden/release 参数不一致；
-- 标准配置的解释 EvalRun 或只读查询配置的 EvalRun 为 `CONTRACT_STUB`、
-  `authoritative_quality=false`、缺少人工审阅、存在任何非 provider-backed 的
-  可回答正常回答、未真实执行或未持久化；
+- 标准配置的解释 EvalRun 为 `CONTRACT_STUB`、`authoritative_quality=false`、
+  缺少人工审阅、整批没有 provider-backed 回答、未真实执行或未持久化；
+- 只读查询配置的 EvalRun 为 `CONTRACT_STUB`、`authoritative_quality=false`、
+  缺少人工审阅、存在任何非 provider-backed 的可回答正常回答、未真实执行或未持久化；
 - 真实基线仍为 `NOT_RUN` 或未引用同一 EvalRun；
 - 只读查询 EvalRun 与分布门禁的 `git_sha` 不一致，或目标 release 缺少 EvalRun
   契约记录的对话意图 Prompt/Schema；

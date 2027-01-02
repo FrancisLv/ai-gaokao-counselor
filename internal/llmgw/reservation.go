@@ -105,7 +105,13 @@ func (s *Service) reserveCall(
 		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "启动预算事务失败")
 	}
 	defer tx.Rollback(ctx)
-	if err := s.enforceEvaluationAttemptLimit(ctx, tx, req); err != nil {
+	if err := s.enforceEvaluationBudgetLimits(
+		ctx,
+		tx,
+		req,
+		reservedCost,
+		reservedTokens,
+	); err != nil {
 		return nil, nil, err
 	}
 	queries := s.queries.WithTx(tx)

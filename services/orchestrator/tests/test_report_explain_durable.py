@@ -753,6 +753,34 @@ class DurableReportExplanationTests(
         )
         self.assertIn("建筑学", result.payload["answer"])
 
+    async def test_mixed_direct_major_list_requires_summary_answer(self):
+        seeded = await self._seed_execution()
+        payload = self._parent_payload(seeded.release_id)
+        payload["report"]["sections"][0]["majors"] = [{
+            "major_code": "18",
+            "major_name": "建筑学",
+        }]
+        model = _FactOnlyMajorListModel()
+
+        result = await self._explain(
+            seeded,
+            model,
+            question=(
+                "中南大学 03专业组包含哪些专业，"
+                "并说明这些专业的特点是什么？"
+            ),
+            parent_payload=payload,
+            effective_mode=(
+                rea.REPORT_EXPLANATION_EFFECTIVE_MODE
+            ),
+        )
+
+        self.assertTrue(result.payload["degraded"])
+        self.assertEqual(
+            result.payload["degradation_reason"],
+            "MODEL_SUMMARY_REQUIRED",
+        )
+
     async def test_mixed_complex_policy_answers_only_policy_part(
         self,
     ):

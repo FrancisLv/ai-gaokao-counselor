@@ -15,8 +15,7 @@ EXPECTED: dict[str, dict[str, str]] = {
             "charter-rule-extraction-hunan-2025-v0.9.0"
         ),
         "report-explain.json": (
-            "report-explain-hunan-2025-v0.2.6-"
-            "rel_vp_844b0bc4a4f485e3f4f9d2b3"
+            "report-explain-hunan-2025-v0.2.7"
         ),
         "readonly-inquiry.json": (
             "readonly-inquiry-hunan-2025-v0.1.1-"

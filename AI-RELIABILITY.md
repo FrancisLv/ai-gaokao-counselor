@@ -31,6 +31,11 @@
 - **政策问答 v0.3.2 r16：正式签核并激活**。目标 release
   `rel_vp_aa13c51be91f812b4687276f` 已完成 54 条真实模型执行、41/41 人工通过、
   `release_gate=PASS` 和人工发布签核，并以 `READONLY_INQUIRY` 证据配置正式激活。
+- **报告解释 v0.2.7（当前 active release）：真实复验并人工签核**。r3 完成 23 条
+  执行和 19/19 人工通过，最终 EvalRun
+  `eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea`
+  为 `release_gate=PASS`、`authoritative_quality=true`；本轮只补充当前 release
+  的质量证据，没有修改或重新激活 release。
 
 ## 1. 核心可靠性不变量
 
@@ -162,6 +167,7 @@ protection API 使用的 context 是上面的 job 名称。后续若变更 job �
 | --- | --- | --- | --- |
 | 自然语言画像采集 | `profile-intake-hunan-2025-v0.1.0` | `SIGNED_OFF` | [manifest](data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json)、[验收摘要](data/golden/profile-intake-hunan-2025-v0.1.0/acceptance-summary-20261206.md) |
 | 受控只读查询／政策问答（当前 release） | `readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF`；r16 `release_gate=PASS` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[正式 EvalRun](data/eval/readonly-inquiry-20270102-v032-real-r16/eval-run-release-ready.json)、[发布签核](data/eval/readonly-inquiry-20270102-v032-real-r16/release-signoff-readonly.json) |
+| 报告解释（当前 release） | `report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF`；r3 `release_gate=PASS`、19/19 人工通过 | [manifest](data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[真实模型基线](data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f/real-model-baseline-status.json)、[最终 EvalRun](data/eval/report-explain-20270102-v027-active-r3/eval-run-final.json)、[签核后审阅稿](data/eval/report-explain-20270102-v027-active-r3/real-model-review-reviewed-zh.md) |
 | 报告解释（历史 release 基线） | `report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3` | `SIGNED_OFF`；真实基线完成 | [manifest](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/manifest.json)、[签核记录](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/signoff-record.md)、[真实模型基线](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/real-model-baseline-status.json) |
 | Agent 轨迹（历史签核基线） | `agent-trajectory-hunan-2025-v0.1.1-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF`；r3 `release_gate=PASS` | [manifest](data/golden/agent-trajectory-hunan-2025-v0.1.1-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/agent-trajectory-hunan-2025-v0.1.1/signoff-record.md)、[EvalRun](data/eval/agent-trajectory-20261230-pilot-r3/eval-run-final.json) |
 | 历史估计概率 | `history-probability-hunan-2025-v0.1.1` | `SIGNED_OFF`；r16 同提交分布门禁 PASS | [manifest](data/golden/history-probability-hunan-2025-v0.1.1/manifest.json)、[签核记录](data/golden/history-probability-hunan-2025-v0.1.1/signoff-record.md)、[分布门禁](data/eval/readonly-inquiry-20270102-v032-real-r16/history-probability-gate-release-ready.json) |
@@ -174,6 +180,8 @@ protection API 使用的 context 是上面的 job 名称。后续若变更 job �
   v0.3.2 r16 的发布证据；
 - `readonly-inquiry-20270101-v032-real-r1`、`r2`、`r3`～`r15`：保留为不可变
   迭代与失败证据，不能替代 r16 正式 EvalRun；
+- `report-explain-20270102-v027-active-r1`、`r2` 和 r3 的未审阅机械产物只保留为
+  诊断／待审历史，不能替代 r3 的 `eval-run-final.json`；
 - `evaluation-hunan-2025-v0.2.0-draft`：联合评测仍为 `PENDING_SIGNOFF`；
 - `readonly-inquiry-hunan-2025-v0.3.0-draft`：历史扩充草稿保持
   `PENDING_SIGNOFF`，正式后继为 v0.3.0；草稿本身不能作为签核证据；
@@ -245,10 +253,9 @@ ORCHESTRATOR_TEST_DSN='postgresql://.../orchestrator_test' \
   全国数据完整。
 - 常规 CI 不调用真实付费模型；真实模型质量由人工授权评测和不可变 EvalRun 证明。
 - 政策问答 v0.3.2 r16 绑定在提交
-  `8c5158b384c645eddb7c00fa7315c2dbdf532f8c`。此后预算 fail-closed 与报告直接专业
-  列表纯 `FACT` 回答修复已有自动化、PostgreSQL 回归和运行时人工验收，但尚未执行
-  新的完整真实模型批次；不能用 r16 或历史 v0.2.6 基线冒充这些后续修复的全量模型
-  质量证明。
+  `8c5158b384c645eddb7c00fa7315c2dbdf532f8c`。当前 release 的报告解释后续修复
+  已由 v0.2.7 r3 补充真实模型证据，但 r16 政策问答基线和历史 v0.2.6 报告解释基线
+  仍不能互相替代；v0.2.7 也仍不代表零幻觉或完整 V1_FORMAL。
 - 统一可靠性评测报告已完成；检索 Evidence Precision 与 rerank／Verifier 的完整
   消融对比尚未完成。
 - Playwright 全链路 E2E、真实供应商容量／延迟压测和商业 SLA 尚未实现；当前完整

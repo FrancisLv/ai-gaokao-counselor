@@ -16,6 +16,12 @@ from eval.policy_snapshot import (
     PolicySnapshotError,
     parse_release_policy_snapshot,
 )
+from eval.release_evaluation_target import (
+    EVALUATION_TARGET_STAGING,
+    ReleaseEvaluationTargetError,
+    normalize_evaluation_target,
+    validate_release_for_evaluation,
+)
 from rag.policy_retrieval import (
     ApplicabilityScope,
     PolicyRetrievalError,
@@ -39,6 +45,7 @@ class PostgresPolicyRetriever:
         embedding_model: str | None = None,
         as_of: date | None = None,
         evaluation_release_id: str | None = None,
+        evaluation_target: str = EVALUATION_TARGET_STAGING,
         strict_embedding: bool = False,
     ) -> None:
         self._dsn = dsn
@@ -54,6 +61,9 @@ class PostgresPolicyRetriever:
         )
         self._strict_embedding = bool(
             strict_embedding or self._evaluation_release_id is not None
+        )
+        self._evaluation_target = normalize_evaluation_target(
+            evaluation_target
         )
         self._embedder = None
 
@@ -425,23 +435,17 @@ class PostgresPolicyRetriever:
         conn = psycopg.connect(self._dsn, row_factory=dict_row)
         try:
             with open_read_only_snapshot(conn):
-                release = conn.execute(
-                    """
-                    SELECT status, revoked_at, manifest
-                    FROM release
-                    WHERE release_id = %s
-                    """,
-                    (release_id,),
-                ).fetchone()
-                if (
-                    release is None
-                    or release["status"] != "STAGING"
-                    or release["revoked_at"] is not None
-                ):
+                try:
+                    release = validate_release_for_evaluation(
+                        conn,
+                        release_id,
+                        self._evaluation_target,
+                    )
+                except ReleaseEvaluationTargetError as exc:
                     raise PolicyRetrievalError(
                         "RELEASE_UNAVAILABLE",
-                        "真实评测只接受未撤销的 STAGING release",
-                    )
+                        str(exc),
+                    ) from exc
                 try:
                     snapshot = verify_release_policy_snapshot(
                         conn,

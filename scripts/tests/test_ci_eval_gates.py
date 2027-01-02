@@ -26,6 +26,10 @@ class OfflineEvalGateTests(unittest.TestCase):
         self.assertEqual(check_manifests(), 0)
 
     def test_signed_contract_outputs_pass(self):
+        self.assertEqual(
+            EXPECTED["python"]["report-explain.json"],
+            "report-explain-hunan-2025-v0.2.7",
+        )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for filename, version in EXPECTED["python"].items():

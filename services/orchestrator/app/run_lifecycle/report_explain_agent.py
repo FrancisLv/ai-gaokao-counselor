@@ -613,6 +613,11 @@ _TIER_CONFIDENCE_QUESTION_PATTERN = re.compile(
 _DIRECT_MAJOR_LIST_QUESTION_PATTERN = re.compile(
     r"(?:包含|包括|设置|开设|有)(?:哪些|什么|哪几个)专业"
 )
+_DIRECT_MAJOR_LIST_ONLY_QUESTION_PATTERN = re.compile(
+    r"^\s*(?:请(?:告诉|说明|列出)?一下?[，,]?\s*)?"
+    r".+?(?:包含|包括|设置|开设|有)"
+    r"(?:哪些|什么|哪几个)专业\s*[？?。！!]?\s*$"
+)
 _TIER_PROBABILITY_QUESTION_PATTERN = re.compile(
     r"(?:概率|历史估计概率).*(?:怎么算|如何算|怎么得出|如何得出|怎么来|从哪来)|"
     r"(?:怎么算|如何算|怎么得出|如何得出).*(?:概率)"
@@ -633,6 +638,13 @@ _PLAN_GROUP_LIST_QUESTION_PATTERN = re.compile(
     r"(?:院校专业组|专业组|院校|学校)(?:[？?。！!]|$)"
 )
 _TIER_FOCUS_RULES = "TIER_RULES"
+
+
+def _is_pure_direct_major_list_question(question: str) -> bool:
+    return (
+        _DIRECT_MAJOR_LIST_ONLY_QUESTION_PATTERN.search(question)
+        is not None
+    )
 _TIER_FOCUS_BOUNDARY = "TIER_BOUNDARY"
 _TIER_FOCUS_CONFIDENCE = "CONFIDENCE_REASON"
 _TIER_FOCUS_GATE = "GATE_REASON"
@@ -2638,6 +2650,62 @@ class ReportExplanationAgent:
                 else ()
             )
 
+        if (
+            not policy_question_required
+            and candidate_resolution.status == "RESOLVED"
+            and _is_pure_direct_major_list_question(question)
+        ):
+            direct_payload = _deterministic_direct_major_list_payload(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                parent_payload=parent_payload,
+                candidate_ref=candidate_resolution.candidate_ref,
+            )
+            if direct_payload is not None:
+                return ReportExplanationOutcome(
+                    payload=direct_payload,
+                    decision_rounds=0,
+                    tool_calls_used=0,
+                    tool_trace=(),
+                )
+
+        if (
+            self._model is not None
+            and effective_mode
+            != MIXED_READONLY_EFFECTIVE_MODE
+            and policy_question_required
+            and candidate_resolution.status == "RESOLVED"
+            and initial_policy_evidence_found
+        ):
+            deterministic_subanswer = (
+                _prepare_report_policy_subanswer(
+                    result_version=result_version,
+                    parent_result_version=parent_result_version,
+                    question=question,
+                    candidate_resolution=candidate_resolution,
+                    policy_bundle=initial_fact_bundle,
+                    retrieval_status="FOUND",
+                    retrieval_degraded=initial_policy_retrieval_degraded,
+                    effective_mode=effective_mode,
+                    validated_resolution=validated_resolution,
+                    extra_limitations=initial_policy_limitations,
+                )
+            )
+            if (
+                deterministic_subanswer.deterministic_payload
+                is not None
+                and not deterministic_subanswer.report_focus_text
+            ):
+                return ReportExplanationOutcome(
+                    payload=(
+                        deterministic_subanswer
+                        .deterministic_payload
+                    ),
+                    decision_rounds=0,
+                    tool_calls_used=1,
+                    tool_trace=initial_tool_traces,
+                )
+
         if self._model is None:
             if tier_skeleton is not None:
                 return ReportExplanationOutcome(
@@ -3875,10 +3943,8 @@ class ReportExplanationAgent:
                                 ),
                                 allow_fact_only_report_answer=(
                                     not policy_attempted
-                                    and bool(
-                                        _DIRECT_MAJOR_LIST_QUESTION_PATTERN.search(
-                                            question
-                                        )
+                                    and _is_pure_direct_major_list_question(
+                                        question
                                     )
                                 ),
                                 extra_limitations=tuple(
@@ -4027,6 +4093,21 @@ class ReportExplanationAgent:
                             reason_code=(
                                 policy_subanswer
                                 .mode_decision.reason_code
+                            ),
+                        )
+                    if (
+                        effective_mode
+                        == MIXED_READONLY_EFFECTIVE_MODE
+                    ):
+                        payload = _append_direct_major_list_report_fact(
+                            payload,
+                            question=question,
+                            parent_payload=parent_payload,
+                            candidate_ref=(
+                                candidate_resolution.candidate_ref
+                                if candidate_resolution.status
+                                == "RESOLVED"
+                                else ""
                             ),
                         )
             except ReportExplainUnavailable as exc:
@@ -12120,6 +12201,156 @@ def _prepare_report_policy_subanswer(
     )
 
 
+def _deterministic_direct_major_list_payload(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+    parent_payload: Mapping[str, Any],
+    candidate_ref: str,
+) -> dict[str, Any] | None:
+    sections = _mapping_sequence(
+        _mapping(parent_payload.get("report")).get("sections")
+    )
+    section = next(
+        (
+            item
+            for item in sections
+            if str(item.get("section_key") or "")
+            == candidate_ref
+        ),
+        None,
+    )
+    if section is None or not _mapping_sequence(
+        section.get("majors")
+    ):
+        return None
+    fact_prefix = _candidate_fact_prefix(candidate_ref)
+    majors_fact_id = f"{fact_prefix}.majors"
+    identity_fact_id = f"{fact_prefix}.identity"
+    label = _candidate_label(section)
+    citations: list[dict[str, Any]] = []
+    evidence_ids: list[str] = []
+    for raw in _mapping_sequence(section.get("citations")):
+        citation = citation_view_from_payload(raw)
+        if citation is None:
+            continue
+        citations.append(_citation_dict(citation))
+        if citation.evidence_id not in evidence_ids:
+            evidence_ids.append(citation.evidence_id)
+    text = (
+        f"{label}包含以下专业："
+        f"{_candidate_majors_text(section)}。"
+    )
+    return {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": text,
+        "status": "ANSWERED",
+        "blocks": [
+            {
+                "kind": "FACT",
+                "text": text,
+                "fact_refs": [
+                    identity_fact_id,
+                    majors_fact_id,
+                ],
+                "evidence_ids": evidence_ids,
+            },
+        ],
+        "candidate_refs": [candidate_ref],
+        "fact_refs": [
+            identity_fact_id,
+            majors_fact_id,
+        ],
+        "citations": citations,
+        "limitations": [],
+        "suggested_followups": [],
+        "suggested_actions": [],
+        "degraded": False,
+        "degradation_reason": "",
+    }
+
+
+def _append_direct_major_list_report_fact(
+    report_payload: dict[str, Any],
+    *,
+    question: str,
+    parent_payload: Mapping[str, Any],
+    candidate_ref: str,
+) -> dict[str, Any]:
+    if (
+        not candidate_ref
+        or not _DIRECT_MAJOR_LIST_QUESTION_PATTERN.search(question)
+    ):
+        return report_payload
+    sections = _mapping_sequence(
+        _mapping(parent_payload.get("report")).get("sections")
+    )
+    section = next(
+        (
+            item
+            for item in sections
+            if str(item.get("section_key") or "")
+            == candidate_ref
+        ),
+        None,
+    )
+    if section is None:
+        return report_payload
+    majors = _mapping_sequence(section.get("majors"))
+    if not majors:
+        return report_payload
+    fact_id = (
+        _candidate_fact_prefix(candidate_ref) + ".majors"
+    )
+    if fact_id in _string_tuple(
+        report_payload.get("fact_refs")
+    ):
+        return report_payload
+    evidence_ids = _unique(
+        str(item.get("evidence_id") or "").strip()
+        for item in _mapping_sequence(
+            section.get("citations")
+        )
+        if str(item.get("evidence_id") or "").strip()
+    )
+    label = _candidate_label(section)
+    report_payload["blocks"].append({
+        "kind": "FACT",
+        "text": (
+            f"{label}包含以下专业："
+            f"{_candidate_majors_text(section)}。"
+        ),
+        "fact_refs": [fact_id],
+        "evidence_ids": list(evidence_ids),
+    })
+    fact_refs = list(_string_tuple(report_payload.get("fact_refs")))
+    if fact_id not in fact_refs:
+        fact_refs.append(fact_id)
+    report_payload["fact_refs"] = fact_refs
+    candidate_refs = list(
+        _string_tuple(report_payload.get("candidate_refs"))
+    )
+    if candidate_ref not in candidate_refs:
+        candidate_refs.append(candidate_ref)
+    report_payload["candidate_refs"] = candidate_refs
+    answer_lines: list[str] = []
+    for block in _mapping_sequence(
+        report_payload.get("blocks")
+    ):
+        text = str(block.get("text") or "").strip()
+        if text and text not in answer_lines:
+            answer_lines.append(text)
+    for limitation in _string_tuple(
+        report_payload.get("limitations")
+    ):
+        if limitation not in answer_lines:
+            answer_lines.append(limitation)
+    report_payload["answer"] = "\n".join(answer_lines)
+    return report_payload
+
+
 def _deterministic_mixed_report_payload(
     *,
     result_version: UUID,
@@ -12148,13 +12379,24 @@ def _deterministic_mixed_report_payload(
             ),
         )
         if skeleton is not None:
-            return skeleton.payload
-    return build_deterministic_report_explanation(
+            return _append_direct_major_list_report_fact(
+                skeleton.payload,
+                question=question,
+                parent_payload=parent_payload,
+                candidate_ref=candidate_ref,
+            )
+    payload = build_deterministic_report_explanation(
         result_version=result_version,
         parent_result_version=parent_result_version,
         question=question,
         payload=parent_payload,
         degraded=False,
+    )
+    return _append_direct_major_list_report_fact(
+        payload,
+        question=question,
+        parent_payload=parent_payload,
+        candidate_ref=candidate_ref,
     )
 
 

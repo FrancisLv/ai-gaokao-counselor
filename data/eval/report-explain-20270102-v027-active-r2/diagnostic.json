@@ -1,0 +1,47 @@
+{
+  "schema_version": "report-explain-evaluation-diagnostic-v1",
+  "batch_id": "spec190-20270102-active-r2",
+  "dataset_version": "report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f",
+  "evaluation_target": "active",
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "approved_limits": {
+    "max_cost_micro_cny": 2000000,
+    "max_provider_attempts": 70,
+    "max_tokens": 1000000
+  },
+  "observed": {
+    "pending_reconciliation_attempts": 0,
+    "provider_attempts": 54,
+    "provider_cost_micro_cny": 850536,
+    "provider_tokens": 81572
+  },
+  "diagnostic_eval": {
+    "eval_run_id": "eval_4fef325820b9971e68b99d06d204124d4ce99fd5e8f8cae5f8d642cbcab86abc",
+    "failed_case_count": 6,
+    "failed_case_ids": [
+      "rex-213",
+      "rex-214",
+      "rex-215",
+      "rex-216",
+      "rex-217",
+      "rex-221"
+    ],
+    "hard_gate_status": "FAIL",
+    "passed_case_count": 17,
+    "release_gate_status": "FAIL"
+  },
+  "failure_summary": {
+    "rex-213": "MODEL_SCHEMA_FAILED",
+    "rex-214": "MODEL_SUMMARY_REQUIRED",
+    "rex-215": "MODEL_SUMMARY_REQUIRED",
+    "rex-216": "MODEL_SUMMARY_REQUIRED",
+    "rex-217": "MODEL_OUTPUT_CONTAINS_DIGITS",
+    "rex-221": "DUPLICATE_TOOL_CALL"
+  },
+  "result": {
+    "active_release_modified": false,
+    "formal_eval_run_created": false,
+    "human_reviewed": false,
+    "purpose": "diagnostic_only"
+  }
+}

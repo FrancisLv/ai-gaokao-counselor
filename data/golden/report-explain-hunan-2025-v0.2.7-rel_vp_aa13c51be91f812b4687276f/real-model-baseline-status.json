@@ -1,0 +1,48 @@
+{
+  "contract": {
+    "answer_prompt_key": "m5b_report_explain_answer",
+    "answer_prompt_version": "v4",
+    "answer_schema_key": "m5b_report_explain_answer_v1",
+    "answer_schema_version": "v1",
+    "model_route_version": "report-explain-deepseek-v1",
+    "plan_prompt_key": "m5b_report_explain_plan",
+    "plan_prompt_version": "v4",
+    "plan_schema_key": "m5b_report_explain_plan_v1",
+    "plan_schema_version": "v3"
+  },
+  "dataset": {
+    "case_count": 23,
+    "evaluation_contract_version": "report-explain-eval-v2",
+    "fixtures": {
+      "eligibility_artifact_sha256": "47f29759cffe1e44dbd693cd255ec9375e544b6d99677de21daa372b08db109d",
+      "parent_report_sha256": "3f3e3fe9b51af5998c86f3d1b377360889fc6701eea320f010b3ac3d39d58b67",
+      "policy_evidence_sha256": "8ecd5ade3e16151c276f66cfbb540141f9a67d921c2b9089537149d399df83fd"
+    },
+    "owner": "Francis",
+    "owner_status": "SIGNED_OFF",
+    "sha256": "7fb7b0a87b13aa368e0b73b1fdd3eeadde1edf93df685ff090609d3cac2c07d6",
+    "signed_off_at": "2027-01-02T17:07:50+08:00",
+    "version": "report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f"
+  },
+  "eval_run_id": "eval_2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea",
+  "evaluation_target": "active",
+  "execution_mode": "REAL_MODEL",
+  "human_review": {
+    "answerable_case_count": 19,
+    "answerable_quality_pass_count": 19,
+    "answerable_quality_reviewed_count": 19,
+    "answerable_quality_review_rate": 1.0,
+    "reviewed_at": "2027-01-02T18:08:33+08:00",
+    "reviewed_by": "Francis"
+  },
+  "reason": "已在当前 active release 上完成 23 条真实模型执行；19 条可回答样本均由 Francis 逐条审阅并通过，其余 4 条为澄清或无证据样本。",
+  "release_gate": "PASS",
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "reproduction_command": "make report-explain-eval-real DATASET='data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f' OUTCOMES='data/eval/report-explain-20270102-v027-active-r3/outcomes-reviewed.jsonl' OUTPUT='/tmp/report-explain-real-baseline.json' DSN=postgresql://...",
+  "result_sha256": "2f5970e4461673a5c3c19a658206d3c0d78712c19e2c22c51f42441d22ff6dea",
+  "schema_version": "report-explain-real-baseline-status-v1",
+  "status": "COMPLETED",
+  "total_provider_attempts": 33,
+  "total_provider_cost_micro_cny": 485001,
+  "total_provider_tokens": 44195
+}

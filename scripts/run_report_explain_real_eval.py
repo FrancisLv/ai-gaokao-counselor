@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""为显式授权的 STAGING release 执行真实报告解释评测。"""
+"""为显式授权的 STAGING 或当前 active release 执行真实报告解释评测。"""
 from __future__ import annotations
 
 import argparse
@@ -34,6 +34,7 @@ from app.run_lifecycle.report_explain_agent import (  # noqa: E402
     GrpcReportExplanationModel,
     ReportExplanationAgent,
     ReportExplanationModel,
+    ReportExplainUnavailable,
     ReportPolicyRetriever,
 )
 from app.run_lifecycle.report_explain_contract import (  # noqa: E402
@@ -45,13 +46,20 @@ from eval.report_explain_eval import (  # noqa: E402
     load_report_explain_eval_dataset,
     report_explain_outcome_payload,
 )
+from eval.release_evaluation_target import (  # noqa: E402
+    EVALUATION_TARGET_ACTIVE,
+    EVALUATION_TARGET_STAGING,
+    ReleaseEvaluationTargetError,
+    normalize_evaluation_target,
+    validate_release_for_evaluation,
+)
 from rag.policy_retrieval import PolicyRetrievalError  # noqa: E402
 
 
-AUTHORIZED_MAX_PROVIDER_ATTEMPTS = 36
-# 原 $1.30 授权上限按 6.82 换算为约 8.866 元人民币，不扩大授权预算。
-AUTHORIZED_COST_LIMIT_MICRO_CNY = 8_866_000
-AUTHORIZED_TOKEN_LIMIT = 5_000_000
+AUTHORIZED_MAX_PROVIDER_ATTEMPTS = 50
+# #190 r3 已执行上限；不是后续新批次的自动授权。
+AUTHORIZED_COST_LIMIT_MICRO_CNY = 1_500_000
+AUTHORIZED_TOKEN_LIMIT = 1_000_000
 DEFAULT_BATCH_ID = "spec141-20261227-batch1"
 REPORT_EXPLAIN_SCOPE = {
     "province": "湖南",
@@ -111,7 +119,7 @@ def evaluation_scope_for_case(
 def parse_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(
         description=(
-            "执行显式授权的 STAGING release 真实报告解释评测；"
+            "执行显式授权的 STAGING／当前 active release 真实报告解释评测；"
             "不切换 active release，不修改已发布 release"
         )
     )
@@ -120,6 +128,14 @@ def parse_args(argv: list[str] | None = None):
     parser.add_argument("--llm-gateway")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--batch-id", default=DEFAULT_BATCH_ID)
+    parser.add_argument(
+        "--evaluation-target",
+        choices=(
+            EVALUATION_TARGET_STAGING,
+            EVALUATION_TARGET_ACTIVE,
+        ),
+        default=EVALUATION_TARGET_STAGING,
+    )
     parser.add_argument(
         "--max-provider-attempts",
         type=int,
@@ -131,9 +147,19 @@ def parse_args(argv: list[str] | None = None):
         default=AUTHORIZED_COST_LIMIT_MICRO_CNY,
     )
     parser.add_argument(
+        "--token-limit",
+        type=int,
+        default=AUTHORIZED_TOKEN_LIMIT,
+    )
+    parser.add_argument(
         "--print-binding",
         action="store_true",
         help="只输出网关放行参数与逐例 run_id，不连接数据库或模型",
+    )
+    parser.add_argument(
+        "--print-gateway-policy",
+        action="store_true",
+        help="只输出临时评测 LLM Gateway 的 JSON 策略，不连接数据库或模型",
     )
     return parser.parse_args(argv)
 
@@ -142,6 +168,7 @@ def validate_run_limits(
     *,
     max_provider_attempts: int,
     cost_limit_micro_cny: int,
+    token_limit: int,
 ) -> None:
     if (
         max_provider_attempts < 1
@@ -159,12 +186,21 @@ def validate_run_limits(
             "cost_limit_micro_cny 必须在 1.."
             f"{AUTHORIZED_COST_LIMIT_MICRO_CNY} 之间"
         )
+    if (
+        token_limit < 1
+        or token_limit > AUTHORIZED_TOKEN_LIMIT
+    ):
+        raise ValueError(
+            "token_limit 必须在 1.."
+            f"{AUTHORIZED_TOKEN_LIMIT} 之间"
+        )
 
 
 def evaluation_binding(
     dataset: ReportExplainEvalDataset,
     *,
     batch_id: str,
+    evaluation_target: str = EVALUATION_TARGET_STAGING,
 ) -> dict[str, Any]:
     if not _BATCH_ID_PATTERN.fullmatch(batch_id):
         raise ValueError("batch_id 格式无效")
@@ -200,6 +236,9 @@ def evaluation_binding(
     }
     return {
         "batch_id": batch_id,
+        "evaluation_target": normalize_evaluation_target(
+            evaluation_target
+        ),
         "release_id": release_id,
         "principal_id": f"eval:report-explain:{release_id}",
         "session_id": str(session_id),
@@ -208,30 +247,69 @@ def evaluation_binding(
     }
 
 
+def gateway_evaluation_policy(
+    dataset: ReportExplainEvalDataset,
+    *,
+    batch_id: str,
+    evaluation_target: str = EVALUATION_TARGET_STAGING,
+    max_provider_attempts: int = AUTHORIZED_MAX_PROVIDER_ATTEMPTS,
+    cost_limit_micro_cny: int = AUTHORIZED_COST_LIMIT_MICRO_CNY,
+    token_limit: int = AUTHORIZED_TOKEN_LIMIT,
+) -> dict[str, Any]:
+    validate_run_limits(
+        max_provider_attempts=max_provider_attempts,
+        cost_limit_micro_cny=cost_limit_micro_cny,
+        token_limit=token_limit,
+    )
+    binding = evaluation_binding(
+        dataset,
+        batch_id=batch_id,
+        evaluation_target=evaluation_target,
+    )
+    return {
+        "release_id": binding["release_id"],
+        "principal_id": binding["principal_id"],
+        "session_ids": [binding["session_id"]],
+        "roles": ["report_explain"],
+        "max_provider_attempts": max_provider_attempts,
+        "max_cost_micro_cny": cost_limit_micro_cny,
+        "max_tokens": token_limit,
+    }
+
+
+def dataset_evaluation_target(
+    dataset: ReportExplainEvalDataset,
+    requested: str,
+) -> str:
+    normalized = normalize_evaluation_target(requested)
+    bound = dataset.manifest.get("evaluation_target")
+    if bound is None:
+        return normalized
+    normalized_bound = normalize_evaluation_target(str(bound))
+    if normalized_bound != normalized:
+        raise ValueError(
+            "evaluation_target 与数据集绑定目标不一致"
+        )
+    return normalized
+
+
 def _insert_binding_records(
     conn,
     dataset: ReportExplainEvalDataset,
     binding: dict[str, Any],
     *,
     cost_limit_micro_cny: int,
+    token_limit: int,
 ) -> str:
     release_id = binding["release_id"]
-    release = conn.execute(
-        """
-        SELECT status, manifest, revoked_at
-        FROM release
-        WHERE release_id = %s
-        """,
-        (release_id,),
-    ).fetchone()
-    if (
-        release is None
-        or release["status"] != "STAGING"
-        or release["revoked_at"] is not None
-    ):
-        raise ValueError(
-            "真实评测只允许绑定的未撤销 STAGING release"
+    try:
+        release = validate_release_for_evaluation(
+            conn,
+            release_id,
+            binding["evaluation_target"],
         )
+    except ReleaseEvaluationTargetError as exc:
+        raise ValueError(str(exc)) from exc
     runtime = dict(
         (release["manifest"] or {}).get("runtime_config") or {}
     )
@@ -242,7 +320,7 @@ def _insert_binding_records(
             runtime.get("report_explain_contract_version") or ""
         ).strip()
     ):
-        raise ValueError("目标 STAGING release 的运行时契约不匹配")
+        raise ValueError("目标 release 的运行时契约不匹配")
     contract_version = str(
         runtime["report_explain_contract_version"]
     ).strip()
@@ -252,7 +330,7 @@ def _insert_binding_records(
         )
     except ValueError as exc:
         raise ValueError(
-            "目标 STAGING release 的报告解释契约版本不受支持"
+            "目标 release 的报告解释契约版本不受支持"
         ) from exc
     if dataset.manifest.get("contract_identity") != contract:
         raise ValueError("评测数据集契约与目标 release 不匹配")
@@ -269,7 +347,7 @@ def _insert_binding_records(
         route is None
         or route["route_version"] != contract["model_route_version"]
     ):
-        raise ValueError("目标 STAGING release 缺少匹配的模型路由")
+        raise ValueError("目标 release 缺少匹配的模型路由")
 
     conn.execute(
         """
@@ -309,7 +387,7 @@ def _insert_binding_records(
         (
             binding["principal_id"],
             binding["session_id"],
-            AUTHORIZED_TOKEN_LIMIT,
+            token_limit,
             cost_limit_micro_cny,
         ),
     )
@@ -324,7 +402,7 @@ def _insert_binding_records(
     ).fetchone()
     if (
         budget is None
-        or budget["token_limit"] != AUTHORIZED_TOKEN_LIMIT
+        or budget["token_limit"] != token_limit
         or budget["cost_limit_micro_cny"]
         != cost_limit_micro_cny
     ):
@@ -391,20 +469,55 @@ def _insert_binding_records(
 def _session_usage(
     conn,
     binding: dict[str, Any],
-) -> tuple[int, int]:
+) -> tuple[int, int, int, int]:
     row = conn.execute(
         """
         SELECT
             COUNT(attempt.attempt_id)::bigint AS attempts,
             COALESCE(
                 SUM(
-                    COALESCE(
-                        attempt.cost_micro_cny,
-                        attempt.reserved_cost_micro_cny
-                    )
+                    CASE
+                        WHEN attempt.status = 'PENDING_RECONCILIATION'
+                        THEN attempt.reserved_cost_micro_cny
+                        WHEN attempt.status = 'FAILED_NO_CHARGE'
+                        THEN 0
+                        ELSE COALESCE(
+                            attempt.cost_micro_cny,
+                            attempt.reserved_cost_micro_cny
+                        )
+                    END
                 ),
                 0
-            )::bigint AS cost_micro_cny
+            )::bigint AS cost_micro_cny,
+            COALESCE(
+                SUM(
+                    CASE
+                        WHEN attempt.status = 'PENDING_RECONCILIATION'
+                        THEN attempt.reserved_tokens
+                        WHEN attempt.status = 'FAILED_NO_CHARGE'
+                        THEN 0
+                        ELSE COALESCE(
+                            attempt.input_tokens + attempt.output_tokens,
+                            attempt.reserved_tokens
+                        )
+                    END
+                ),
+                0
+            )::bigint AS tokens,
+            COUNT(*) FILTER (
+                WHERE attempt.status NOT IN (
+                    'SUCCEEDED',
+                    'FAILED_NO_CHARGE'
+                )
+                OR (
+                    attempt.status = 'SUCCEEDED'
+                    AND (
+                        attempt.cost_micro_cny IS NULL
+                        OR attempt.input_tokens IS NULL
+                        OR attempt.output_tokens IS NULL
+                    )
+                )
+            )::bigint AS unknown_usage
         FROM llm_provider_attempt attempt
         JOIN llm_logical_call call
           ON call.logical_call_pk = attempt.logical_call_pk
@@ -419,7 +532,81 @@ def _session_usage(
             binding["release_id"],
         ),
     ).fetchone()
-    return int(row["attempts"]), int(row["cost_micro_cny"])
+    return (
+        int(row["attempts"]),
+        int(row["cost_micro_cny"]),
+        int(row["tokens"]),
+        int(row["unknown_usage"]),
+    )
+
+
+def _assert_evaluation_budget_available(
+    conn,
+    binding: dict[str, Any],
+    *,
+    max_provider_attempts: int,
+    cost_limit_micro_cny: int,
+    token_limit: int,
+) -> tuple[int, int, int, int]:
+    attempts, cost, tokens, unknown_usage = _session_usage(
+        conn,
+        binding,
+    )
+    if unknown_usage:
+        raise RuntimeError("评测存在费用或 token 未知的 provider attempt")
+    if attempts >= max_provider_attempts:
+        raise RuntimeError("provider attempts 已达授权上限")
+    if cost >= cost_limit_micro_cny:
+        raise RuntimeError("provider 费用已达授权上限")
+    if tokens >= token_limit:
+        raise RuntimeError("provider token 已达授权上限")
+    return attempts, cost, tokens, unknown_usage
+
+
+def _assert_evaluation_usage_within_limit(
+    usage: tuple[int, int, int, int],
+    *,
+    max_provider_attempts: int,
+    cost_limit_micro_cny: int,
+    token_limit: int,
+) -> None:
+    attempts, cost, tokens, unknown_usage = usage
+    if unknown_usage:
+        raise RuntimeError("评测存在费用或 token 未知的 provider attempt")
+    if attempts > max_provider_attempts:
+        raise RuntimeError("provider attempts 超过授权上限")
+    if cost > cost_limit_micro_cny:
+        raise RuntimeError("provider 费用超过授权上限")
+    if tokens > token_limit:
+        raise RuntimeError("provider token 超过授权上限")
+
+
+class _BudgetGuardedReportModel:
+    def __init__(
+        self,
+        model: ReportExplanationModel,
+        before_call,
+    ) -> None:
+        self._model = model
+        self._before_call = before_call
+
+    async def plan(self, request):
+        try:
+            self._before_call()
+        except RuntimeError as exc:
+            raise ReportExplainUnavailable(
+                "MODEL_BUDGET_EXHAUSTED"
+            ) from exc
+        return await self._model.plan(request)
+
+    async def answer(self, request):
+        try:
+            self._before_call()
+        except RuntimeError as exc:
+            raise ReportExplainUnavailable(
+                "MODEL_BUDGET_EXHAUSTED"
+            ) from exc
+        return await self._model.answer(request)
 
 
 def _run_ledger_stats(conn, run_id: str) -> tuple[int, int, int]:
@@ -549,6 +736,7 @@ async def _execute_cases(
     llm_gateway: str,
     max_provider_attempts: int,
     cost_limit_micro_cny: int,
+    token_limit: int,
     report_explain_contract_version: str,
     model: ReportExplanationModel | None = None,
     policy_retriever: ReportPolicyRetriever | None = None,
@@ -575,6 +763,16 @@ async def _execute_cases(
                 "无法连接授权评测 LLM Gateway"
             ) from exc
         model = GrpcReportExplanationModel(channel)
+    model = _BudgetGuardedReportModel(
+        model,
+        lambda: _assert_evaluation_budget_available(
+            conn,
+            binding,
+            max_provider_attempts=max_provider_attempts,
+            cost_limit_micro_cny=cost_limit_micro_cny,
+            token_limit=token_limit,
+        ),
+    )
     agent = ReportExplanationAgent(
         model,
         policy_retriever=policy_retriever,
@@ -614,6 +812,7 @@ async def _execute_cases(
                 report_explain_contract_version=(
                     report_explain_contract_version
                 ),
+                effective_mode=case.get("effective_mode"),
             )
             latency_ms = max(
                 1,
@@ -653,11 +852,12 @@ async def _execute_cases(
                 raise RuntimeError(
                     f"{case_id}: {outcome.degradation_reason}"
                 )
-        attempts, cost = _session_usage(conn, binding)
-        if attempts > max_provider_attempts:
-            raise RuntimeError("provider attempts 超过授权上限")
-        if cost > cost_limit_micro_cny:
-            raise RuntimeError("provider 费用超过授权上限")
+            _assert_evaluation_usage_within_limit(
+                _session_usage(conn, binding),
+                max_provider_attempts=max_provider_attempts,
+                cost_limit_micro_cny=cost_limit_micro_cny,
+                token_limit=token_limit,
+            )
         return outcomes
     finally:
         if channel is not None:
@@ -689,16 +889,43 @@ def main(argv: list[str] | None = None) -> int:
         validate_run_limits(
             max_provider_attempts=args.max_provider_attempts,
             cost_limit_micro_cny=args.cost_limit_micro_cny,
+            token_limit=args.token_limit,
+        )
+        evaluation_target = normalize_evaluation_target(
+            args.evaluation_target
         )
         dataset = load_report_explain_eval_dataset(args.dataset)
+        dataset_evaluation_target(dataset, evaluation_target)
         binding = evaluation_binding(
             dataset,
             batch_id=args.batch_id,
+            evaluation_target=evaluation_target,
         )
         if args.print_binding:
             print(
                 json.dumps(
                     binding,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return 0
+        if args.print_gateway_policy:
+            print(
+                json.dumps(
+                    gateway_evaluation_policy(
+                        dataset,
+                        batch_id=args.batch_id,
+                        evaluation_target=evaluation_target,
+                        max_provider_attempts=(
+                            args.max_provider_attempts
+                        ),
+                        cost_limit_micro_cny=(
+                            args.cost_limit_micro_cny
+                        ),
+                        token_limit=args.token_limit,
+                    ),
                     ensure_ascii=False,
                     indent=2,
                     sort_keys=True,
@@ -720,6 +947,7 @@ def main(argv: list[str] | None = None) -> int:
             policy_retriever = PostgresPolicyRetriever(
                 args.dsn,
                 evaluation_release_id=binding["release_id"],
+                evaluation_target=evaluation_target,
                 strict_embedding=True,
             )
             policy_retriever.preflight_evaluation(
@@ -738,6 +966,7 @@ def main(argv: list[str] | None = None) -> int:
                     cost_limit_micro_cny=(
                         args.cost_limit_micro_cny
                     ),
+                    token_limit=args.token_limit,
                 )
             outcomes = asyncio.run(
                 _execute_cases(
@@ -751,17 +980,28 @@ def main(argv: list[str] | None = None) -> int:
                     cost_limit_micro_cny=(
                         args.cost_limit_micro_cny
                     ),
+                    token_limit=args.token_limit,
                     report_explain_contract_version=(
                         contract_version
                     ),
                     policy_retriever=policy_retriever,
                 )
             )
-            attempts, cost = _session_usage(conn, binding)
+            attempts, cost, tokens, unknown_usage = _session_usage(
+                conn,
+                binding,
+            )
+            _assert_evaluation_usage_within_limit(
+                (attempts, cost, tokens, unknown_usage),
+                max_provider_attempts=args.max_provider_attempts,
+                cost_limit_micro_cny=args.cost_limit_micro_cny,
+                token_limit=args.token_limit,
+            )
         _write_outcomes(args.output, outcomes)
         print(
             f"outcomes={len(outcomes)} attempts={attempts} "
-            f"cost_micro_cny={cost} output={args.output}"
+            f"cost_micro_cny={cost} tokens={tokens} "
+            f"output={args.output}"
         )
         return 0
     except PolicyRetrievalError as exc:
