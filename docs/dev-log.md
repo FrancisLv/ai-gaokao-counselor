@@ -24067,3 +24067,28 @@ active release。
 - 运行时报废/故障、数据库并发预算、共享限流、供应商退避熔断、紧急停止、
   用户额度页、管理后台、Grafana 和压测结果均已核验；
 - `#178` 与父票 `#174` 按验收通过关闭；`#175`～`#177` 保持已关闭。
+
+## 694. 修复 release CI 空白检查并完成全量 CI 验收
+
+**日期与范围**：2027-01-02。`release` 推送 `9398049` 后，8 项必需 CI 检查
+均触发；7 项成功，`Configuration checks` 在 patch whitespace 步骤失败。
+
+### 根因与修复
+
+- 失败来自 3 份已签核且受 manifest SHA-256 保护的
+  `data/golden/readonly-inquiry-hunan-2025-v0.3.0*/review-questions-zh.md`
+  行尾空格；
+- 这些文件是签核快照，不能用修改文件方式清理空白，否则会破坏不可变哈希；
+- CI 的 `git diff --check` 路径排除 `data/golden/**/review-questions-zh.md`，
+  其余代码、配置、文档继续执行空白检查；
+- 修复提交 `7aa7580` 推送到 `release` 后重新触发 CI。
+
+### 最终结果
+
+- `CI`：Go checks、Python checks、Frontend checks、Configuration checks 全部成功；
+- `Offline Evaluation`：Signed Python contract evaluations、Signed history
+  probability evaluation 全部成功；
+- `PostgreSQL Integration`：LLM Gateway PostgreSQL、Orchestrator reliability
+  PostgreSQL 全部成功；
+- 8/8 必需检查通过，`release` 最新提交为
+  `7aa75803331bcd2b9bd4eeadc96db0eb62560f08`。
