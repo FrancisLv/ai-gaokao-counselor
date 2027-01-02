@@ -162,6 +162,50 @@ class _CandidateReportModel:
         )
 
 
+class _FactOnlyMajorListModel:
+    """直接专业列表问题返回已绑定事实的纯 FACT 回答。"""
+
+    def __init__(self) -> None:
+        self.plan_requests = []
+        self.answer_requests = []
+
+    async def plan(self, request):
+        self.plan_requests.append(request)
+        if request.round_no > 1:
+            return rea.ReportToolPlan(
+                action="READY_TO_ANSWER"
+            )
+        return rea.ReportToolPlan(
+            action="CALL_TOOL",
+            tool_calls=(
+                rea.ReportToolCall(
+                    name="get_candidate_explanation_bundle",
+                    arguments={
+                        "candidate_ref": "candidate:1001|03",
+                    },
+                ),
+            ),
+        )
+
+    async def answer(self, request):
+        self.answer_requests.append(request)
+        return rea.ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                rea.ReportAnswerBlockDraft(
+                    kind="FACT",
+                    text=(
+                        "[[fact:candidate.1001.03.identity]]"
+                        "包含以下专业："
+                        "[[fact:candidate.1001.03.majors]]。"
+                    ),
+                ),
+            ),
+            limitations=(),
+            suggested_followups=(),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _SeededDurableRun:
     run_id: object
@@ -681,6 +725,33 @@ class DurableReportExplanationTests(
         )
         self.assertEqual(len(model.answer_requests), 0)
         self.assertEqual(len(retriever.queries), 1)
+
+    async def test_direct_major_list_accepts_fact_only_answer(self):
+        seeded = await self._seed_execution()
+        payload = self._parent_payload(seeded.release_id)
+        payload["report"]["sections"][0]["majors"] = [{
+            "major_code": "18",
+            "major_name": "建筑学",
+        }]
+        model = _FactOnlyMajorListModel()
+
+        result = await self._explain(
+            seeded,
+            model,
+            question="中南大学 03专业组包含哪些专业？",
+            parent_payload=payload,
+            effective_mode=(
+                rea.REPORT_EXPLANATION_EFFECTIVE_MODE
+            ),
+        )
+
+        self.assertEqual(result.payload["status"], "ANSWERED")
+        self.assertFalse(result.payload["degraded"])
+        self.assertEqual(
+            result.payload["degradation_reason"],
+            "",
+        )
+        self.assertIn("建筑学", result.payload["answer"])
 
     async def test_mixed_complex_policy_answers_only_policy_part(
         self,

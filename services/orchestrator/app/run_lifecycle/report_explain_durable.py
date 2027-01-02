@@ -2839,6 +2839,13 @@ async def run_durable_report_explanation(
                                             allow_fact_only_policy_answer=(
                                                 False
                                             ),
+                                            allow_fact_only_report_answer=(
+                                                not policy_attempted
+                                                and rea
+                                                ._DIRECT_MAJOR_LIST_QUESTION_PATTERN
+                                                .search(question)
+                                                is not None
+                                            ),
                                             remove_classification_labels=(
                                                 effective_mode
                                                 == rea.MIXED_READONLY_EFFECTIVE_MODE
