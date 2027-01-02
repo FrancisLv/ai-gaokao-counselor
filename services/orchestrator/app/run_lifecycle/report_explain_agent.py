@@ -250,6 +250,7 @@ _POLICY_GENERIC_MAJOR_PREFIXES = (
     "同一",
     "部分",
     "具体",
+    "特殊",
     "目标",
     "上述",
     "以下",
@@ -261,6 +262,21 @@ _POLICY_GENERIC_MAJOR_PREFIXES = (
     "什么",
     "哪些",
     "哪个",
+)
+_POLICY_NON_MAJOR_SCOPE_WORDS = (
+    "但进",
+    "确定",
+    "比较",
+    "依次",
+    "不设",
+    "设有",
+    "设置",
+    "选择",
+    "填报",
+    "申请",
+    "判断",
+    "核验",
+    "审核",
 )
 _POLICY_NAMED_MAJOR_LEADING_PARTICLES = (
     "除了",
@@ -309,6 +325,13 @@ _POLICY_EXCEPTION_STATEMENT_PATTERN = re.compile(
 _POLICY_GENERAL_LANGUAGE_RULE_PATTERN = re.compile(
     r"英语专业只(?:招收|招)英语考生[，,]?\s*"
     r"(?:其它|其他)专业不限考生语种"
+)
+_POLICY_EMBEDDED_PLACEHOLDER_BEFORE_PATTERN = re.compile(
+    r"(?:不得|不能|不可|不低于|不高于|不少于|不超过|"
+    r"低于|高于|超过|达到|控制在|为|是)\s*$"
+)
+_POLICY_EMBEDDED_PLACEHOLDER_AFTER_PATTERN = re.compile(
+    r"^\s*(?:分|[%％]|元|年|名|人|以内|以上|及以下)"
 )
 _POLICY_BLOCK_SENTENCE_SPLIT_PATTERN = re.compile(
     r"(?<=[。！？])\s*|\n+"
@@ -7331,6 +7354,10 @@ def _validate_policy_model_claims(
                 prefix in phrase
                 for prefix in _POLICY_GENERIC_MAJOR_PREFIXES
             )
+            or any(
+                marker in phrase
+                for marker in _POLICY_NON_MAJOR_SCOPE_WORDS
+            )
         ):
             continue
         if any(
@@ -7665,6 +7692,54 @@ def _policy_focused_literal(
     return _strip_policy_model_fact_lead_in(visible)
 
 
+def _policy_embedded_placeholder_value(
+    *,
+    text: str,
+    match: re.Match[str],
+    fact: ReportOverviewFact,
+) -> str:
+    before = text[:match.start()]
+    after = text[match.end():]
+    if not (
+        _POLICY_EMBEDDED_PLACEHOLDER_BEFORE_PATTERN.search(before)
+        and _POLICY_EMBEDDED_PLACEHOLDER_AFTER_PATTERN.match(after)
+    ):
+        return ""
+    before_normalized, _ = (
+        _normalized_fact_binding_text(before)
+    )
+    fact_normalized, offsets = (
+        _normalized_fact_binding_text(fact.text)
+    )
+    if not before_normalized or not fact_normalized:
+        return ""
+    for length in range(
+        len(before_normalized),
+        min(len(before_normalized), 4) - 1,
+        -1,
+    ):
+        suffix = before_normalized[-length:]
+        positions = [
+            index
+            for index in range(
+                len(fact_normalized) - length + 1
+            )
+            if fact_normalized.startswith(
+                suffix,
+                index,
+            )
+        ]
+        if len(positions) != 1:
+            continue
+        normalized_end = positions[0] + length
+        if normalized_end >= len(offsets):
+            return ""
+        tail = fact.text[offsets[normalized_end]:]
+        value = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)", tail)
+        return value.group(1) if value else ""
+    return ""
+
+
 def _bind_report_answer_block(
     block: ReportAnswerBlockDraft,
     *,
@@ -7901,6 +7976,60 @@ def _bind_policy_model_fact_blocks(
         if explicit_policy_ids:
             for fact_id in explicit_policy_ids:
                 assigned.add(fact_id)
+            placeholders = list(
+                _FACT_PLACEHOLDER.finditer(block.text)
+            )
+            inline_values: dict[int, str] = {}
+            if placeholders and all(
+                match.group(1) in policy_fact_map
+                for match in placeholders
+            ):
+                for match in placeholders:
+                    value = (
+                        _policy_embedded_placeholder_value(
+                            text=block.text,
+                            match=match,
+                            fact=policy_fact_map[
+                                match.group(1)
+                            ],
+                        )
+                    )
+                    if not value:
+                        inline_values.clear()
+                        break
+                    inline_values[match.start()] = value
+            if inline_values and len(inline_values) == len(
+                placeholders
+            ):
+                inline_text = block.text
+                for match in reversed(placeholders):
+                    inline_text = (
+                        inline_text[:match.start()]
+                        + inline_values[match.start()]
+                        + inline_text[match.end():]
+                    )
+                inline_text = re.sub(
+                    r"(?<=[\u4e00-\u9fff])\s+(?=[0-9])",
+                    "",
+                    inline_text,
+                )
+                inline_text = re.sub(
+                    r"(?<=[0-9])\s+(?=[\u4e00-\u9fff%％])",
+                    "",
+                    inline_text,
+                )
+                focused = inline_text + silent_refs(
+                    explicit_policy_ids
+                )
+                if focused != block.text:
+                    changed = True
+                blocks.append(
+                    ReportAnswerBlockDraft(
+                        kind=block.kind,
+                        text=focused,
+                    )
+                )
+                continue
             residual_raw = _FACT_PLACEHOLDER.sub(
                 "",
                 block.text,
@@ -11408,11 +11537,9 @@ def _complete_school_wide_policy_payload(
         for block in model_blocks
         if (
             block.get("kind") != "FACT"
-            or not any(
-                fact_id.startswith("policy.evidence.")
-                for fact_id in _string_tuple(
-                    block.get("fact_refs")
-                )
+            or "candidate.policy.identity"
+            in _string_tuple(
+                block.get("fact_refs")
             )
         )
     ]
