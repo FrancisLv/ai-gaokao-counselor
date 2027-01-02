@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.2 |
-| 状态 | 已实施；自动验证与完整压测通过；验收发现的预算静默豁免与直接专业列表降级问题已修复，待最终复验 |
+| 状态 | 已实施；自动验证、完整压测与人工验收通过（Francis，2027-01-02） |
 | 上游 | [PRD v1.3 FR-20/FR-21/FR-22](../prd.md)、[上线与求职路线图 R04](../production-and-agent-career-roadmap.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0127](../adr/0127-hide-internal-degradation-state-from-users.md)、[ADR-0136](../adr/0136-opentelemetry-runtime-observability.md)、[ADR-0138](../adr/0138-layered-budgets-and-runtime-resilience.md)、[ADR-0139](../adr/0139-cny-micro-as-llm-accounting-unit.md) |
 | 关联 | GitHub issue #174、实现票 #175–#178、[LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md)、[Runtime Observability Contract](./runtime-observability.md)、[Security and Retention Contract](./security-retention-contract.md) |
 
@@ -513,41 +513,55 @@ GET  /v1/admin/provider-circuits
 
 ## 12. 验收标准
 
-- [ ] 新账号只获得一次配置化初始免费额度；重复初始化、登录、创建 session 和服务
+- [x] 新账号只获得一次配置化初始免费额度；重复初始化、登录、创建 session 和服务
   重启均不重复赠送；
-- [ ] 同一用户创建多个 session 共享账号额度；不同用户额度隔离；账号仍有可用
+- [x] 同一用户创建多个 session 共享账号额度；不同用户额度隔离；账号仍有可用
   额度时，同一 session 的后续合法调用不受旧 50K token／session 成本记录阻断；
-- [ ] 管理后台可以按账号查询额度、增额并查看流水；重复幂等键不重复增额，同键异体
+- [x] 管理后台可以按账号查询额度、增额并查看流水；重复幂等键不重复增额，同键异体
   返回冲突；
-- [ ] 管理员增额记录操作人、原因、金额、有效期和审计身份；普通员工无权操作；
-- [ ] 账号和全站两层预算在同一事务中预占；任一层不足都不创建 provider attempt；
-- [ ] 并发请求接近账号或全站上限时，原子预占不透支；
-- [ ] 供应商超时或 usage 未知时，账号和全站预占均保持待对账，不自动释放或重试；
-- [ ] 实际费用超过预留时相关层进入 `BUDGET_OVERRUN` 并阻止新调用；
-- [ ] 全站日预算按配置时区跨日，跨日迟到结算仍归属原计费周期；
-- [ ] 达到全站日硬上限或紧急停止开启时，所有新 provider 调用失败关闭；在途
+- [x] 管理员增额记录操作人、原因、金额、有效期和审计身份；普通员工无权操作；
+- [x] 账号和全站两层预算在同一事务中预占；任一层不足都不创建 provider attempt；
+- [x] 并发请求接近账号或全站上限时，原子预占不透支；
+- [x] 供应商超时或 usage 未知时，账号和全站预占均保持待对账，不自动释放或重试；
+- [x] 实际费用超过预留时相关层进入 `BUDGET_OVERRUN` 并阻止新调用；
+- [x] 全站日预算按配置时区跨日，跨日迟到结算仍归属原计费周期；
+- [x] 达到全站日硬上限或紧急停止开启时，所有新 provider 调用失败关闭；在途
   结算、取消、读取和发布不受影响；
-- [ ] 缓存命中不消耗账号或全站额度、不创建 provider attempt；常规额度耗尽和
+- [x] 缓存命中不消耗账号或全站额度、不创建 provider attempt；常规额度耗尽和
   紧急停止后仍可按账号／全站 `BUDGET_OVERRUN`、归属与限流规则回放零成本缓存；
-- [ ] 按 IP、账号和接口类别的共享令牌桶在多 Gateway 实例下生效；Redis 不可用时
+- [x] 按 IP、账号和接口类别的共享令牌桶在多 Gateway 实例下生效；Redis 不可用时
   受保护入口失败关闭；
-- [ ] 登录失败限流不再依赖单进程内存，多个实例不能绕过；
-- [ ] run 队列／活跃执行、SSE 连接和模型在途请求并发限制生效；容量不足返回稳定
+- [x] 登录失败限流不再依赖单进程内存，多个实例不能绕过；
+- [x] run 队列／活跃执行、SSE 连接和模型在途请求并发限制生效；容量不足返回稳定
   `429/503`，不出现 500 或部分建 run；
-- [ ] 瞬时供应商故障执行有界退避、抖动和备用路由；连续故障触发共享熔断，半开
+- [x] 瞬时供应商故障执行有界退避、抖动和备用路由；连续故障触发共享熔断，半开
   探测恢复；
-- [ ] Schema、敏感数据、事实或数字门禁失败不被误计为供应商健康故障；
-- [ ] 用户端显示清晰额度状态和恢复方式，不暴露内部费用计算和原因码；
-- [ ] 管理端可查看全站预算、紧急开关、熔断状态和相关审计；
-- [ ] Prometheus／Grafana 指标、Dashboard 与 PostgreSQL 权威账本一致，标签中无
+- [x] Schema、敏感数据、事实或数字门禁失败不被误计为供应商健康故障；
+- [x] 用户端显示清晰额度状态和恢复方式，不暴露内部费用计算和原因码；
+- [x] 管理端可查看全站预算、紧急开关、熔断状态和相关审计；
+- [x] Prometheus／Grafana 指标、Dashboard 与 PostgreSQL 权威账本一致，标签中无
   用户、IP、session 或 run 身份；
 - [x] 隔离环境完成至少 100 个有效样本的并发压测，覆盖正常、排队、限流、预算拒绝、
   熔断和恢复，报告 P95/P99、错误率、队列和费用；见
   [完整压测报告](../qa/runtime-resilience-load-20270101/report-zh.md)；
-- [ ] 默认 CI 不调用真实付费模型；真实 provider 压力验证必须先获得显式费用授权；
-- [ ] 所有失败路径不绕过现有资格、事实、数字和发布门禁，不保证录取。
-- [ ] session／run 仍记录实际 token 和费用供聚合、展示与排障，但旧
+- [x] 默认 CI 不调用真实付费模型；真实 provider 压力验证必须先获得显式费用授权；
+- [x] 所有失败路径不绕过现有资格、事实、数字和发布门禁，不保证录取。
+- [x] session／run 仍记录实际 token 和费用供聚合、展示与排障，但旧
   `llm_budget_scope` 硬上限不再阻止新调用；历史账本未被删除或追溯改写。
+
+### 12.1 人工验收记录
+
+- 验收结论：**通过**
+- 验收日期：2027-01-02
+- 验收人：Francis
+- 验收环境：active release `rel_vp_aa13c51be91f812b4687276f`
+- 验收请求：一次方案生成、一次政策问答、三次报告解释共 5 个 run 全部成功；
+  4 次 provider attempt 全部成功，0 失败、0 本轮待对账、0 降级
+- 本轮费用 `98,253 CNY_MICRO` 同时进入用户账号额度与全站日预算；全站日上限
+  `10,000,000 CNY_MICRO` 生效，`unlimited_local=false`
+- 限流、预算和运行时闸门拒绝均为 0；provider 在途请求为 0；熔断状态全部
+  `CLOSED`；Grafana Dashboard 与 PostgreSQL 权威账本一致
+- 历史已结算评测费用按验收人决定不追溯改账，不作为本次验收阻塞项
 
 ## 13. 实施拆分
 

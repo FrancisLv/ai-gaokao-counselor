@@ -24034,3 +24034,36 @@ launchd 重启全部六个业务服务：
   90555；
 - 新 LLM Gateway 运行时返回 `unlimited_local=false`，全站上限
   `10000000 CNY_MICRO` 生效，紧急停止保持关闭。
+
+## 693. 运行时韧性、用户额度与费用保护正式验收通过
+
+**日期与范围**：2027-01-02。验收人 Francis 确认“运行时韧性、用户额度与费用
+保护”需求验收通过。本轮只记录验收结论并关闭事项，不修改运行代码、历史账本或
+active release。
+
+### 验收证据
+
+- 自动验证：`make check`、`make py-check py-test`、`go test ./... -count=1`
+  全量通过；PostgreSQL Durable 报告解释与政策问答 30 项通过；
+- 并发压测：隔离 PostgreSQL + miniredis + fake provider，9 个场景、403 个请求、
+  0 个意外失败；证据见
+  `docs/qa/runtime-resilience-load-20270101/report-zh.md`；
+- 验收修复：`17f5d7e` 全站预算缺失配置 fail-closed；`8ab46e9` / `fbc8877`
+  普通与 Durable 路径允许直接专业列表的纯 `FACT` 回答；
+- 最终真实触发链路：方案生成、政策问答和三次报告解释共 5 个 run 全部成功；
+  4 次 provider attempts 全部成功，0 失败、0 本轮待对账、0 降级；本轮费用
+  `98,253 CNY_MICRO` 同时进入用户账号与全站日预算；
+- active release `rel_vp_aa13c51be91f812b4687276f`，全站日上限
+  `10,000,000 CNY_MICRO`，`unlimited_local=false`，
+  `stop_new_model_calls=false`；
+- 两个 provider/model 熔断器均为 `CLOSED`，在途请求 0，本轮 Gateway 限流、
+  预算拒绝和运行时闸门拒绝均为 0；
+- Grafana 健康，Dashboard `AI 运行时可靠性与可观测性` 共 26 个面板，数值与
+  PostgreSQL 权威账本一致；
+- 历史已结算评测费用按 Francis 决定不追溯改账，不作为本次验收阻塞项。
+
+### 收口
+
+- 运行时报废/故障、数据库并发预算、共享限流、供应商退避熔断、紧急停止、
+  用户额度页、管理后台、Grafana 和压测结果均已核验；
+- `#178` 与父票 `#174` 按验收通过关闭；`#175`～`#177` 保持已关闭。

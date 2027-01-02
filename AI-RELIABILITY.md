@@ -12,10 +12,17 @@
 - CI 契约：[docs/specs/ci-and-reliability-evidence.md](docs/specs/ci-and-reliability-evidence.md)
 - 实施与验收历史：[docs/dev-log.md](docs/dev-log.md)
 
-当前验收状态：**正式验收通过**。验收人为 Francis，验收日期为 2026-12-31；
-实现经 PR #173 合并到 `release`，合并提交为
-`2abe159c8672194abf8082fad2f4485041ff1681`。合并前后共 8 个必需 GitHub
-checks 均已在 GitHub-hosted runner 通过。
+当前验收状态：
+
+- **运行时可观测性：正式验收通过**。验收人为 Francis，验收日期为 2026-12-31；
+  实现经 PR #173 合并到 `release`，合并提交为
+  `2abe159c8672194abf8082fad2f4485041ff1681`。合并前后共 8 个必需 GitHub
+  checks 均已在 GitHub-hosted runner 通过。
+- **运行时韧性、用户额度与费用保护：正式验收通过**。验收人为 Francis，
+  验收日期为 2027-01-02；活跃环境为
+  `rel_vp_aa13c51be91f812b4687276f`。完整压测、普通与 Durable 回归、真实
+  模型调用、账号额度与全站日预算一致性、限流／熔断／紧急停止和 Grafana
+  数据均通过验收。
 
 ## 1. 核心可靠性不变量
 
