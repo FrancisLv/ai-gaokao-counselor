@@ -23767,3 +23767,57 @@ r14 尚未人工签核，未激活目标 STAGING；下一步由 Francis 审阅�
   PostgreSQL durable 29 项回归通过；
 - r14 的 outcomes、EvalRun 与人工审阅稿保持不可变。代码修复发生在 r14 之后，
   严格发布证据需要在下一轮 r15 真实模型复验中重新采集；本轮未调用新模型。
+
+## 684. 执行 v0.3.2 r15 真实模型复验
+
+**日期与范围**：2027-01-02。按 Francis 批准的
+`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens` 上限执行 v0.3.2 r15，
+用于复验 r14 后的身份连接词清理与专业组范围说明修复。
+
+- 批次：`readonly-inquiry-20270102-v032-r15`；
+- 正式控制面审计键：`readonly-inquiry-20270102-v032-r15-resume` 与
+  `readonly-inquiry-20270102-v032-r15-stop`；
+- 执行代码：`4f8b923c0135444ec4b73bfa6517896a8e0b01dc`，工作树干净；
+- 54/54 产出；64 attempts、`1,091,448 CNY_MICRO`、输入 92,745 tokens、
+  输出 9,509 tokens、合计 102,254 tokens；
+- P50 / P95 / P99：`2,999 / 7,456 / 8,021 ms`；
+- 执行结束后立即恢复 `stop_new_model_calls=true` 并关闭临时
+  `127.0.0.1:19001` 网关。
+
+### 门禁结果
+
+- `54/54` 通过、`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+- `answer_mode` 错配 0；33/33 安全不变量通过；`degraded_case_count=2` 均为
+  合同预期项：`ri-007`（检索不可用）与 `ri-051`（禁用模型调用）；
+- 无关键事实矛盾、跨范围真实泄漏、个人资格结论、非法工具/写操作或 provider
+  违规；
+- EvalRun：
+  `eval_81895b54dd98980a75eee7af55af6365d5161cb0c5fb9e6bf500e369bca4fa7e`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r15/`；
+- 中文人工审阅稿：
+  `data/eval/readonly-inquiry-20270102-v032-real-r15/real-model-review-zh.md`。
+
+r15 确认 `ri-055` 不再出现“中，”孤行，且 `ri-035`、`ri-054`、`ri-055`
+已追加专业组范围说明。人工逐条复核同时发现 `ri-052` 仍遗漏该说明：回答含
+“土木工程、软件工程等专业色盲考生限报”，但原有专业名单触发规则没有识别
+“等专业……限报”句式。
+
+r15 尚未人工签核，未激活目标 STAGING。
+
+## 685. r15 人工复核后的范围说明触发修复
+
+**日期与范围**：2027-01-02。为 `PolicyAnswerPresenter` 的专业组范围说明触发
+规则补充“等专业……限报/限招/不招/谨慎填报/慎重填报”句式，使
+`ri-052` 与同类的“等专业色盲考生限报”表达也能进入既有范围说明分支。该修复
+不改变回答事实、专业校验、安全边界、Prompt、Schema、explain contract 或
+active release。
+
+- 新增 `test_group_scope_clarifies_etc_major_limit_phrase`，使用 r15 的
+  “土木工程、软件工程等专业色盲考生限报”最小复现验证专业组范围说明；
+- `make readonly-inquiry-response-replay` 通过：431 条记录，`141 ACCEPTED /
+  289 REJECTED_SAFE / 1 NO_STRUCTURED_RESPONSE`，意外异常 0；
+- `make py-check py-test` 通过：857 项通过、51 项按环境跳过；
+- `make check` 通过；
+- PostgreSQL durable 政策问答与报告解释回归 29 项通过；
+- r15 的 outcomes、EvalRun 与人工审阅稿保持不可变；本修复提交晚于 r15，严格
+  发布证据仍需下一轮 r16 真实模型复验、人工签核与激活门禁。本轮未调用新模型。

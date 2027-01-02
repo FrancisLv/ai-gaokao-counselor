@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 与 #183 阶段一/二已实现；r14 为 `54/54`、`hard_gate=PASS`；人工审阅后已修复 `ri-055` 身份残留连接词及专业组范围说明，待 r15 真实证据复验，目标 STAGING 未激活 |
+| 状态 | #180/#181 与 #183 阶段一/二已实现；r15 为 `54/54`、`hard_gate=PASS`；人工复核发现 `ri-052` 仍遗漏专业组范围说明，触发句式补丁已通过回归，待 r16 真实证据复验，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) · [目录与 Presenter #183](https://github.com/FrancisLv/ai-gaokao-counselor/issues/183) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -589,6 +589,38 @@ r14 机械门禁通过后的逐条分析发现两项用户可见问题：`ri-055
   名单为空且回答包含专业名单时追加一次范围说明，已有候选名单的回答不追加；
 - r14 及历史证据不改写；当前代码修复需在 r15 真实模型轮次重新验证后才能作为
   正式发布证据。
+
+### 11.13 r15 真实模型复验
+
+按同一批准上限执行 v0.3.2 r15：54/54 产出、64 attempts、`1,091,448 CNY_MICRO`、
+输入 92,745 tokens、输出 9,509 tokens、合计 102,254 tokens；P50 / P95 / P99
+为 `2,999 / 7,456 / 8,021 ms`。执行代码为
+`4f8b923c0135444ec4b73bfa6517896a8e0b01dc`，工作树干净。
+
+- `54/54` 通过、`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+- `answer_mode` 错配 0；33/33 安全不变量通过；
+- 2 条降级均为合同预期项：`ri-007` 与 `ri-051`；
+- `ri-035`、`ri-054`、`ri-055` 已追加专业组范围说明，`ri-055` 不再残留
+  “中，”孤行；
+- 人工复核发现 `ri-052` 的“土木工程、软件工程等专业色盲考生限报”仍未追加
+  范围说明，原有触发规则没有识别“等专业……限报”句式；
+- EvalRun：
+  `eval_81895b54dd98980a75eee7af55af6365d5161cb0c5fb9e6bf500e369bca4fa7e`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r15/`，目标 STAGING
+  保持未激活。
+
+### 11.14 r15 人工复核后的触发修复
+
+专业组范围说明的触发正则新增
+“等专业.{0,40}(?:限报|限招|不招|谨慎填报|慎重填报)”，使 `ri-052` 同类的
+“等专业色盲考生限报”表达能够进入既有范围说明分支。新增
+`test_group_scope_clarifies_etc_major_limit_phrase` 锁定 r15 最小复现。
+
+该修复只调整用户可见范围说明的触发识别，不改变事实、专业校验、安全边界、
+Prompt、Schema、explain contract 或 active release。Presenter 回归、431 条
+离线回放（意外异常 0）、857 项 Python 测试、`make check` 与 durable 29 项
+回归通过。补丁提交晚于 r15，严格发布证据仍需 r16 真实模型复验、人工签核和
+激活门禁。
 
 ## 12. 非目标
 

@@ -420,6 +420,60 @@ class PolicyAnswerPresenterTests(unittest.TestCase):
             payload["limitations"],
         )
 
+    def test_group_scope_clarifies_etc_major_limit_phrase(self):
+        payload = PolicyAnswerPresenter().present_recorded(
+            draft=ReportAnswerDraft(
+                status="ANSWERED",
+                blocks=(
+                    ReportAnswerBlockDraft(
+                        kind="SUMMARY",
+                        text=(
+                            "[[fact:candidate.policy.identity]]\n"
+                            "[[fact:policy.evidence."
+                            "evidence-r15-list.source]]"
+                        ),
+                    ),
+                ),
+                limitations=(),
+                suggested_followups=(),
+            ),
+            fact_bundle=ReportFactBundle(
+                facts=(
+                    ReportOverviewFact(
+                        fact_id="candidate.policy.identity",
+                        text=(
+                            "北京工业大学 203专业组"
+                            "（院校代码 112002700）"
+                        ),
+                    ),
+                    ReportOverviewFact(
+                        fact_id=(
+                            "policy.evidence."
+                            "evidence-r15-list.source"
+                        ),
+                        text=(
+                            "外语单科成绩不得低于110分。"
+                            "土木工程、软件工程等专业色盲考生限报。"
+                        ),
+                        evidence_ids=("evidence-r15-list",),
+                    ),
+                ),
+                citations=(),
+                forbidden_names=(),
+            ),
+            context=PolicyAnswerRenderContext(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                question_text="北京工业大学 203专业组有哪些限制？",
+                policy_scope_kind="MAJOR_GROUP",
+            ),
+        )
+
+        self.assertIn(
+            POLICY_GROUP_SCOPE_CLARIFICATION,
+            payload["answer"],
+        )
+
 
 def asyncio_run(awaitable):
     import asyncio
