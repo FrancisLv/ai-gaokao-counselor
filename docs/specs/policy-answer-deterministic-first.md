@@ -3,8 +3,8 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r12 为 52/54，两条专业谓词范围误判已由 `71b422f` 修复；离线矩阵与 9 个合成变体无意外异常；待确认 r13 复验预算，目标 STAGING 未激活 |
-| GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
+| 状态 | #180/#181 与 #183 阶段一/二已实现；专业范围由权威目录与结构化名单校验，`PolicyAnswerPresenter` 统一政策回答呈现；r1～r12 离线矩阵与 12 个合成变体无意外异常；r13 预算已批准，待真实模型复验，目标 STAGING 未激活 |
+| GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) · [目录与 Presenter #183](https://github.com/FrancisLv/ai-gaokao-counselor/issues/183) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
 
@@ -508,6 +508,32 @@ r12 两条失败都不是模型增加证据外专业，而是范围校验把语�
 不能报、识别不全、色盲色弱、体检、语种、单科成绩”等明确非专业谓词/条件词；
 真实证据外专业名仍会失败关闭。回放矩阵新增两个对应变体，r12 两条原始响应
 回放均为 `ACCEPTED`。r12 证据不可变，下一步需确认 r13 预算并重跑完整 54 条。
+
+### 11.9 权威专业目录与统一 Presenter 收口
+
+`#183` 的阶段一与阶段二以 2025 年完整专业目录替代自然语言黑名单，并把政策回答
+呈现职责收敛到单一深模块：
+
+- `MajorCatalog` 提供年度不可变快照；`PostgresMajorCatalog` 只接受
+  `coverage_status=COMPLETE` 且 `is_sealed=true` 的目录，验收库
+  `cn-undergraduate-2025-full-v1` 返回 845 个专业；离线回放通过
+  `StaticMajorCatalog` 注入同一快照；
+- `PolicyScopeValidator` 对回答中的“X专业”做目录最长后缀识别，并对
+  “专业如下：…”“限报专业包括：…”“不招…专业：…”及“A、B、C等专业”逐项
+  核对绑定原文；内联谓词只作为名单引导语剥离，不会把“色盲考生限报”当成专业名，
+  也不会放过追加的证据外名单项；
+- `PolicyAnswerPresenter` 成为政策回答绑定、数字修复、身份首行、来源关联、去重、
+  标点、标准 boundary、专业范围与安全门禁的唯一入口；普通与 Durable 的
+  `PolicyAnswerAgent`、以及普通与 Durable 的 `ReportExplanationAgent` 混合政策
+  子回答均通过该 Interface；
+- 专业目录不可用时，模型增强政策回答在调用回答模型前回退到确定性政策证据；
+  确定性直答路径不依赖目录；
+- 报告解释的 Planner、四个只读工具、工具上限、checkpoint 与中断恢复保持不变。
+
+离线矩阵升级为 `v032-r1-r12`：保留原 r1～r11 文件与哈希不变，新增 r12 的 33 次
+回答调用，并将 845 条目录 fixture 与专业谓词、目录外专业、名单注入、目录不可用
+场景纳入回放。r12 `ri-052`、`ri-055` 原始回答均为 `ACCEPTED`；目录外“动画专业”
+与名单追加“量子魔法”均安全拒绝，目录不可用变体走确定性回退。
 
 ## 12. 非目标
 

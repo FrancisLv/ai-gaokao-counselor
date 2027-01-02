@@ -83,6 +83,54 @@ class PolicyAnswerPresenter:
             major_catalog=context.major_catalog,
         )
 
+    def present_recorded(
+        self,
+        *,
+        draft: ReportAnswerDraft,
+        fact_bundle: ReportFactBundle | None,
+        context: PolicyAnswerRenderContext,
+    ) -> dict[str, Any]:
+        """离线重放单条已录响应；只做确定性绑定修复，不重问模型。"""
+        from app.run_lifecycle.report_explain_agent import (
+            _bind_policy_model_fact_blocks,
+            _bind_report_answer_fact_references,
+            ReportExplainRejected,
+        )
+
+        try:
+            return self.present(
+                draft=draft,
+                fact_bundle=fact_bundle,
+                context=context,
+            )
+        except ReportExplainRejected as exc:
+            if exc.reason != "MODEL_OUTPUT_CONTAINS_DIGITS":
+                raise
+
+        policy_prepared = _bind_policy_model_fact_blocks(
+            draft=draft,
+            fact_bundle=fact_bundle,
+        )
+        try:
+            return self.present(
+                draft=policy_prepared,
+                fact_bundle=fact_bundle,
+                context=context,
+            )
+        except ReportExplainRejected as exc:
+            if exc.reason != "MODEL_OUTPUT_CONTAINS_DIGITS":
+                raise
+
+        repaired = _bind_report_answer_fact_references(
+            draft=policy_prepared,
+            fact_bundle=fact_bundle,
+        )
+        return self.present(
+            draft=repaired,
+            fact_bundle=fact_bundle,
+            context=context,
+        )
+
     async def answer(
         self,
         *,

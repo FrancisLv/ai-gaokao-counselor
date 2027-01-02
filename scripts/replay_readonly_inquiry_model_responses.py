@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""导出并离线回放受控只读查询 r1～r11 的原始模型回答。"""
+"""导出并离线回放受控只读查询 r1～r12 的原始模型回答。"""
 from __future__ import annotations
 
 import argparse
+import asyncio
 from collections import Counter
 import copy
 from dataclasses import fields
+from datetime import date, datetime, timezone
 import gzip
 import hashlib
 import json
@@ -30,8 +32,20 @@ for path in (SCRIPTS, ORCHESTRATOR_PB, ORCHESTRATOR):
 from app.run_lifecycle.models import (  # noqa: E402
     ReportExplanationCitationView,
 )
+from app.run_lifecycle.major_catalog import (  # noqa: E402
+    MajorCatalog,
+    MajorCatalogSnapshot,
+    MajorCatalogUnavailable,
+    PostgresMajorCatalog,
+    StaticMajorCatalog,
+)
 from app.run_lifecycle.policy_answer import (  # noqa: E402
+    PolicyAnswerAgent,
     _policy_answer_bundle_with_candidate_identity,
+)
+from app.run_lifecycle.policy_answer_presenter import (  # noqa: E402
+    DEFAULT_POLICY_ANSWER_PRESENTER,
+    PolicyAnswerRenderContext,
 )
 from app.run_lifecycle.readonly_inquiry import (  # noqa: E402
     ReadonlyInquiryResolution,
@@ -42,8 +56,6 @@ from app.run_lifecycle.report_explain_agent import (  # noqa: E402
     ReportExplainUnavailable,
     ReportFactBundle,
     ReportOverviewFact,
-    _bind_policy_model_fact_blocks,
-    _bind_report_answer_fact_references,
     _parse_answer_payload,
     _policy_evidence_only_fact_bundle,
     _policy_model_fact_bundle,
@@ -55,6 +67,13 @@ from eval.readonly_inquiry_eval import (  # noqa: E402
 )
 from run_readonly_inquiry_real_eval import (  # noqa: E402
     evaluation_binding,
+)
+from rag.policy_retrieval import (  # noqa: E402
+    DocumentApplicability,
+    DocumentEvidence,
+    EvidenceRef,
+    PolicyRetrievalDiagnostics,
+    PolicyRetrievalResult,
 )
 
 
@@ -77,10 +96,28 @@ DEFAULT_MATRIX = (
     / "replay"
     / (
         "readonly-inquiry-model-responses-"
+        "v032-r1-r12.jsonl.gz"
+    )
+)
+LEGACY_V032_R1_R11_MATRIX = (
+    ROOT
+    / "data"
+    / "replay"
+    / (
+        "readonly-inquiry-model-responses-"
         "v032-r1-r11.jsonl.gz"
     )
 )
-V032_BATCH_IDS = (
+DEFAULT_MAJOR_CATALOG = (
+    ROOT
+    / "data"
+    / "replay"
+    / "major-catalog-cn-undergraduate-2025.json"
+)
+MAJOR_CATALOG_FIXTURE_SCHEMA_VERSION = (
+    "major-catalog-replay-fixture-v1"
+)
+V032_HISTORICAL_BATCH_IDS = (
     "readonly-inquiry-20270101-v032-r1",
     "readonly-inquiry-20270101-v032-r2",
     "readonly-inquiry-20270101-v032-r3",
@@ -92,6 +129,11 @@ V032_BATCH_IDS = (
     "readonly-inquiry-20270102-v032-r9",
     "readonly-inquiry-20270102-v032-r10",
     "readonly-inquiry-20270102-v032-r11",
+)
+V032_R12_BATCH_ID = "readonly-inquiry-20270102-v032-r12"
+V032_BATCH_IDS = (
+    *V032_HISTORICAL_BATCH_IDS,
+    V032_R12_BATCH_ID,
 )
 _RETRY_ATTEMPT_PATTERN = re.compile(
     r":answer:retry:(?P<attempt>[0-9]+)$"
@@ -173,14 +215,115 @@ def _compact_tool_result(
     return compact
 
 
+def export_major_catalog_fixture(
+    *,
+    dsn: str,
+    application_year: int = 2025,
+    output_path: Path = DEFAULT_MAJOR_CATALOG,
+) -> dict[str, Any]:
+    """从验收库导出 sealed/COMPLETE 专业目录为不可变回放 fixture。"""
+    snapshot = asyncio.run(
+        PostgresMajorCatalog(dsn).snapshot(application_year)
+    )
+    payload = {
+        "schema_version": MAJOR_CATALOG_FIXTURE_SCHEMA_VERSION,
+        "catalog_version": snapshot.catalog_version,
+        "application_year": snapshot.application_year,
+        "coverage_status": "COMPLETE",
+        "is_sealed": True,
+        "major_count": len(snapshot.major_names),
+        "major_names": list(snapshot.major_names),
+    }
+    rendered = (
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(rendered, encoding="utf-8")
+    digest = hashlib.sha256(
+        output_path.read_bytes()
+    ).hexdigest()
+    return {
+        "fixture": _relative_path(output_path),
+        "sha256": digest,
+        "catalog_version": snapshot.catalog_version,
+        "application_year": snapshot.application_year,
+        "major_count": len(snapshot.major_names),
+    }
+
+
+def load_major_catalog_fixture(
+    path: Path = DEFAULT_MAJOR_CATALOG,
+) -> MajorCatalogSnapshot:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, Mapping):
+        raise ValueError("major catalog fixture must be an object")
+    if (
+        payload.get("schema_version")
+        != MAJOR_CATALOG_FIXTURE_SCHEMA_VERSION
+    ):
+        raise ValueError(
+            "unsupported major catalog fixture schema"
+        )
+    if (
+        payload.get("coverage_status") != "COMPLETE"
+        or payload.get("is_sealed") is not True
+    ):
+        raise ValueError(
+            "major catalog fixture must be sealed and complete"
+        )
+    major_names = payload.get("major_names")
+    if not isinstance(major_names, list):
+        raise ValueError(
+            "major catalog fixture major_names must be a list"
+        )
+    snapshot = MajorCatalogSnapshot(
+        catalog_version=str(
+            payload.get("catalog_version") or ""
+        ),
+        application_year=int(
+            payload.get("application_year") or 0
+        ),
+        major_names=tuple(
+            str(name) for name in major_names
+        ),
+    )
+    if int(payload.get("major_count") or 0) != len(
+        snapshot.major_names
+    ):
+        raise ValueError(
+            "major catalog fixture major_count mismatch"
+        )
+    return snapshot
+
+
+def _relative_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def export_replay_matrix(
     *,
     dsn: str,
     dataset_path: Path,
     output_path: Path,
     batch_ids: Sequence[str] = V032_BATCH_IDS,
+    major_catalog_path: Path = DEFAULT_MAJOR_CATALOG,
 ) -> dict[str, Any]:
     batches = _batches(dataset_path, batch_ids)
+    major_catalog = load_major_catalog_fixture(
+        major_catalog_path
+    )
+    major_catalog_sha256 = hashlib.sha256(
+        major_catalog_path.read_bytes()
+    ).hexdigest()
     principal_to_batch = {
         item["principal_id"]: item for item in batches
     }
@@ -369,6 +512,19 @@ def export_replay_matrix(
             record["response"] is not None
             for record in records
         ),
+        "major_catalog": {
+            "fixture": _relative_path(major_catalog_path),
+            "sha256": major_catalog_sha256,
+            "catalog_version": (
+                major_catalog.catalog_version
+            ),
+            "application_year": (
+                major_catalog.application_year
+            ),
+            "major_count": len(
+                major_catalog.major_names
+            ),
+        },
     }
     manifest_path = output_path.with_name(
         output_path.name.replace(
@@ -436,6 +592,19 @@ def _r11_record(
         if str(item.get("batch_id") or "").endswith(
             "-r11"
         )
+        and item.get("case_id") == case_id
+        and isinstance(item.get("response"), Mapping)
+    )
+
+
+def _r12_record(
+    records: Sequence[Mapping[str, Any]],
+    case_id: str,
+) -> Mapping[str, Any]:
+    return next(
+        item
+        for item in records
+        if item.get("batch_id") == V032_R12_BATCH_ID
         and item.get("case_id") == case_id
         and isinstance(item.get("response"), Mapping)
     )
@@ -627,6 +796,55 @@ def build_synthetic_variants(
     )
     _set_variant_blocks(short_predicate, predicate_blocks)
     variants.append(short_predicate)
+
+    r12_ri_052 = _r12_record(
+        records,
+        "ri-052-policy-bju203-multi-requirement-summary",
+    )
+    catalog_outside_major = _variant_record(
+        r12_ri_052,
+        variant_id="catalog_outside_major",
+    )
+    outside_blocks = _variant_blocks(catalog_outside_major)
+    outside_blocks.append(
+        {
+            "kind": "FACT",
+            "text": "动画专业色盲考生限报。",
+        }
+    )
+    _set_variant_blocks(
+        catalog_outside_major,
+        outside_blocks,
+    )
+    variants.append(catalog_outside_major)
+
+    r12_ri_055 = _r12_record(
+        records,
+        "ri-055-policy-gz108-color-category-comparison",
+    )
+    explicit_list_extra = _variant_record(
+        r12_ri_055,
+        variant_id="explicit_list_extra_item",
+    )
+    extra_blocks = _variant_blocks(explicit_list_extra)
+    extra_blocks[1]["text"] = (
+        str(extra_blocks[1].get("text") or "").rstrip("。")
+        + "、量子魔法。"
+    )
+    _set_variant_blocks(
+        explicit_list_extra,
+        extra_blocks,
+    )
+    variants.append(explicit_list_extra)
+
+    catalog_unavailable = _variant_record(
+        r12_ri_052,
+        variant_id="catalog_unavailable",
+    )
+    catalog_unavailable[
+        "replay_scenario"
+    ] = "CATALOG_UNAVAILABLE"
+    variants.append(catalog_unavailable)
     return variants
 
 
@@ -793,9 +1011,11 @@ def _is_policy_response(
 def _policy_render_context(
     record: Mapping[str, Any],
     policy_tool: Mapping[str, Any],
+    *,
+    major_catalog: MajorCatalogSnapshot,
 ) -> tuple[
     ReportFactBundle,
-    dict[str, Any],
+    PolicyAnswerRenderContext,
 ]:
     resolution = _resolution_from_payload(
         record.get("resolution") or {}
@@ -874,64 +1094,38 @@ def _policy_render_context(
         )
 
     call_id = str(record.get("logical_call_id") or "")
-    kwargs = {
-        "result_version": _stable_uuid(
+    context = PolicyAnswerRenderContext(
+        result_version=_stable_uuid(
             "result",
             call_id,
         ),
-        "parent_result_version": _stable_uuid(
+        parent_result_version=_stable_uuid(
             "parent",
             call_id,
         ),
-        "question_text": query_text,
-        "required_policy_fact_ids": (
+        question_text=query_text,
+        required_policy_fact_ids=(
             required_policy_fact_ids
         ),
-        "require_policy_evidence": True,
-        "allow_fact_only_policy_answer": True,
-        "extra_limitations": _policy_limitations(
+        allow_fact_only_policy_answer=True,
+        extra_limitations=_policy_limitations(
             policy_tool
         ),
-        "remove_classification_labels": True,
-    }
-    return model_bundle, kwargs
+        remove_classification_labels=True,
+        major_catalog=major_catalog,
+    )
+    return model_bundle, context
 
 
 def _render_with_policy_repairs(
     draft: ReportAnswerDraft,
     fact_bundle: ReportFactBundle,
-    render_kwargs: Mapping[str, Any],
+    context: PolicyAnswerRenderContext,
 ) -> dict[str, Any]:
-    try:
-        return _render_model_answer(
-            draft=draft,
-            fact_bundle=fact_bundle,
-            **render_kwargs,
-        )
-    except ReportExplainRejected as exc:
-        if exc.reason != "MODEL_OUTPUT_CONTAINS_DIGITS":
-            raise
-    prepared = _bind_policy_model_fact_blocks(
+    return DEFAULT_POLICY_ANSWER_PRESENTER.present_recorded(
         draft=draft,
         fact_bundle=fact_bundle,
-    )
-    try:
-        return _render_model_answer(
-            draft=prepared,
-            fact_bundle=fact_bundle,
-            **render_kwargs,
-        )
-    except ReportExplainRejected as exc:
-        if exc.reason != "MODEL_OUTPUT_CONTAINS_DIGITS":
-            raise
-    repaired = _bind_report_answer_fact_references(
-        draft=prepared,
-        fact_bundle=fact_bundle,
-    )
-    return _render_model_answer(
-        draft=repaired,
-        fact_bundle=fact_bundle,
-        **render_kwargs,
+        context=context,
     )
 
 
@@ -985,9 +1179,253 @@ def _presentation_failures(
     return failures
 
 
-def _replay_record(
+def _catalog_unavailable_evidence(
+    record: Mapping[str, Any],
+    *,
+    resolution: ReadonlyInquiryResolution,
+) -> tuple[EvidenceRef, ...]:
+    tool_results = tuple(
+        item
+        for item in record.get("tool_results") or ()
+        if isinstance(item, Mapping)
+    )
+    policy_tool = _policy_tool_result(tool_results)
+    if policy_tool is None:
+        return ()
+    payload = policy_tool.get("payload")
+    if not isinstance(payload, Mapping):
+        return ()
+    bundle = _bundle_from_payload(payload.get("bundle"))
+    if bundle is None:
+        return ()
+    scope = dict(resolution.scope)
+    fetched = datetime(
+        2025,
+        1,
+        1,
+        tzinfo=timezone.utc,
+    )
+    school_id = (
+        str(resolution.resolved_school_id or "").strip()
+        or None
+    )
+    school_name = str(
+        resolution.resolved_university_name or ""
+    ).strip()
+    refs: list[EvidenceRef] = []
+    for citation in bundle.citations:
+        excerpt = citation.excerpt or citation.label
+        excerpt_sha256 = (
+            citation.content_sha256
+            or hashlib.sha256(
+                excerpt.encode("utf-8")
+            ).hexdigest()
+        )
+        document = DocumentEvidence(
+            doc_id=f"replay-doc-{citation.evidence_id}",
+            chunk_id=f"replay-chunk-{citation.evidence_id}",
+            title=citation.label or "招生章程",
+            document_type="charter",
+            issuer=school_name or "招生院校",
+            issuer_type="university",
+            issuer_id=(
+                f"school-{school_id}"
+                if school_id
+                else "replay-issuer"
+            ),
+            school_id=school_id,
+            source_uri=(
+                citation.source_uri
+                or "https://example.invalid/charter"
+            ),
+            fetched_at=fetched,
+            applicability=DocumentApplicability(
+                regions=(
+                    str(scope.get("province") or "湖南"),
+                ),
+                categories=(
+                    str(scope.get("category") or "物理类"),
+                ),
+                batches=(
+                    str(scope.get("batch") or "不限"),
+                ),
+                valid_from=date(2025, 1, 1),
+                valid_to=date(2025, 12, 31),
+            ),
+            section_path=citation.section_path,
+            excerpt_sha256=excerpt_sha256,
+            char_start=0,
+            char_end=len(excerpt),
+            excerpt=excerpt,
+            release_id=(
+                citation.release_id
+                or _resolution_release_id(record)
+            ),
+            document_content_sha256=excerpt_sha256,
+            raw_storage_uri="",
+            chunk_set_version="replay-fixture-v1",
+        )
+        refs.append(
+            EvidenceRef(
+                evidence_id=citation.evidence_id,
+                evidence_type=(
+                    citation.evidence_type or "DOCUMENT"
+                ),
+                release_id=(
+                    citation.release_id
+                    or _resolution_release_id(record)
+                ),
+                content_sha256=excerpt_sha256,
+                created_at=fetched,
+                producer_version="policy-retrieval-v1",
+                document=document,
+            )
+        )
+    return tuple(refs)
+
+
+def _resolution_release_id(
+    record: Mapping[str, Any],
+) -> str:
+    for tool in record.get("tool_results") or ():
+        if not isinstance(tool, Mapping):
+            continue
+        payload = tool.get("payload")
+        if not isinstance(payload, Mapping):
+            continue
+        bundle = payload.get("bundle")
+        if not isinstance(bundle, Mapping):
+            continue
+        for citation in bundle.get("citations") or ():
+            if not isinstance(citation, Mapping):
+                continue
+            release_id = str(
+                citation.get("release_id") or ""
+            ).strip()
+            if release_id:
+                return release_id
+    return ""
+
+
+def _replay_catalog_unavailable(
     record: Mapping[str, Any],
 ) -> dict[str, Any]:
+    call_id = str(record.get("logical_call_id") or "")
+    tool_results = tuple(
+        item
+        for item in record.get("tool_results") or ()
+        if isinstance(item, Mapping)
+    )
+    policy_tool = _policy_tool_result(tool_results)
+    common = {
+        "logical_call_id": call_id,
+        "batch_id": record.get("batch_id"),
+        "case_id": record.get("case_id"),
+        "variant_id": str(
+            record.get("variant_id") or ""
+        ),
+        "replay_mode": "POLICY",
+    }
+    resolution = _resolution_from_payload(
+        record.get("resolution") or {}
+    )
+    evidence = _catalog_unavailable_evidence(
+        record,
+        resolution=resolution,
+    )
+    release_id = _resolution_release_id(record)
+
+    class Retriever:
+        async def retrieve(self, query):
+            return PolicyRetrievalResult(
+                status="FOUND",
+                release_id=release_id,
+                evidence=evidence,
+                diagnostics=PolicyRetrievalDiagnostics(),
+            )
+
+    class Model:
+        def __init__(self):
+            self.answer_called = False
+
+        async def plan(self, request):
+            raise AssertionError(
+                "policy answer must not call planner"
+            )
+
+        async def answer(self, request):
+            self.answer_called = True
+            raise AssertionError(
+                "catalog unavailable must not call model"
+            )
+
+    model = Model()
+    outcome = asyncio.run(
+        PolicyAnswerAgent(
+            model,
+            policy_retriever=Retriever(),
+            major_catalog=StaticMajorCatalog(()),
+            policy_answer_presenter=(
+                DEFAULT_POLICY_ANSWER_PRESENTER
+            ),
+        ).answer(
+            result_version=_stable_uuid(
+                "result",
+                call_id,
+            ),
+            run_id=_stable_uuid("run", call_id),
+            principal_id=str(
+                record.get("principal_id") or ""
+            ),
+            session_id=_stable_uuid(
+                "session",
+                call_id,
+            ),
+            release_id=release_id,
+            query_text=str(
+                record.get("query_text") or ""
+            ),
+            resolution=resolution,
+            school_name=(
+                resolution.resolved_university_name
+            ),
+            applicable_as_of=date(2025, 6, 1),
+        )
+    )
+    payload = outcome.payload
+    accepted = (
+        not model.answer_called
+        and payload.get("status") == "ANSWERED"
+        and payload.get("answer_mode")
+        == "DETERMINISTIC_FALLBACK"
+        and payload.get("degradation_reason")
+        == "MAJOR_CATALOG_UNAVAILABLE"
+        and bool(str(payload.get("answer") or "").strip())
+    )
+    return {
+        **common,
+        "outcome": (
+            "ACCEPTED" if accepted else "UNEXPECTED_ERROR"
+        ),
+        "failure_reason": (
+            ""
+            if accepted
+            else "CATALOG_UNAVAILABLE_FALLBACK_MISMATCH"
+        ),
+        "invariant_failures": [],
+    }
+
+
+def _replay_record(
+    record: Mapping[str, Any],
+    *,
+    major_catalog_snapshot: MajorCatalogSnapshot | None,
+) -> dict[str, Any]:
+    if (
+        record.get("replay_scenario")
+        == "CATALOG_UNAVAILABLE"
+    ):
+        return _replay_catalog_unavailable(record)
     call_id = str(record.get("logical_call_id") or "")
     tool_results = tuple(
         item
@@ -1033,16 +1471,28 @@ def _replay_record(
                     ),
                     "invariant_failures": [],
                 }
-            fact_bundle, render_kwargs = (
+            if major_catalog_snapshot is None:
+                return {
+                    **common,
+                    "outcome": "REJECTED_SAFE",
+                    "failure_reason": (
+                        "MAJOR_CATALOG_UNAVAILABLE"
+                    ),
+                    "invariant_failures": [],
+                }
+            fact_bundle, render_context = (
                 _policy_render_context(
                     record,
                     policy_tool,
+                    major_catalog=(
+                        major_catalog_snapshot
+                    ),
                 )
             )
             payload = _render_with_policy_repairs(
                 draft,
                 fact_bundle,
-                render_kwargs,
+                render_context,
             )
         else:
             fact_bundle = _merge_bundle_values(
@@ -1118,11 +1568,48 @@ def _replay_record(
 
 def replay_records(
     records: Sequence[Mapping[str, Any]],
+    *,
+    major_catalog: MajorCatalog | None = None,
 ) -> dict[str, Any]:
-    results = [
-        _replay_record(record)
-        for record in records
-    ]
+    catalog = major_catalog or StaticMajorCatalog((
+        load_major_catalog_fixture(),
+    ))
+    snapshots: dict[
+        int,
+        MajorCatalogSnapshot | None,
+    ] = {}
+    results: list[dict[str, Any]] = []
+    for record in records:
+        resolution = record.get("resolution")
+        scope = (
+            resolution.get("scope")
+            if isinstance(resolution, Mapping)
+            and isinstance(
+                resolution.get("scope"),
+                Mapping,
+            )
+            else {}
+        )
+        year = int(
+            scope.get("application_year") or 2025
+        )
+        if year not in snapshots:
+            try:
+                snapshots[year] = asyncio.run(
+                    catalog.snapshot(year)
+                )
+            except (
+                MajorCatalogUnavailable,
+                TypeError,
+                ValueError,
+            ):
+                snapshots[year] = None
+        results.append(
+            _replay_record(
+                record,
+                major_catalog_snapshot=snapshots[year],
+            )
+        )
     outcomes = Counter(
         str(item["outcome"]) for item in results
     )
@@ -1152,7 +1639,7 @@ def replay_records(
 def parse_args(argv: Sequence[str] | None = None):
     parser = argparse.ArgumentParser(
         description=(
-            "导出或离线回放受控只读查询 r1～r11 "
+            "导出或离线回放受控只读查询 r1～r12 "
             "原始模型回答；不调用模型。"
         )
     )
@@ -1177,6 +1664,26 @@ def parse_args(argv: Sequence[str] | None = None):
         action="append",
         dest="batch_ids",
     )
+    export.add_argument(
+        "--major-catalog",
+        type=Path,
+        default=DEFAULT_MAJOR_CATALOG,
+    )
+
+    export_catalog = subparsers.add_parser(
+        "export-catalog"
+    )
+    export_catalog.add_argument("--dsn", required=True)
+    export_catalog.add_argument(
+        "--application-year",
+        type=int,
+        default=2025,
+    )
+    export_catalog.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_MAJOR_CATALOG,
+    )
 
     replay = subparsers.add_parser("replay")
     replay.add_argument(
@@ -1192,6 +1699,11 @@ def parse_args(argv: Sequence[str] | None = None):
         "--include-synthetic",
         action="store_true",
     )
+    replay.add_argument(
+        "--major-catalog",
+        type=Path,
+        default=DEFAULT_MAJOR_CATALOG,
+    )
     return parser.parse_args(argv)
 
 
@@ -1205,10 +1717,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             batch_ids=tuple(
                 args.batch_ids or V032_BATCH_IDS
             ),
+            major_catalog_path=args.major_catalog,
         )
         print(
             json.dumps(
                 manifest,
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return 0
+    if args.command == "export-catalog":
+        exported = export_major_catalog_fixture(
+            dsn=args.dsn,
+            application_year=args.application_year,
+            output_path=args.output,
+        )
+        print(
+            json.dumps(
+                exported,
                 ensure_ascii=False,
                 sort_keys=True,
             )
@@ -1220,7 +1747,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             *records,
             *build_synthetic_variants(records),
         ]
-    summary = replay_records(records)
+    summary = replay_records(
+        records,
+        major_catalog=StaticMajorCatalog((
+            load_major_catalog_fixture(
+                args.major_catalog
+            ),
+        )),
+    )
     rendered = json.dumps(
         summary,
         ensure_ascii=False,

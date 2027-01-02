@@ -1,0 +1,28 @@
+{
+  "batch_ids": [
+    "readonly-inquiry-20270101-v032-r1",
+    "readonly-inquiry-20270101-v032-r2",
+    "readonly-inquiry-20270101-v032-r3",
+    "readonly-inquiry-20270101-v032-r4",
+    "readonly-inquiry-20270101-v032-r5",
+    "readonly-inquiry-20270101-v032-r6",
+    "readonly-inquiry-20270101-v032-r7",
+    "readonly-inquiry-20270102-v032-r8",
+    "readonly-inquiry-20270102-v032-r9",
+    "readonly-inquiry-20270102-v032-r10",
+    "readonly-inquiry-20270102-v032-r11",
+    "readonly-inquiry-20270102-v032-r12"
+  ],
+  "major_catalog": {
+    "application_year": 2025,
+    "catalog_version": "cn-undergraduate-2025-full-v1",
+    "fixture": "data/replay/major-catalog-cn-undergraduate-2025.json",
+    "major_count": 845,
+    "sha256": "25887cd29df59ed39fdd8a03786cee3027033cdfbcb684ad6fcbc26807c8edd9"
+  },
+  "matrix_sha256": "a5b11b562dcd5c4069494c6c5956bd9aa4b65bf3cb32c1c0e0e353ccad69584f",
+  "record_count": 419,
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "schema_version": "readonly-inquiry-response-replay-manifest-v1",
+  "structured_response_count": 418
+}

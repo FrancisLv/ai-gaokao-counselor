@@ -23582,3 +23582,63 @@ r8 产出正常但机械门禁失败，定位为两条政策回答实现问题�
 - r12 的 outcomes、EvalRun 与中文审阅稿保持不可变，目标
   `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；下一步需 Francis 确认
   r13 复验预算后重跑完整 54 条。
+
+## 680. 收口权威专业目录、统一政策 Presenter 与 r1～r12 离线回放
+
+**日期与范围**：2027-01-02。#183 的阶段一、阶段二；完成 `#184`～`#187`，
+不执行 r13、不修改 Prompt/Schema/explain contract、历史 EvalRun、签核数据集、
+active release 或目标 STAGING 状态。
+
+### 专业目录与范围校验
+
+- `#184` 新增 `MajorCatalog`、`MajorCatalogSnapshot`、`PostgresMajorCatalog`、
+  `StaticMajorCatalog`；生产只接受 `coverage_status=COMPLETE` 且
+  `is_sealed=true` 的年度目录，验收库 `cn-undergraduate-2025-full-v1`
+  共 845 个专业；提交 `88bf175`；
+- `#185` 新增 `PolicyScopeValidator` 并删除生产路径中的
+  `_POLICY_NON_MAJOR_SCOPE_WORDS` 等专业名黑名单启发式：
+  - 回答中的“X专业”只按目录专业名做最长后缀识别；目录内证据外专业拒绝；
+  - “专业如下：…”“限报专业包括：…”“不招…专业：…”与“A、B、C等专业”
+    按结构拆分并逐项核对绑定原文，目录外普通谓词不会被截成专业名；
+  - 内联名单只剥离“限报/不招/不能报”等引导语，仍检查其后的每个专业项，
+    避免把完整的证据外名单藏在谓词前缀后面；
+  - 目录不可用时，普通、Durable 与报告混合政策回答均在调用回答模型前回退
+    确定性政策证据；确定性直答不受影响；
+  - 提交 `9b84997`。
+
+### 统一政策回答 Presenter
+
+- `#186` 新增 `PolicyAnswerPresenter`、`PolicyAnswerRenderContext` 与
+  `PolicyAnswerPresentationResult`，统一模型重试、事实/数字绑定、身份首行、
+  来源关联、摘要与事实去重、标点清理、标准 boundary、专业范围和最终安全门禁；
+- `PolicyAnswerAgent`（普通与 Durable）与 `ReportExplanationAgent`（普通与
+  Durable 混合政策子回答）均通过同一 Presenter Interface；
+- 同时补齐报告解释 Durable 路径的 `MajorCatalog` 注入；Planner、四个只读工具、
+  工具上限、checkpoint、中断恢复与故障回退保持不变；
+- 提交 `00f9ab4`。
+
+### 离线回放矩阵与验证
+
+- 新增不可变目录 fixture：
+  `data/replay/major-catalog-cn-undergraduate-2025.json`，
+  `sha256=25887cd29df59ed39fdd8a03786cee3027033cdfbcb684ad6fcbc26807c8edd9`；
+- 保留 `v032-r1-r11` 原矩阵与 SHA-256 不变，新增
+  `data/replay/readonly-inquiry-model-responses-v032-r1-r12.jsonl.gz`：
+  419 次回答调用、418 条结构化响应，12 个批次；
+- 回放路径改用 `StaticMajorCatalog`、`PolicyScopeValidator` 与
+  `PolicyAnswerPresenter` Interface；r12 `ri-052`、`ri-055` 原始模型回答均
+  回放为 `ACCEPTED`；
+- 419 条历史调用：`ACCEPTED=132`、`REJECTED_SAFE=286`、
+  `NO_STRUCTURED_RESPONSE=1`，`UNEXPECTED_ERROR=0`、
+  `INVARIANT_FAILED=0`；
+- 12 个合成变体中 9 个默认通过、3 个失败关闭：
+  - 目录外“动画专业”与名单追加“量子魔法”均为
+    `REJECTED_SAFE / MODEL_OUTPUT_POLICY_SCOPE_EXPANSION`；
+  - 无依据数字继续为 `MODEL_OUTPUT_CONTAINS_DIGITS`；
+  - `catalog_unavailable` 变体通过真实 `PolicyAnswerAgent` 路径验证模型调用前
+    `DETERMINISTIC_FALLBACK / MAJOR_CATALOG_UNAVAILABLE`；
+- `make readonly-inquiry-response-replay`、`make py-check`、`make py-test`、
+  `make check`、`make build`、`make test` 以及 PostgreSQL durable 政策问答与
+  报告解释回归通过；
+- r13 预算已由 Francis 批准，待阶段一/二全部收口后执行；本轮未产生真实模型
+  调用，未创建 r13 EvalRun。

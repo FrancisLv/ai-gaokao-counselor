@@ -433,10 +433,10 @@ versioned-release-status: api-py ## 读取当前 active release；需 DSN
 	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
 	$(PY) scripts/manage_versioned_release.py status --dsn "$(DSN)"
 
-readonly-inquiry-response-replay: api-py ## 离线回放 r1～r11 原始模型回答与确定性变体
+readonly-inquiry-response-replay: api-py ## 离线回放 r1～r12 原始模型回答、专业目录与确定性变体
 	$(PY) scripts/replay_readonly_inquiry_model_responses.py replay --include-synthetic
 
-readonly-inquiry-response-export: api-py ## 从验收库导出 r1～r11 原始回答回放矩阵；需 DSN
+readonly-inquiry-response-export: api-py ## 从验收库导出 r1～r12 原始回答回放矩阵；需 DSN
 	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
 	$(PY) scripts/replay_readonly_inquiry_model_responses.py export --dsn "$(DSN)"
 

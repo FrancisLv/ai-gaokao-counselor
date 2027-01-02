@@ -56,19 +56,19 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
         )
         self.assertEqual(
             self.manifest["record_count"],
-            386,
+            419,
         )
         self.assertEqual(
             self.manifest["structured_response_count"],
-            385,
+            418,
         )
-        self.assertEqual(len(self.records), 386)
+        self.assertEqual(len(self.records), 419)
         self.assertEqual(
             len({
                 item["logical_call_id"]
                 for item in self.records
             }),
-            386,
+            419,
         )
         self.assertEqual(
             {
@@ -76,6 +76,51 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
                 for item in self.records
             },
             set(REPLAY.V032_BATCH_IDS),
+        )
+        legacy_digest = hashlib.sha256(
+            REPLAY.LEGACY_V032_R1_R11_MATRIX.read_bytes()
+        ).hexdigest()
+        self.assertEqual(
+            legacy_digest,
+            (
+                "4269a72676f4398ce0d52d992a925dc1"
+                "aeab2646db82c6a7a8e290198981feaa"
+            ),
+        )
+        major_catalog_manifest = (
+            self.manifest["major_catalog"]
+        )
+        self.assertEqual(
+            major_catalog_manifest["fixture"],
+            (
+                "data/replay/"
+                "major-catalog-cn-undergraduate-2025.json"
+            ),
+        )
+        self.assertEqual(
+            major_catalog_manifest["catalog_version"],
+            "cn-undergraduate-2025-full-v1",
+        )
+        self.assertEqual(
+            major_catalog_manifest["major_count"],
+            845,
+        )
+        self.assertEqual(
+            hashlib.sha256(
+                REPLAY.DEFAULT_MAJOR_CATALOG.read_bytes()
+            ).hexdigest(),
+            major_catalog_manifest["sha256"],
+        )
+        snapshot = REPLAY.load_major_catalog_fixture()
+        self.assertEqual(
+            snapshot.catalog_version,
+            "cn-undergraduate-2025-full-v1",
+        )
+        self.assertEqual(len(snapshot.major_names), 845)
+        self.assertIn("动画", snapshot.major_names)
+        self.assertIn(
+            "视觉传达设计",
+            snapshot.major_names,
         )
 
     def test_historical_responses_never_raise_unexpected_or_unsafe_output(
@@ -87,9 +132,9 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
         self.assertEqual(
             summary["outcomes"],
             {
-                "ACCEPTED": 121,
+                "ACCEPTED": 132,
                 "NO_STRUCTURED_RESPONSE": 1,
-                "REJECTED_SAFE": 264,
+                "REJECTED_SAFE": 286,
             },
         )
         results = {
@@ -137,6 +182,27 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
                 results[item["logical_call_id"]]["outcome"],
                 "ACCEPTED",
             )
+        r12 = [
+            item for item in self.records
+            if item["batch_id"]
+            == REPLAY.V032_R12_BATCH_ID
+        ]
+        for case_id in (
+            "ri-052-policy-bju203-multi-requirement-summary",
+            "ri-055-policy-gz108-color-category-comparison",
+        ):
+            item = next(
+                item for item in r12
+                if item["case_id"] == case_id
+                and isinstance(
+                    item.get("response"),
+                    dict,
+                )
+            )
+            self.assertEqual(
+                results[item["logical_call_id"]]["outcome"],
+                "ACCEPTED",
+            )
 
     def test_synthetic_presentation_variants(self) -> None:
         variants = REPLAY.build_synthetic_variants(
@@ -157,6 +223,9 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
                 "punctuation_spacing",
                 "major_list_verb_phrase",
                 "color_category_short_predicate",
+                "catalog_outside_major",
+                "explicit_list_extra_item",
+                "catalog_unavailable",
             },
         )
         summary = REPLAY.replay_records(variants)
@@ -189,6 +258,24 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
                 "failure_reason"
             ],
             "MODEL_OUTPUT_CONTAINS_DIGITS",
+        )
+        for variant_id in (
+            "catalog_outside_major",
+            "explicit_list_extra_item",
+        ):
+            self.assertEqual(
+                by_variant[variant_id]["outcome"],
+                "REJECTED_SAFE",
+                by_variant[variant_id],
+            )
+            self.assertEqual(
+                by_variant[variant_id]["failure_reason"],
+                "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION",
+            )
+        self.assertEqual(
+            by_variant["catalog_unavailable"]["outcome"],
+            "ACCEPTED",
+            by_variant["catalog_unavailable"],
         )
 
 

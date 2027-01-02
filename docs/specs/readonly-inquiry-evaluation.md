@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r12 为 52/54，两条失败均为专业谓词范围误判并已由 `71b422f` 修复；离线矩阵与 9 个合成变体均通过；待确认 r13 复验预算，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r12 的 `ri-052`/`ri-055` 专业谓词误判已由目录与名单校验修复；r1～r12 离线矩阵（含 845 条专业目录 fixture 与 12 个合成变体）无意外异常；r13 预算已批准，待真实模型复验，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -788,3 +788,16 @@ data/golden/
   必须已持久化，且与分布门禁使用相同干净 Git 身份。旧 `REPORT_EXPLAIN` 与
   `READONLY_INQUIRY` 配置保持兼容；状态查询返回 `evidence_profile`，
   activation 支持无写入 dry-run。
+- 政策回答离线回放升级为 `readonly-inquiry-model-responses-v032-r1-r12`：
+  - 保留历史 r1～r11 矩阵文件与 SHA-256 不变，新增 r12 原始回答后共 419 次
+    回答调用、418 条结构化响应；
+  - 新增 `major-catalog-cn-undergraduate-2025.json`，固定
+    `cn-undergraduate-2025-full-v1` 的 845 个专业及 SHA-256，回放时通过
+    `StaticMajorCatalog` 注入；
+  - 回放路径改用 `MajorCatalog`、`PolicyScopeValidator` 与
+    `PolicyAnswerPresenter` 的生产 Interface；r12 `ri-052`、`ri-055` 原始回答
+    均为 `ACCEPTED`；
+  - 新增目录外“动画专业”、明确名单追加“量子魔法”、目录不可用安全回退三个
+    变体，分别验证目录范围门禁、名单逐项校验与模型调用前确定性回退；
+  - 全部 419 条历史调用和 12 个合成变体无 `UNEXPECTED_ERROR` 或
+    `INVARIANT_FAILED`；本轮不调用真实模型，不修改 EvalRun、签核数据或 release。
