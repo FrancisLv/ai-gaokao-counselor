@@ -23860,3 +23860,49 @@ active release。
 
 r16 机械门禁已通过，但尚未由 Francis 完成人工逐条审阅与发布签核；目标 STAGING
 保持未激活，active release 仍为 `rel_vp_235c2554254305a01f673ece`。
+
+## 687. 固化 r16 人工签核并完成发布只读干跑
+
+**日期与范围**：2027-01-02。Francis 确认 r16 人工审阅通过。本轮基于既有真实
+outcomes 固化人工结论、生成并持久化正式 EvalRun、生成同提交分布门禁与
+`versioned-readonly-inquiry-release-signoff-v1`，并执行发布只读 dry-run；
+不重新调用模型，不修改原始 outcomes，不切换 active release。
+
+### 正式证据
+
+- 原始 `outcomes.jsonl` 保持不变，SHA-256：
+  `2c57abeda8d85f6423e28edd9614bb3c26a5d9dbbfb722088d948c32cd5172e9`；
+- 新增人工审阅派生文件 `outcomes-human-reviewed.jsonl`，SHA-256：
+  `bbff6f53d3bdb3fca4280a28cc6c45b446bd1675321725493124daaa305b7761`：
+  41/41 可人工判定样本标记 `human_reviewed=true` 且回答质量通过；4 条带操作
+  引导样本标记 `human_action_clarity_pass=true`；其余 13 条澄清、无证据、
+  拒绝或排队样本不计入人工质量分母；
+- 在干净提交 `8c5158b384c645eddb7c00fa7315c2dbdf532f8c` 上基于派生 outcomes 重算
+  并持久化正式 EvalRun
+  `eval_b06f496f18bee22a752c21446e0d6e5b90707bd799737718558ddbf1fcfd9b49`：
+  `54/54` 通过、`hard_gate=PASS`、`release_gate=PASS`、
+  `authoritative_quality=true`、41/41 人工通过、`human_usefulness_rate=1.0`；
+  仍为 65 attempts、`1,128,420 CNY_MICRO`；
+- 同提交分布门禁
+  `data/eval/readonly-inquiry-20270102-v032-real-r16/history-probability-gate-release-ready.json`：
+  10/10、`hard_gate=PASS`、`release_gate=PASS`、0 finding，SHA-256：
+  `2a0e6fd66275f10248a531a761556e90db06b7266ccf95642dd34913088596b2`；
+- 人工发布签核
+  `data/eval/readonly-inquiry-20270102-v032-real-r16/release-signoff-readonly.json`：
+  `decision=APPROVED`、`signed_by=Francis`，SHA-256：
+  `3cf1ed2c60704a5829303b417998db6edaa79c37827dbf1d5a100367dfdcacf6`。
+
+### 只读干跑结果
+
+- `evidence_profile=READONLY_INQUIRY`；
+- 四类证据 `ALGORITHM_GOLDEN`、`DISTRIBUTION_GATE`、
+  `READONLY_INQUIRY_EVAL`、`HUMAN_SIGNOFF` 校验通过；
+- `evidence_bundle_sha256`：
+  `9db2b4b848c841c7e361646418e2e2b5dfbdaecf16d41827ba4e08b4cd1a257c`；
+- `would_apply=true`；目标 release manifest、政策快照、报告解释契约、
+  Conversation Intent Prompt/Schema、模型路由和 EvalRun 持久化身份全部匹配；
+- 目标 `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`，active release 仍为
+  `rel_vp_235c2554254305a01f673ece`，`runtime_release_operation` 最大操作仍为
+  11，`stop_new_model_calls=true` 保持不变。
+
+等待 Francis 明确确认启用后，再执行正式 `activate-readonly-inquiry`。

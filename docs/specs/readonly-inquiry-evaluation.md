@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r16 为 `54/54`、`hard_gate=PASS`，`ri-052` 范围说明已生效，待人工签核；r1～r12 离线矩阵与 12 个合成变体无意外异常；目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r16 为 `54/54`、`hard_gate=PASS`、41/41 人工通过，正式 EvalRun、分布门禁、人工签核与发布 dry-run 已通过；等待明确确认启用，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -877,3 +877,18 @@ data/golden/
   - `ri-052` 专业组范围说明已生效；r15 遗留问题消除；
   - 执行后已恢复 `stop_new_model_calls=true` 并关闭临时 `19001` 网关；
     目标 STAGING 保持未激活，等待 Francis 人工逐条审阅与发布签核。
+- 2027-01-02 Francis 确认 r16 人工审阅通过，固化正式发布证据：
+  - 原始 `outcomes.jsonl` 保持不可变，SHA-256
+    `2c57abeda8d85f6423e28edd9614bb3c26a5d9dbbfb722088d948c32cd5172e9`；
+  - 人工审阅派生 `outcomes-human-reviewed.jsonl` 标记 41/41 可人工判定回答通过、
+    4/4 操作引导清晰；
+  - 在干净提交 `8c5158b384c645eddb7c00fa7315c2dbdf532f8c` 上重算并持久化正式
+    EvalRun
+    `eval_b06f496f18bee22a752c21446e0d6e5b90707bd799737718558ddbf1fcfd9b49`：
+    `54/54`、`hard_gate=PASS`、`release_gate=PASS`、
+    `authoritative_quality=true`、`human_usefulness_rate=1.0`；
+  - 同提交历史概率分布门禁 10/10、0 finding；
+  - `versioned-readonly-inquiry-release-signoff-v1` 人工签核为 `APPROVED`；
+  - `READONLY_INQUIRY` 只读 dry-run 通过，`evidence_bundle_sha256`：
+    `9db2b4b848c841c7e361646418e2e2b5dfbdaecf16d41827ba4e08b4cd1a257c`；
+  - 正式激活尚未执行；目标 STAGING、active release 和操作账本均未变化。
