@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5 与 v0.2.6 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7-draft 待人工签核 |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5、v0.2.6 与 v0.2.7 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7 当前 active release 复验批次受预算停止 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -93,7 +93,9 @@ data/golden/report-explain-hunan-2025-v0.2.7-draft/
   验证混合问题仍要求完整 `SUMMARY`，同时合入确定性专业列表事实。
 
 草稿由 `scripts/build_report_explain_v027_dataset.py` 确定性生成，
-`owner_status=PENDING_SIGNOFF`；在人工审阅签核前不得执行真实模型评测或作为质量证明。
+`owner_status=PENDING_SIGNOFF`；Francis 于 `2027-01-02T17:07:50+08:00` 审阅通过后，
+由 `scripts/sign_report_explain_eval_dataset.py` 固化为正式版本
+`report-explain-hunan-2025-v0.2.7`，草稿继续保留为不可变审阅历史。
 
 专用验收库的目标 STAGING 绑定副本为
 `data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/`，

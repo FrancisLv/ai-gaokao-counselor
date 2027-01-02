@@ -158,9 +158,11 @@ func (s *Service) enforceEvaluationBudgetLimits(
 		  ON logical.logical_call_pk = attempt.logical_call_pk
 		WHERE logical.principal_id = $1
 		  AND logical.release_id = $2
+		  AND logical.session_id::text = ANY($3::text[])
 		`,
 		request.PrincipalID,
 		request.ReleaseID,
+		s.evaluation.SessionIDs,
 	).Scan(&usedAttempts, &usedCost, &usedTokens); err != nil {
 		return newStableError(
 			codes.Internal, 500, "INTERNAL", "读取评测调用账本失败",

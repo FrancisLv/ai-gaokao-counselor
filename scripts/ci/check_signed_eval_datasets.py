@@ -18,6 +18,9 @@ DATASETS = (
     / "data/golden/report-explain-hunan-2025-v0.2.6-"
     "rel_vp_844b0bc4a4f485e3f4f9d2b3/manifest.json",
     ROOT
+    / "data/golden/report-explain-hunan-2025-v0.2.7/"
+    "manifest.json",
+    ROOT
     / "data/golden/agent-trajectory-hunan-2025-v0.1.1/manifest.json",
     ROOT
     / "data/golden/history-probability-hunan-2025-v0.1.1/manifest.json",

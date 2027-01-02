@@ -440,6 +440,95 @@ func TestPublishedReleaseEvaluationRejectsBeforeProviderWhenBudgetCapsExceeded(
 	}
 }
 
+func TestEvaluationBudgetCapsAreScopedToBoundBatchSessions(
+	t *testing.T,
+) {
+	fixture := newLLMTestFixture(t)
+	provider := &fakeProvider{response: llmgw.ProviderResponse{
+		Content: `{"ok":true}`, InputTokens: 10, OutputTokens: 10,
+		FinishReason: "STOP", UsageStatus: llmgw.ProviderUsageTrusted,
+	}}
+	firstClient := fixture.chatClientWithOptions(
+		t,
+		provider,
+		llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
+			ReleaseID:           fixture.releaseID,
+			PrincipalID:         fixture.principal,
+			SessionIDs:          []string{fixture.sessionID},
+			Roles:               []string{"profile"},
+			MaxProviderAttempts: 1,
+			MaxCostMicroCny:     3_000_000,
+			MaxTokens:           5_000_000,
+		}),
+	)
+	if _, err := firstClient.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-eval-first-session"),
+	); err != nil {
+		t.Fatalf("首批 session 首次调用失败: %v", err)
+	}
+	_, err := firstClient.Chat(
+		trustedChatContext(fixture.principal),
+		fixture.chatRequest("logical-eval-first-session-exhausted"),
+	)
+	assertStableError(
+		t,
+		err,
+		codes.ResourceExhausted,
+		llmgw.ReasonBudgetExceeded,
+	)
+
+	secondSessionID := uuid.NewString()
+	secondRunID := uuid.NewString()
+	if _, err := fixture.pool.Exec(
+		context.Background(),
+		`INSERT INTO chat_session (id, principal_id, status)
+		 VALUES ($1, $2, 'active')`,
+		secondSessionID,
+		fixture.principal,
+	); err != nil {
+		t.Fatalf("seed second eval session: %v", err)
+	}
+	if _, err := fixture.pool.Exec(
+		context.Background(),
+		`INSERT INTO run (
+		     run_id, session_id, principal_id, task_kind, task_input,
+		     state, stage, release_id
+		 ) VALUES ($1, $2, $3, 'GENERATE_PLAN', '{}'::jsonb,
+		           'RUNNING', 'llm', $4)`,
+		secondRunID,
+		secondSessionID,
+		fixture.principal,
+		fixture.releaseID,
+	); err != nil {
+		t.Fatalf("seed second eval run: %v", err)
+	}
+	secondClient := fixture.chatClientWithOptions(
+		t,
+		provider,
+		llmgw.WithEvaluationPolicy(llmgw.EvaluationPolicy{
+			ReleaseID:           fixture.releaseID,
+			PrincipalID:         fixture.principal,
+			SessionIDs:          []string{secondSessionID},
+			Roles:               []string{"profile"},
+			MaxProviderAttempts: 1,
+			MaxCostMicroCny:     3_000_000,
+			MaxTokens:           5_000_000,
+		}),
+	)
+	secondRequest := fixture.chatRequest(
+		"logical-eval-second-session",
+	)
+	secondRequest.SessionId = secondSessionID
+	secondRequest.RunId = secondRunID
+	if _, err := secondClient.Chat(
+		trustedChatContext(fixture.principal),
+		secondRequest,
+	); err != nil {
+		t.Fatalf("新 batch session 不应继承旧批次额度: %v", err)
+	}
+}
+
 func TestStagingEvaluationPolicyCoversBoundBatchSessionsAndRoles(t *testing.T) {
 	fixture := newLLMTestFixture(t)
 	if _, err := fixture.pool.Exec(context.Background(), `

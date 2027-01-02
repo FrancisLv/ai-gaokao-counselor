@@ -24204,3 +24204,63 @@ active release。
 - 签核前不得绑定、不得执行真实模型批次、不得作为质量或发布证据；
 - 审阅文件：
   `data/golden/report-explain-hunan-2025-v0.2.7-draft/review-questions-zh.md`。
+
+## 697. 签核 v0.2.7、绑定当前 release 并执行预算诊断批次
+
+**日期与范围**：2027-01-02。#190。Francis 确认 `v0.2.7-draft` 审阅通过并同意签核。
+本轮完成正式签核、当前 active release 绑定和首轮真实模型执行；真实执行受批准预算
+硬停止，未产生正式 EvalRun，也未修改 active release。
+
+### 正式签核与绑定
+
+- 新增 `scripts/sign_report_explain_eval_dataset.py`，将 draft 逐字节固化为正式版本，
+  只追加签核记录和正式 manifest 状态；
+- 正式数据集：
+  `report-explain-hunan-2025-v0.2.7`，23 条，`SIGNED_OFF`，签核时间
+  `2027-01-02T17:07:50+08:00`；
+- 当前 active release 绑定目录：
+  `report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f`，
+  `evaluation_target=active`，9 条政策样本通过当前快照真实检索绑定；
+- `scripts/ci/check_signed_eval_datasets.py` 纳入 v0.2.7，7 份签核 manifest 全部通过；
+- `report-explain-v027-eval`：23/23、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`。
+
+### 首轮真实模型预算诊断
+
+- 批次：`spec190-20270102-active-r1`；
+- 批准上限：45 attempts、`3,000,000 CNY_MICRO`、5,000,000 tokens；
+- 临时 LLM Gateway 只监听 `127.0.0.1:19001`，加载同一预算策略；
+- 实际累计：45 attempts、`688,761 CNY_MICRO`、65,345 tokens、待对账 0；
+- 其中模型逻辑调用为 24 次 answer + 21 次 plan；
+- 在 `rex-217` 的后续模型调用前触发 `MODEL_BUDGET_EXHAUSTED`，批次按预算门禁停止；
+- 未写出 `outcomes.jsonl`，未创建正式 EvalRun，不将任何部分结果作为质量证据；
+- 诊断摘要保存于
+  `data/eval/report-explain-20270102-v027-active-r1/diagnostic.json`；
+- active release 保持 `rel_vp_aa13c51be91f812b4687276f`，未发生发布、激活或配置变更。
+
+### 批次预算隔离修正
+
+- 首轮停止暴露出 Gateway 的评测预算统计按 `principal + release` 累计，会阻塞后续独立
+  batch；
+- 已改为在当前 `EvaluationPolicy.SessionIDs` 绑定范围内统计 attempt、费用和 token，
+  同一策略内多会话仍共享上限，不同 batch session 不会继承旧批次已用额度；
+- 临时 PostgreSQL 集成测试覆盖：
+  - 同 session 达到 attempt 上限后拒绝后续调用；
+  - 新 batch session 不继承旧 batch 额度；
+  - 费用与 token 上限在 provider 调用前拒绝。
+
+### 验证
+
+- `make check test` 通过；
+- `make py-check py-test PY=...`：864 项通过、51 项因未配置测试库按环境跳过；
+- `scripts/ci/check_signed_eval_datasets.py`：7 份签核 manifest 通过；
+- `make report-explain-v027-eval PY=...`：23/23、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`；
+- 临时 PostgreSQL 16 上 LLM Gateway 预算与 session 隔离集成测试通过；
+- 临时 PostgreSQL 16 上 Durable 报告解释 16 项、staging／active 预检 2 项通过。
+
+### 下一步
+
+- 首轮实际消费 `¥0.688761`，已完成约 16 条样本，完整 23 条预计需要约 60～65
+  attempts；
+- 是否批准新的独立批次预算并继续执行，等待 Francis 明确确认；本轮不自行提高上限。

@@ -489,7 +489,7 @@ def _signoff_record(
         "- 继承已签核的问题、预期回答、回答重点和边界条件；",
         "- `fixtures/parent-report.json` 与",
         "  `fixtures/eligibility-artifact.json` 只替换目标 release 身份；",
-        f"- 政策样本先对{snapshot_label}快照执行无模型真实检索，逐条确认",
+        f"- 政策样本先对{snapshot_label} 快照执行无模型真实检索，逐条确认",
         "  章程标题、章节、学校、来源和原文覆盖已审阅条款后，才替换为",
         "  真实 `evidence_id` 与 `fact_ref`；",
         "- 预期无证据或需要澄清的样本若检索到章程，绑定直接失败关闭；",

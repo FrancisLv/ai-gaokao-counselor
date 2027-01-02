@@ -1,0 +1,1149 @@
+{
+  "disclaimer": "本报告仅供决策参考。",
+  "no_admission_guarantee": "不保证录取。",
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "report": {
+    "disclaimer": "本报告仅供决策参考。",
+    "no_admission_guarantee": "不保证录取。",
+    "probability_algorithm_versions": [
+      "weighted-hit-v2"
+    ],
+    "probability_parameter_versions": [
+      "weighted-hit-v2-defaults"
+    ],
+    "sections": [
+      {
+        "body": "按冲稳保梯度排列 10 个院校专业组，概率与排序均由确定性算法给出。",
+        "citations": [
+          {
+            "content_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "evidence_id": "evidence:report:plan",
+            "evidence_type": "DERIVED",
+            "label": "方案按确定性冲稳保策略排序。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "report.plan",
+            "source_uri": ""
+          }
+        ],
+        "section_key": "plan",
+        "title": "方案概况"
+      },
+      {
+        "body": "录取概率是历史估计，不保证录取，填报前仍需核对最新招生章程。",
+        "citations": [
+          {
+            "content_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+            "evidence_id": "evidence:report:risk",
+            "evidence_type": "DERIVED",
+            "label": "历史概率存在不确定性，不保证录取。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "report.risk",
+            "source_uri": ""
+          }
+        ],
+        "section_key": "risk",
+        "title": "风险提示"
+      },
+      {
+        "body": "部分候选存在缺失年份、低映射质量或单年低可信度。",
+        "citations": [],
+        "section_key": "data_gaps",
+        "title": "数据缺口"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 0,
+          "affected_major_count": 0
+        },
+        "body": "院校：中南大学 03专业组，院校代码 1001。历史估计概率约 33%，策略分档：冲。",
+        "citations": [
+          {
+            "content_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+            "evidence_id": "evidence:candidate:1001|03:probability",
+            "evidence_type": "DERIVED",
+            "label": "中南大学 03专业组历史估计概率为 0.3298。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:1001|03:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [],
+        "estimation_confidence": "高",
+        "final_rank": 1,
+        "historical_estimation_probability": 0.3298,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.51,
+            "min_rank": 5100,
+            "min_score": 601,
+            "total_count": 10000,
+            "year": 2024
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.47,
+            "min_rank": 4700,
+            "min_score": 588,
+            "total_count": 10000,
+            "year": 2023
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.48,
+            "min_rank": 4800,
+            "min_score": 594,
+            "total_count": 10000,
+            "year": 2022
+          }
+        ],
+        "major_group": "03",
+        "majors": [],
+        "plan_count": 12,
+        "probability": 0.3298,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_basis": {
+          "critical_margin": 0.002,
+          "decay_factor": 0.7,
+          "high_confidence_years": 3,
+          "hit_strength_band_width": 0.02,
+          "min_mapping_confidence": 0.6,
+          "min_safe_guard_years": 2,
+          "missing_years": [],
+          "raw_probability": 0.3298,
+          "report_year": 2025,
+          "rush_threshold": 0.2,
+          "safe_threshold": 0.8,
+          "stable_threshold": 0.5,
+          "valid_years": [
+            2022,
+            2023,
+            2024
+          ],
+          "window_years": 3,
+          "years": [
+            {
+              "critical": false,
+              "difference": 0.01,
+              "history_percentile": 0.51,
+              "hit_strength": 0.7222,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 1.0,
+              "year": 2024
+            },
+            {
+              "critical": false,
+              "difference": -0.03,
+              "history_percentile": 0.47,
+              "hit_strength": 0.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 0.7,
+              "year": 2023
+            },
+            {
+              "critical": false,
+              "difference": -0.02,
+              "history_percentile": 0.48,
+              "hit_strength": 0.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 0.49,
+              "year": 2022
+            }
+          ]
+        },
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "section_key": "candidate:1001|03",
+        "strategy_tier": "冲",
+        "strategy_tier_basis": {
+          "estimation_confidence": "高",
+          "gate": {
+            "blocking_reasons": [],
+            "safe_guard_eligible": true,
+            "safe_tier_eligible": true
+          },
+          "historical_estimation_probability": 0.3298,
+          "probability_algorithm_version": "weighted-hit-v2",
+          "probability_parameter_version": "weighted-hit-v2-defaults",
+          "strategy_tier": "冲",
+          "thresholds": {
+            "rush_min": 0.2,
+            "safe_min": 0.8,
+            "stable_min": 0.5
+          }
+        },
+        "strategy_tier_gate": {
+          "blocking_reasons": [],
+          "safe_guard_eligible": true,
+          "safe_tier_eligible": true
+        },
+        "title": "1. 中南大学 03专业组",
+        "university_code": "1001",
+        "university_name": "中南大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 0,
+          "affected_major_count": 0
+        },
+        "body": "院校：中南大学 04专业组，院校代码 1001。历史估计概率约 57%，策略分档：稳。",
+        "citations": [
+          {
+            "content_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "evidence_id": "evidence:candidate:1001|04:probability",
+            "evidence_type": "DERIVED",
+            "label": "中南大学 04专业组历史估计概率为 0.5685。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:1001|04:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [],
+        "estimation_confidence": "高",
+        "final_rank": 2,
+        "historical_estimation_probability": 0.5684931506849316,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.55,
+            "min_rank": 5500,
+            "min_score": 640,
+            "total_count": 10000,
+            "year": 2024
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.47,
+            "min_rank": 4700,
+            "min_score": 583,
+            "total_count": 10000,
+            "year": 2023
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.5,
+            "min_rank": 5000,
+            "min_score": 610,
+            "total_count": 10000,
+            "year": 2022
+          }
+        ],
+        "major_group": "04",
+        "majors": [],
+        "plan_count": 20,
+        "probability": 0.5684931506849316,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_basis": {
+          "critical_margin": 0.002,
+          "decay_factor": 0.7,
+          "high_confidence_years": 3,
+          "hit_strength_band_width": 0.02,
+          "min_mapping_confidence": 0.6,
+          "min_safe_guard_years": 2,
+          "missing_years": [],
+          "raw_probability": 0.5684931506849316,
+          "report_year": 2025,
+          "rush_threshold": 0.2,
+          "safe_threshold": 0.8,
+          "stable_threshold": 0.5,
+          "valid_years": [
+            2022,
+            2023,
+            2024
+          ],
+          "window_years": 3,
+          "years": [
+            {
+              "critical": false,
+              "difference": 0.05,
+              "history_percentile": 0.55,
+              "hit_strength": 1.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 1.0,
+              "year": 2024
+            },
+            {
+              "critical": false,
+              "difference": -0.03,
+              "history_percentile": 0.47,
+              "hit_strength": 0.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 0.7,
+              "year": 2023
+            },
+            {
+              "critical": true,
+              "difference": 0.0,
+              "history_percentile": 0.5,
+              "hit_strength": 0.5,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 0.49,
+              "year": 2022
+            }
+          ]
+        },
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "section_key": "candidate:1001|04",
+        "strategy_tier": "稳",
+        "strategy_tier_basis": {
+          "estimation_confidence": "高",
+          "gate": {
+            "blocking_reasons": [],
+            "safe_guard_eligible": true,
+            "safe_tier_eligible": true
+          },
+          "historical_estimation_probability": 0.5684931506849316,
+          "probability_algorithm_version": "weighted-hit-v2",
+          "probability_parameter_version": "weighted-hit-v2-defaults",
+          "strategy_tier": "稳",
+          "thresholds": {
+            "rush_min": 0.2,
+            "safe_min": 0.8,
+            "stable_min": 0.5
+          }
+        },
+        "strategy_tier_gate": {
+          "blocking_reasons": [],
+          "safe_guard_eligible": true,
+          "safe_tier_eligible": true
+        },
+        "title": "2. 中南大学 04专业组",
+        "university_code": "1001",
+        "university_name": "中南大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 0,
+          "affected_major_count": 0
+        },
+        "body": "院校：北京工业大学 （203）专业组，院校代码 5001。历史估计概率约 99%，策略分档：稳。",
+        "citations": [
+          {
+            "content_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+            "evidence_id": "evidence:candidate:5001|（203）:probability",
+            "evidence_type": "DERIVED",
+            "label": "北京工业大学 （203）专业组历史估计概率为 0.99。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:5001|（203）:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [
+          "MISSING_HISTORY_YEARS"
+        ],
+        "estimation_confidence": "低",
+        "final_rank": 3,
+        "historical_estimation_probability": 0.99,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.55,
+            "min_rank": 5500,
+            "min_score": 610,
+            "total_count": 10000,
+            "year": 2024
+          }
+        ],
+        "major_group": "（203）",
+        "majors": [
+          {
+            "major_code": "3",
+            "major_name": "电子信息工程"
+          },
+          {
+            "major_code": "8",
+            "major_name": "软件工程"
+          }
+        ],
+        "plan_count": 18,
+        "probability": 0.99,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_basis": {
+          "critical_margin": 0.002,
+          "decay_factor": 0.7,
+          "high_confidence_years": 3,
+          "hit_strength_band_width": 0.02,
+          "min_mapping_confidence": 0.6,
+          "min_safe_guard_years": 2,
+          "missing_years": [
+            2022,
+            2023
+          ],
+          "raw_probability": 1.0,
+          "report_year": 2025,
+          "rush_threshold": 0.2,
+          "safe_threshold": 0.8,
+          "stable_threshold": 0.5,
+          "valid_years": [
+            2024
+          ],
+          "window_years": 3,
+          "years": [
+            {
+              "critical": false,
+              "difference": 0.05,
+              "history_percentile": 0.55,
+              "hit_strength": 1.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 1.0,
+              "year": 2024
+            }
+          ]
+        },
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "school_id": "30",
+        "section_key": "candidate:5001|（203）",
+        "strategy_tier": "稳",
+        "strategy_tier_basis": {
+          "estimation_confidence": "低",
+          "gate": {
+            "blocking_reasons": [
+              "INSUFFICIENT_HISTORY_YEARS"
+            ],
+            "safe_guard_eligible": false,
+            "safe_tier_eligible": false
+          },
+          "historical_estimation_probability": 0.99,
+          "probability_algorithm_version": "weighted-hit-v2",
+          "probability_parameter_version": "weighted-hit-v2-defaults",
+          "strategy_tier": "稳",
+          "thresholds": {
+            "rush_min": 0.2,
+            "safe_min": 0.8,
+            "stable_min": 0.5
+          }
+        },
+        "strategy_tier_gate": {
+          "blocking_reasons": [
+            "INSUFFICIENT_HISTORY_YEARS"
+          ],
+          "safe_guard_eligible": false,
+          "safe_tier_eligible": false
+        },
+        "title": "3. 北京工业大学 （203）专业组",
+        "university_code": "5001",
+        "university_id": "1676",
+        "university_name": "北京工业大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 0,
+          "affected_major_count": 0
+        },
+        "body": "院校：湖南大学 01专业组，院校代码 2001。历史估计概率约 99%，策略分档：保。",
+        "citations": [
+          {
+            "content_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+            "evidence_id": "evidence:candidate:2001|01:probability",
+            "evidence_type": "DERIVED",
+            "label": "湖南大学 01专业组历史估计概率为 0.99。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:2001|01:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [
+          "MISSING_HISTORY_YEARS"
+        ],
+        "estimation_confidence": "中",
+        "final_rank": 4,
+        "historical_estimation_probability": 0.99,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.55,
+            "min_rank": 5500,
+            "min_score": 610,
+            "total_count": 10000,
+            "year": 2024
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.55,
+            "min_rank": 5500,
+            "min_score": 610,
+            "total_count": 10000,
+            "year": 2022
+          }
+        ],
+        "major_group": "01",
+        "majors": [],
+        "plan_count": 30,
+        "probability": 0.99,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_basis": {
+          "critical_margin": 0.002,
+          "decay_factor": 0.7,
+          "high_confidence_years": 3,
+          "hit_strength_band_width": 0.02,
+          "min_mapping_confidence": 0.6,
+          "min_safe_guard_years": 2,
+          "missing_years": [
+            2023
+          ],
+          "raw_probability": 1.0,
+          "report_year": 2025,
+          "rush_threshold": 0.2,
+          "safe_threshold": 0.8,
+          "stable_threshold": 0.5,
+          "valid_years": [
+            2022,
+            2024
+          ],
+          "window_years": 3,
+          "years": [
+            {
+              "critical": false,
+              "difference": 0.05,
+              "history_percentile": 0.55,
+              "hit_strength": 1.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 1.0,
+              "year": 2024
+            },
+            {
+              "critical": false,
+              "difference": 0.05,
+              "history_percentile": 0.55,
+              "hit_strength": 1.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 0.49,
+              "year": 2022
+            }
+          ]
+        },
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "section_key": "candidate:2001|01",
+        "strategy_tier": "保",
+        "strategy_tier_basis": {
+          "estimation_confidence": "中",
+          "gate": {
+            "blocking_reasons": [],
+            "safe_guard_eligible": true,
+            "safe_tier_eligible": true
+          },
+          "historical_estimation_probability": 0.99,
+          "probability_algorithm_version": "weighted-hit-v2",
+          "probability_parameter_version": "weighted-hit-v2-defaults",
+          "strategy_tier": "保",
+          "thresholds": {
+            "rush_min": 0.2,
+            "safe_min": 0.8,
+            "stable_min": 0.5
+          }
+        },
+        "strategy_tier_gate": {
+          "blocking_reasons": [],
+          "safe_guard_eligible": true,
+          "safe_tier_eligible": true
+        },
+        "title": "4. 湖南大学 01专业组",
+        "university_code": "2001",
+        "university_name": "湖南大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 0,
+          "affected_major_count": 0
+        },
+        "body": "院校：南京大学 01专业组，院校代码 3001。历史估计概率约 99%，策略分档：稳。",
+        "citations": [
+          {
+            "content_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+            "evidence_id": "evidence:candidate:3001|01:probability",
+            "evidence_type": "DERIVED",
+            "label": "南京大学 01专业组历史估计概率为 0.99，但跨年映射置信度不足。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:3001|01:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [
+          "LOW_MAPPING_CONFIDENCE"
+        ],
+        "estimation_confidence": "高",
+        "final_rank": 5,
+        "historical_estimation_probability": 0.99,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.55,
+            "min_rank": 5500,
+            "min_score": 610,
+            "total_count": 10000,
+            "year": 2024
+          },
+          {
+            "mapping_confidence": 0.59,
+            "mapping_method": "MAJOR_NAME_JACCARD",
+            "min_percentile": 0.55,
+            "min_rank": 5500,
+            "min_score": 610,
+            "total_count": 10000,
+            "year": 2023
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.55,
+            "min_rank": 5500,
+            "min_score": 610,
+            "total_count": 10000,
+            "year": 2022
+          }
+        ],
+        "major_group": "01",
+        "majors": [],
+        "plan_count": 16,
+        "probability": 0.99,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_basis": {
+          "critical_margin": 0.002,
+          "decay_factor": 0.7,
+          "high_confidence_years": 3,
+          "hit_strength_band_width": 0.02,
+          "min_mapping_confidence": 0.6,
+          "min_safe_guard_years": 2,
+          "missing_years": [],
+          "raw_probability": 1.0,
+          "report_year": 2025,
+          "rush_threshold": 0.2,
+          "safe_threshold": 0.8,
+          "stable_threshold": 0.5,
+          "valid_years": [
+            2022,
+            2023,
+            2024
+          ],
+          "window_years": 3,
+          "years": [
+            {
+              "critical": false,
+              "difference": 0.05,
+              "history_percentile": 0.55,
+              "hit_strength": 1.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 1.0,
+              "year": 2024
+            },
+            {
+              "critical": false,
+              "difference": 0.05,
+              "history_percentile": 0.55,
+              "hit_strength": 1.0,
+              "mapping_confidence": 0.59,
+              "mapping_method": "MAJOR_NAME_JACCARD",
+              "time_weight": 0.7,
+              "year": 2023
+            },
+            {
+              "critical": false,
+              "difference": 0.05,
+              "history_percentile": 0.55,
+              "hit_strength": 1.0,
+              "mapping_confidence": 1.0,
+              "mapping_method": "EXACT_CODE",
+              "time_weight": 0.49,
+              "year": 2022
+            }
+          ]
+        },
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "section_key": "candidate:3001|01",
+        "strategy_tier": "稳",
+        "strategy_tier_basis": {
+          "estimation_confidence": "高",
+          "gate": {
+            "blocking_reasons": [
+              "LOW_MAPPING_CONFIDENCE"
+            ],
+            "safe_guard_eligible": false,
+            "safe_tier_eligible": false
+          },
+          "historical_estimation_probability": 0.99,
+          "probability_algorithm_version": "weighted-hit-v2",
+          "probability_parameter_version": "weighted-hit-v2-defaults",
+          "strategy_tier": "稳",
+          "thresholds": {
+            "rush_min": 0.2,
+            "safe_min": 0.8,
+            "stable_min": 0.5
+          }
+        },
+        "strategy_tier_gate": {
+          "blocking_reasons": [
+            "LOW_MAPPING_CONFIDENCE"
+          ],
+          "safe_guard_eligible": false,
+          "safe_tier_eligible": false
+        },
+        "title": "5. 南京大学 01专业组",
+        "university_code": "3001",
+        "university_name": "南京大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 0,
+          "affected_major_count": 0
+        },
+        "body": "院校：北京科技大学 01专业组，院校代码 4001。录取概率约 75%，策略分档：稳。",
+        "citations": [
+          {
+            "content_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+            "evidence_id": "evidence:candidate:4001|01:probability",
+            "evidence_type": "DERIVED",
+            "label": "北京科技大学 01专业组录取概率为 0.75。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:4001|01:probability",
+            "source_uri": ""
+          }
+        ],
+        "final_rank": 6,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.55,
+            "min_rank": 5500,
+            "min_score": 610,
+            "total_count": 10000,
+            "year": 2024
+          }
+        ],
+        "major_group": "01",
+        "majors": [],
+        "plan_count": 14,
+        "probability": 0.75,
+        "section_key": "candidate:4001|01",
+        "strategy_tier": "稳",
+        "title": "6. 北京科技大学 01专业组",
+        "university_code": "4001",
+        "university_name": "北京科技大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 0,
+          "affected_major_count": 0
+        },
+        "body": "院校：北京工业大学 （102）专业组，院校代码 5001。历史估计概率约 88%，策略分档：保。",
+        "citations": [
+          {
+            "content_sha256": "9999999999999999999999999999999999999999999999999999999999999991",
+            "evidence_id": "evidence:candidate:5001|（102）:probability",
+            "evidence_type": "DERIVED",
+            "label": "北京工业大学 （102）专业组历史估计概率为 0.88。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:5001|（102）:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [
+          "MISSING_HISTORY_YEARS"
+        ],
+        "estimation_confidence": "中",
+        "final_rank": 7,
+        "historical_estimation_probability": 0.88,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.5,
+            "min_rank": 5000,
+            "min_score": 602,
+            "total_count": 10000,
+            "year": 2024
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.48,
+            "min_rank": 4800,
+            "min_score": 590,
+            "total_count": 10000,
+            "year": 2023
+          }
+        ],
+        "major_group": "（102）",
+        "majors": [
+          {
+            "major_code": "3",
+            "major_name": "电子信息工程"
+          },
+          {
+            "major_code": "4",
+            "major_name": "电子科学与技术"
+          },
+          {
+            "major_code": "5",
+            "major_name": "机械类"
+          },
+          {
+            "major_code": "6",
+            "major_name": "建筑学"
+          }
+        ],
+        "plan_count": 22,
+        "probability": 0.88,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "school_id": "30",
+        "section_key": "candidate:5001|（102）",
+        "strategy_tier": "保",
+        "title": "7. 北京工业大学 （102）专业组",
+        "university_code": "5001",
+        "university_id": "1676",
+        "university_name": "北京工业大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 4,
+          "affected_major_count": 4
+        },
+        "body": "院校：安徽医科大学 （101）专业组，院校代码 3407。历史估计概率约 52%，策略分档：稳。",
+        "citations": [
+          {
+            "content_sha256": "9999999999999999999999999999999999999999999999999999999999999992",
+            "evidence_id": "evidence:candidate:3407|（101）:probability",
+            "evidence_type": "DERIVED",
+            "label": "安徽医科大学 （101）专业组历史估计概率为 0.52。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:3407|（101）:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [],
+        "estimation_confidence": "高",
+        "final_rank": 8,
+        "historical_estimation_probability": 0.52,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.35,
+            "min_rank": 35000,
+            "min_score": 554,
+            "total_count": 100000,
+            "year": 2024
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.34,
+            "min_rank": 34000,
+            "min_score": 546,
+            "total_count": 100000,
+            "year": 2023
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.33,
+            "min_rank": 33000,
+            "min_score": 540,
+            "total_count": 100000,
+            "year": 2022
+          }
+        ],
+        "major_group": "（101）",
+        "majors": [
+          {
+            "major_code": "1",
+            "major_name": "妇幼保健医学"
+          },
+          {
+            "major_code": "2",
+            "major_name": "药学"
+          },
+          {
+            "major_code": "3",
+            "major_name": "医学影像技术"
+          },
+          {
+            "major_code": "4",
+            "major_name": "临床医学"
+          }
+        ],
+        "plan_count": 24,
+        "probability": 0.52,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "school_id": "72",
+        "section_key": "candidate:3407|（101）",
+        "strategy_tier": "稳",
+        "title": "8. 安徽医科大学 （101）专业组",
+        "university_code": "3407",
+        "university_id": "2730",
+        "university_name": "安徽医科大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 3,
+          "affected_major_count": 3
+        },
+        "body": "院校：湖南农业大学 （112）专业组，院校代码 4305。历史估计概率约 68%，策略分档：稳。",
+        "citations": [
+          {
+            "content_sha256": "9999999999999999999999999999999999999999999999999999999999999993",
+            "evidence_id": "evidence:candidate:4305|（112）:probability",
+            "evidence_type": "DERIVED",
+            "label": "湖南农业大学 （112）专业组历史估计概率为 0.68。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:4305|（112）:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [],
+        "estimation_confidence": "高",
+        "final_rank": 9,
+        "historical_estimation_probability": 0.68,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.42,
+            "min_rank": 42000,
+            "min_score": 548,
+            "total_count": 100000,
+            "year": 2024
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.4,
+            "min_rank": 40000,
+            "min_score": 535,
+            "total_count": 100000,
+            "year": 2023
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.39,
+            "min_rank": 39000,
+            "min_score": 530,
+            "total_count": 100000,
+            "year": 2022
+          }
+        ],
+        "major_group": "（112）",
+        "majors": [
+          {
+            "major_code": "84",
+            "major_name": "电子信息工程"
+          },
+          {
+            "major_code": "85",
+            "major_name": "计算机科学与技术"
+          },
+          {
+            "major_code": "86",
+            "major_name": "智能科学与技术"
+          },
+          {
+            "major_code": "87",
+            "major_name": "数据科学与大数据技术"
+          }
+        ],
+        "plan_count": 26,
+        "probability": 0.68,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "school_id": "392",
+        "section_key": "candidate:4305|（112）",
+        "strategy_tier": "稳",
+        "title": "9. 湖南农业大学 （112）专业组",
+        "university_code": "4305",
+        "university_id": "2394",
+        "university_name": "湖南农业大学"
+      },
+      {
+        "advisory_summary": {
+          "advisory_count": 1,
+          "affected_major_count": 1
+        },
+        "body": "院校：广州大学 （108）专业组，院校代码 4427。历史估计概率约 61%，策略分档：稳。",
+        "citations": [
+          {
+            "content_sha256": "9999999999999999999999999999999999999999999999999999999999999994",
+            "evidence_id": "evidence:candidate:4427|（108）:probability",
+            "evidence_type": "DERIVED",
+            "label": "广州大学 （108）专业组历史估计概率为 0.61。",
+            "release_id": "rel_vp_aa13c51be91f812b4687276f",
+            "section_path": "candidate:4427|（108）:probability",
+            "source_uri": ""
+          }
+        ],
+        "data_quality_risks": [],
+        "estimation_confidence": "高",
+        "final_rank": 10,
+        "historical_estimation_probability": 0.61,
+        "history": [
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.37,
+            "min_rank": 37000,
+            "min_score": 566,
+            "total_count": 100000,
+            "year": 2024
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.36,
+            "min_rank": 36000,
+            "min_score": 558,
+            "total_count": 100000,
+            "year": 2023
+          },
+          {
+            "mapping_confidence": 1.0,
+            "mapping_method": "EXACT_CODE",
+            "min_percentile": 0.35,
+            "min_rank": 35000,
+            "min_score": 552,
+            "total_count": 100000,
+            "year": 2022
+          }
+        ],
+        "major_group": "（108）",
+        "majors": [
+          {
+            "major_code": "18",
+            "major_name": "建筑学"
+          }
+        ],
+        "plan_count": 10,
+        "probability": 0.61,
+        "probability_algorithm_version": "weighted-hit-v2",
+        "probability_parameter_version": "weighted-hit-v2-defaults",
+        "school_id": "293",
+        "section_key": "candidate:4427|（108）",
+        "strategy_tier": "稳",
+        "title": "10. 广州大学 （108）专业组",
+        "university_code": "4427",
+        "university_id": "1631",
+        "university_name": "广州大学"
+      }
+    ],
+    "unverified_facts": []
+  },
+  "risk_notice": "概率为历史估计。",
+  "verification_report": {
+    "blocking_reasons": [],
+    "citation_coverage": 1.0,
+    "claims": [
+      {
+        "checked_against": [
+          "evidence:candidate:1001|03:probability"
+        ],
+        "claim_id": "claim:candidate:1001|03:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:1001|04:probability"
+        ],
+        "claim_id": "claim:candidate:1001|04:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:2001|01:probability"
+        ],
+        "claim_id": "claim:candidate:2001|01:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:3001|01:probability"
+        ],
+        "claim_id": "claim:candidate:3001|01:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:4001|01:probability"
+        ],
+        "claim_id": "claim:candidate:4001|01:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:5001|（203）:probability"
+        ],
+        "claim_id": "claim:candidate:5001|（203）:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:5001|（102）:probability"
+        ],
+        "claim_id": "claim:candidate:5001|（102）:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:3407|（101）:probability"
+        ],
+        "claim_id": "claim:candidate:3407|（101）:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:4305|（112）:probability"
+        ],
+        "claim_id": "claim:candidate:4305|（112）:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      },
+      {
+        "checked_against": [
+          "evidence:candidate:4427|（108）:probability"
+        ],
+        "claim_id": "claim:candidate:4427|（108）:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED"
+      }
+    ],
+    "status": "PASS",
+    "stripped_claim_ids": []
+  }
+}
