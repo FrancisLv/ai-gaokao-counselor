@@ -23927,3 +23927,14 @@ outcomes。
 - `stop_new_model_calls=true` 保持不变；发布切换本身不解除全局模型调用停止，
   也不触发模型调用；
 - `runtime_release_operation` 最大 operation 为 13。
+
+## 689. 解除全局模型调用紧急停止
+
+**日期与范围**：2027-01-02。Francis 明确确认解除紧急停止后，通过正式
+`LLMBudgetControl.SetRuntimeControl` 控制面恢复新模型调用。
+
+- 审计键：`readonly-inquiry-20270102-v032-r16-runtime-resume`；
+- `stop_new_model_calls=false`，操作人为 `acceptance-admin`；
+- 运行中的 `127.0.0.1:9001` LLM Gateway 实时返回同一状态；
+- active release 保持 `rel_vp_aa13c51be91f812b4687276f`；
+- 临时 `127.0.0.1:19001` 网关仍保持关闭；本轮未调用模型。

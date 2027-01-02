@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 与 v0.3.2 r16 均已启用；r16 为 `54/54`、`hard_gate=PASS`、41/41 人工通过；正式 EvalRun、分布门禁、人工签核与发布激活完成，active release 为 `rel_vp_aa13c51be91f812b4687276f` |
+| 状态 | v1.0 与 v0.3.2 r16 均已启用；r16 为 `54/54`、`hard_gate=PASS`、41/41 人工通过；正式 EvalRun、分布门禁、人工签核与发布激活完成，active release 为 `rel_vp_aa13c51be91f812b4687276f`，全局模型调用已恢复 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -899,3 +899,8 @@ data/golden/
     `9db2b4b848c841c7e361646418e2e2b5dfbdaecf16d41827ba4e08b4cd1a257c`；
   - 运行时为 `weighted-hit-v2` / `weighted-hit-v2-defaults` /
     `report-explain-v3`；`stop_new_model_calls=true` 保持不变。
+- 2027-01-02 Francis 进一步确认后，通过正式
+  `LLMBudgetControl.SetRuntimeControl` 解除全局紧急停止：
+  `stop_new_model_calls=false`，审计键为
+  `readonly-inquiry-20270102-v032-r16-runtime-resume`；运行中的 `9001` LLM
+  Gateway 实时读取到该状态。
