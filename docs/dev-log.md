@@ -11723,8 +11723,8 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 
 ### 文档
 
-- 新增 [ADR-0102](../adr/0102-programmatic-major-category-discovery.md)。
-- 新增 [专业类别程序化发现与三层解析契约](../specs/major-category-discovery.md)，拆为
+- 新增 [ADR-0102](adr/0102-programmatic-major-category-discovery.md)。
+- 新增 [专业类别程序化发现与三层解析契约](specs/major-category-discovery.md)，拆为
   T1 国家目录、T2 类别模型迁移、T3 确定性解析器、T4 官方目录发现、T5 省份投影、
   T6 自动重算、T7 API/后台、T8 验收回归八个实施切片。
 - 规格已发布为 GitHub issue
@@ -24092,3 +24092,58 @@ active release。
   PostgreSQL 全部成功；
 - 8/8 必需检查通过，`release` 最新提交为
   `7aa75803331bcd2b9bd4eeadc96db0eb62560f08`。
+
+## 695. 对齐可靠性公开证据并交付统一评测报告 v1
+
+**日期与范围**：2027-01-02。#188。将已经签核、验收和压测的证据收口为统一公开
+材料，不修改业务代码、用户行为、算法、数据库或 active release，不调用真实付费模型。
+
+### 证据对齐
+
+- `AI-RELIABILITY.md` 当前状态补充 GitHub Actions CI 正式验收、`release` 分支
+  保护、运行时韧性和政策问答 v0.3.2 r16 正式发布证据；
+- 通过 GitHub API 确认 `release` 分支保护已启用 required pull request review、
+  严格同步和 8 项 required status checks；
+- 签核评测索引从历史 r2 待审状态对齐到当前 active release
+  `rel_vp_aa13c51be91f812b4687276f` 的 r16 正式 EvalRun：
+  `eval_b06f496f18bee22a752c21446e0d6e5b90707bd799737718558ddbf1fcfd9b49`，
+  54/54、41/41 人工通过、`release_gate=PASS`；
+- 保留历史政策问答版本、失败批次、报告解释和 Agent 轨迹签核边界，不用旧基线
+  替代当前发布证据；
+- 明确记录 r16 绑定代码 `8c5158b`；之后的预算 fail-closed 与报告直接专业列表
+  修复已有自动化、PostgreSQL 回归和运行时人工验证，但尚无新的完整真实模型批次；
+- 故障注入矩阵和 Prompt Injection／工具越权矩阵均改为风险到具体测试入口的可点击
+  索引；
+- 更新 README 和桌面面试补强建议，移除旧的 45/45、20 面板、r2 待审及“无统一
+  报告”等过期状态。
+
+### 统一报告
+
+新增
+`docs/qa/ai-reliability-report-20270102-zh.md`，集中说明：
+
+- 证据等级、适用范围和当前 active release；
+- 画像采集、政策问答、报告解释、Agent 轨迹、历史概率、规则抽取、CI、可观测性
+  和运行时韧性统一证据表；
+- 政策问答 r16 的质量、费用、延迟和预期降级；
+- 故障恢复、Prompt Injection、隐私边界和压测结果；
+- 代表性失败、已知限制、复现入口和面试叙事主线。
+
+### 验证
+
+- `make build` 通过；
+- `make check test` 通过；
+- `make py-check py-test PY=...`：857 项通过、51 项因未配置测试库按环境跳过；
+- `python scripts/ci/check_signed_eval_datasets.py`：6 份签核 manifest 校验通过；
+- `make obs-check compose-check` 通过；
+- `gh run list --branch release` 确认当前 `release` HEAD
+  `c059e26ce9c02a43a071d7983f81f3a2553cc88f` 的 CI、PostgreSQL Integration 和
+  Offline Evaluation 三个 workflow 均成功；
+- 本地 Markdown 链接检查通过，修改文件本地链接均可解析；
+- `git diff --check` 通过。
+
+### 边界
+
+- 本轮没有新真实模型 EvalRun，没有消融对比，也没有改变 active release；
+- 真实供应商容量、数据库短暂故障恢复 SLO、Playwright E2E 和商业 SLA 仍未完成，
+  已在统一报告和 `AI-RELIABILITY.md` 中明确列出。
