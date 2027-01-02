@@ -114,6 +114,8 @@ class SignReportExplainEvalDatasetTests(unittest.TestCase):
             )
             self.assertIn("Francis", signoff)
             self.assertIn("23", signoff)
+            self.assertTrue(signoff.endswith("\n"))
+            self.assertFalse(signoff.endswith("\n\n"))
             self.assertIn(
                 manifest["dataset_sha256"],
                 signoff,

@@ -69,7 +69,7 @@ def _signoff_record(
         f"- {notes}",
         "",
     ]
-    return ("\n".join(lines) + "\n").encode("utf-8")
+    return ("\n".join(lines).rstrip() + "\n").encode("utf-8")
 
 
 def sign_report_explain_eval_dataset(
