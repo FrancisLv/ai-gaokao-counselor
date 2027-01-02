@@ -23906,3 +23906,24 @@ outcomes 固化人工结论、生成并持久化正式 EvalRun、生成同提交
   11，`stop_new_model_calls=true` 保持不变。
 
 等待 Francis 明确确认启用后，再执行正式 `activate-readonly-inquiry`。
+
+## 688. 正式发布并激活 v0.3.2 r16 release
+
+**日期与范围**：2027-01-02。Francis 确认启用
+`rel_vp_aa13c51be91f812b4687276f` 后，执行正式
+`activate-readonly-inquiry`。本轮不调用模型，不修改历史 evidence 或原始
+outcomes。
+
+- operation 12 写入 `PUBLISH`；
+- operation 13 写入 `ACTIVATE`，operator 为 `Francis`；
+- 两条操作均绑定 `evidence_bundle_sha256`：
+  `9db2b4b848c841c7e361646418e2e2b5dfbdaecf16d41827ba4e08b4cd1a257c`；
+- 目标 release 已为 `PUBLISHED`，active release 已从
+  `rel_vp_235c2554254305a01f673ece` 切换到
+  `rel_vp_aa13c51be91f812b4687276f`；
+- 运行时配置为 `weighted-hit-v2` / `weighted-hit-v2-defaults` /
+  `report-explain-v3`，policy snapshot SHA-256 为
+  `b8daa4b567bb51951fff2548bd05eda7fa760a97de4d2647ce40d5de0e73b741`；
+- `stop_new_model_calls=true` 保持不变；发布切换本身不解除全局模型调用停止，
+  也不触发模型调用；
+- `runtime_release_operation` 最大 operation 为 13。

@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 与 #183 阶段一/二已实现；r16 为 `54/54`、`hard_gate=PASS`，41/41 人工通过，正式 EvalRun、分布门禁与人工签核完成且发布 dry-run 通过；等待明确确认启用，目标 STAGING 未激活 |
+| 状态 | #180/#181 与 #183 阶段一/二已实现并启用；r16 为 `54/54`、`hard_gate=PASS`，41/41 人工通过；正式 EvalRun、分布门禁、人工签核与发布激活完成，active release 为 `rel_vp_aa13c51be91f812b4687276f` |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) · [目录与 Presenter #183](https://github.com/FrancisLv/ai-gaokao-counselor/issues/183) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -655,7 +655,20 @@ Francis 已确认 r16 人工审阅通过。基于既有 outcomes 在干净提交
 - `versioned-readonly-inquiry-release-signoff-v1` 人工签核为 `APPROVED`；
 - `READONLY_INQUIRY` 只读 dry-run 通过，`evidence_bundle_sha256` 为
   `9db2b4b848c841c7e361646418e2e2b5dfbdaecf16d41827ba4e08b4cd1a257c`；
-- 尚未执行正式激活；目标 STAGING、active release 与操作账本均未变化。
+- 当时尚未执行正式激活；目标 STAGING、active release 与操作账本均未变化。
+
+### 11.17 正式发布与激活
+
+Francis 确认启用后执行正式 `activate-readonly-inquiry`：
+
+- operation 12 写入 `PUBLISH`，operation 13 写入 `ACTIVATE`；
+- 目标 `rel_vp_aa13c51be91f812b4687276f` 已为 `PUBLISHED` 并成为 active
+  release，前值 `rel_vp_235c2554254305a01f673ece` 保留历史；
+- `evidence_bundle_sha256` 为
+  `9db2b4b848c841c7e361646418e2e2b5dfbdaecf16d41827ba4e08b4cd1a257c`；
+- 运行时为 `weighted-hit-v2` / `weighted-hit-v2-defaults` /
+  `report-explain-v3`；
+- `stop_new_model_calls=true` 保持不变，发布激活本身不恢复模型调用。
 
 ## 12. 非目标
 

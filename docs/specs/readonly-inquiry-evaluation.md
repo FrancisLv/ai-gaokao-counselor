@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r16 为 `54/54`、`hard_gate=PASS`、41/41 人工通过，正式 EvalRun、分布门禁、人工签核与发布 dry-run 已通过；等待明确确认启用，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 与 v0.3.2 r16 均已启用；r16 为 `54/54`、`hard_gate=PASS`、41/41 人工通过；正式 EvalRun、分布门禁、人工签核与发布激活完成，active release 为 `rel_vp_aa13c51be91f812b4687276f` |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -892,3 +892,10 @@ data/golden/
   - `READONLY_INQUIRY` 只读 dry-run 通过，`evidence_bundle_sha256`：
     `9db2b4b848c841c7e361646418e2e2b5dfbdaecf16d41827ba4e08b4cd1a257c`；
   - 正式激活尚未执行；目标 STAGING、active release 和操作账本均未变化。
+- 2027-01-02 Francis 确认启用后执行正式 `activate-readonly-inquiry`：
+  - operation 12 `PUBLISH`、operation 13 `ACTIVATE` 已完成；
+  - `rel_vp_aa13c51be91f812b4687276f` 已为 `PUBLISHED` 并成为 active release；
+  - `evidence_profile=READONLY_INQUIRY`，`evidence_bundle_sha256` 保持
+    `9db2b4b848c841c7e361646418e2e2b5dfbdaecf16d41827ba4e08b4cd1a257c`；
+  - 运行时为 `weighted-hit-v2` / `weighted-hit-v2-defaults` /
+    `report-explain-v3`；`stop_new_model_calls=true` 保持不变。
