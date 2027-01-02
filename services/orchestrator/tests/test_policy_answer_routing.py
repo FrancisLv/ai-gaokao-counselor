@@ -1849,6 +1849,36 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
             1,
         )
 
+    def test_scope_validation_ignores_predicate_before_major_word(
+        self,
+    ):
+        fact = ReportOverviewFact(
+            fact_id="policy.evidence.e-color.source",
+            text=(
+                "不招色盲的专业：计算机科学与技术。"
+                "不招单色识别不全者的专业：人工智能。"
+            ),
+        )
+        bundle = ReportFactBundle(
+            facts=(fact,),
+            citations=(),
+            forbidden_names=(),
+        )
+
+        for fragment in (
+            "色弱考生均限报专业包括：计算机科学与技术。",
+            (
+                "色盲、色盲色弱和单色识别不全者"
+                "分别不能报的专业如下：人工智能。"
+            ),
+        ):
+            with self.subTest(fragment=fragment):
+                _validate_policy_model_claims(
+                    raw_fragments=(fragment,),
+                    used_fact_ids=(fact.fact_id,),
+                    fact_bundle=bundle,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
