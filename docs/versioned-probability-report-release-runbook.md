@@ -442,9 +442,9 @@ $PY scripts/run_report_explain_real_eval.py \
   --dataset data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_<release-suffix> \
   --evaluation-target staging \
   --batch-id <authorized-batch-id> \
-  --max-provider-attempts 45 \
-  --cost-limit-micro-cny 3000000 \
-  --token-limit 5000000 \
+  --max-provider-attempts 70 \
+  --cost-limit-micro-cny 2000000 \
+  --token-limit 1000000 \
   --print-gateway-policy > /authorized/gateway-policy.json
 
 APP_ENV=local \
@@ -461,9 +461,9 @@ go run ./cmd/llm-gateway \
 `APP_ENV=local/test` 下只有显式设置 `GLOBAL_BUDGET_UNLIMITED_LOCAL=true` 才可
 关闭全站日上限，缺省会拒绝启动。
 
-当前执行器硬上限为 `3,000,000 CNY_MICRO`（`¥3.00`）、45 次 attempts 和
-`5,000,000` tokens；历史 staging 批次中的 `8,866,000 CNY_MICRO`／36 次上限
-不再作为当前执行参数：
+当前执行器记录的是已执行 r2 的上限：`2,000,000 CNY_MICRO`（`¥2.00`）、70 次
+attempts 和 `1,000,000` tokens；它不是后续 r3 的授权。历史 staging 批次中的
+`8,866,000 CNY_MICRO`／36 次上限和已执行的 r1 上限同样不能复用：
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
@@ -473,9 +473,9 @@ $PY scripts/run_report_explain_real_eval.py \
   --llm-gateway 127.0.0.1:19001 \
   --output /authorized/real-model-outcomes.jsonl \
   --batch-id <authorized-batch-id> \
-  --max-provider-attempts 45 \
-  --cost-limit-micro-cny 3000000 \
-  --token-limit 5000000
+  --max-provider-attempts 70 \
+  --cost-limit-micro-cny 2000000 \
+  --token-limit 1000000
 ```
 
 执行器只创建绑定额定 `STAGING` release 的合成 `BLOCKED/REPORT_EXPLAIN_EVAL`
@@ -521,17 +521,22 @@ $PY scripts/bind_report_explain_eval_release.py \
 `ACTIVATE`／`ROLLBACK` 指向的未撤销 `PUBLISHED` release；默认
 `--target-mode staging` 行为保持不变。
 
-2. 生成临时网关策略；#190 已批准上限为 `45` attempts、
-   `3,000,000 CNY_MICRO`（`¥3.00`）和 `5,000,000` tokens：
+r2 已按 Francis 批准的上限（`70` attempts、`2,000,000 CNY_MICRO`／`¥2.00`、
+`1,000,000` tokens）完整执行：54 attempts、`850,536 CNY_MICRO`、81,572 tokens，
+17/23 通过，`hard_gate=FAIL`。r2 只作诊断，不创建正式 EvalRun。六条失败已在代码中
+修复并通过离线契约；下一次真实执行必须使用新批次并先获得新的预算批准。
+
+2. 获得新预算批准并更新执行器上限后，生成临时网关策略。以下为 r2 已执行参数的
+   示例，不能作为后续批次的自动授权：
 
 ```bash
 $PY scripts/run_report_explain_real_eval.py \
   --dataset data/golden/report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f \
   --evaluation-target active \
   --batch-id <authorized-active-batch> \
-  --max-provider-attempts 45 \
-  --cost-limit-micro-cny 3000000 \
-  --token-limit 5000000 \
+  --max-provider-attempts 70 \
+  --cost-limit-micro-cny 2000000 \
+  --token-limit 1000000 \
   --print-gateway-policy > /authorized/gateway-policy.json
 ```
 
@@ -562,13 +567,17 @@ $PY scripts/run_report_explain_real_eval.py \
   --llm-gateway 127.0.0.1:19001 \
   --output /authorized/real-model-outcomes.jsonl \
   --batch-id <authorized-active-batch> \
-  --max-provider-attempts 45 \
-  --cost-limit-micro-cny 3000000 \
-  --token-limit 5000000
+  --max-provider-attempts 70 \
+  --cost-limit-micro-cny 2000000 \
+  --token-limit 1000000
 ```
 
 执行结束后立即停止临时网关。结果必须先进入人工逐条审阅；审阅通过前保持
 `BLOCKED_PENDING_HUMAN_REVIEW`，不得把它写成新的发布或激活证据。
+
+本次 r2 已在 `hard_gate=FAIL` 阶段停止，没有正式 EvalRun；诊断摘要保存在
+`data/eval/report-explain-20270102-v027-active-r2/diagnostic.json`。修复后的下一
+批次尚未执行，必须等待新的预算批准。
 
 ## 5. 发布并切换
 

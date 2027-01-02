@@ -124,6 +124,12 @@ _BJU_ARTICLE_15_EXCERPT = (
     "（满分150分）。"
 )
 
+# 这些模型恢复用例需要真实经过 planner；使用明确要求解释机制的复杂问法，
+# 避免被 ADR-0140 的“直接单政策事实”确定性短路正确绕过。
+_COMPLEX_BOUND_POLICY_QUESTION = (
+    "为什么北京工业大学 203专业组的资格限制是这些要求？"
+)
+
 
 def _explain_payload(
     payload: dict,
@@ -528,7 +534,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=_COMPLEX_BOUND_POLICY_QUESTION,
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -740,7 +746,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=_COMPLEX_BOUND_POLICY_QUESTION,
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -3144,7 +3150,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=_COMPLEX_BOUND_POLICY_QUESTION,
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -3355,7 +3361,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 session_id=uuid4(),
                 run_id=uuid4(),
                 release_id=release_id,
-                question="北京工业大学 203专业组有哪些资格限制？",
+                question=_COMPLEX_BOUND_POLICY_QUESTION,
                 parent_payload=payload,
                 scope={
                     "province": "湖南",
@@ -4758,6 +4764,38 @@ class ReportExplanationContractTests(unittest.TestCase):
         self.assertIn("电子信息工程", output["answer"])
         self.assertIn("软件工程", output["answer"])
 
+    def test_pure_direct_major_list_skips_model(self):
+        class UnexpectedModel:
+            def __init__(self):
+                self.plan_requests = []
+                self.answer_requests = []
+
+            async def plan(self, request):
+                self.plan_requests.append(request)
+                raise AssertionError(
+                    "直接专业列表不应调用 plan 模型"
+                )
+
+            async def answer(self, request):
+                self.answer_requests.append(request)
+                raise AssertionError(
+                    "直接专业列表不应调用 answer 模型"
+                )
+
+        model = UnexpectedModel()
+        output = _explain_payload(
+            _load_v026_bound_parent_payload(),
+            "北京工业大学 203专业组包含哪些专业？",
+            model=model,
+        )
+
+        self.assertEqual(output["status"], "ANSWERED")
+        self.assertFalse(output["degraded"], output)
+        self.assertIn("电子信息工程", output["answer"])
+        self.assertIn("软件工程", output["answer"])
+        self.assertEqual(model.plan_requests, [])
+        self.assertEqual(model.answer_requests, [])
+
     def test_mixed_direct_major_list_still_requires_summary(self):
         from app.run_lifecycle.report_explain_agent import (
             ReportAnswerBlockDraft,
@@ -4815,6 +4853,96 @@ class ReportExplanationContractTests(unittest.TestCase):
             output["degradation_reason"],
             "MODEL_SUMMARY_REQUIRED",
         )
+
+    def test_pure_policy_question_skips_model_when_deterministic(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+        from rag.policy_retrieval import (
+            PolicyRetrievalDiagnostics,
+            PolicyRetrievalResult,
+        )
+        from test_run_lifecycle_conversation import policy_evidence
+
+        class UnexpectedModel:
+            def __init__(self):
+                self.plan_requests = []
+                self.answer_requests = []
+
+            async def plan(self, request):
+                self.plan_requests.append(request)
+                raise AssertionError(
+                    "纯政策问题不应调用 plan 模型"
+                )
+
+            async def answer(self, request):
+                self.answer_requests.append(request)
+                raise AssertionError(
+                    "纯政策问题不应调用 answer 模型"
+                )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=payload_release_id,
+                    evidence=(
+                        policy_evidence(
+                            evidence_id=(
+                                "evidence-pure-policy-deterministic"
+                            ),
+                            release_id=payload_release_id,
+                            school_id="30",
+                            title=(
+                                "北京工业大学2025年本科招生章程"
+                            ),
+                            section_path=(
+                                "第四章 录取 > 第十五条"
+                            ),
+                            excerpt=_BJU_ARTICLE_15_EXCERPT,
+                        ),
+                    ),
+                    diagnostics=PolicyRetrievalDiagnostics(),
+                )
+
+        payload = _load_v026_bound_parent_payload()
+        payload_release_id = payload["release_id"]
+        model = UnexpectedModel()
+        outcome = asyncio.run(
+            ReportExplanationAgent(
+                model,
+                policy_retriever=Retriever(),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=payload_release_id,
+                question=(
+                    "北京工业大学 203专业组有哪些资格限制？"
+                ),
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+        output = outcome.payload
+
+        self.assertEqual(output["status"], "ANSWERED")
+        self.assertFalse(output["degraded"], output)
+        self.assertEqual(
+            output["policy_answer_routing"]["answer_mode"],
+            "DETERMINISTIC",
+        )
+        self.assertIn("外语单科", output["answer"])
+        self.assertIn("110分", output["answer"])
+        self.assertEqual(model.plan_requests, [])
+        self.assertEqual(model.answer_requests, [])
 
     def test_fallback_keeps_requested_candidate_group(self):
         payload = _load_v024_payload_with_bju_102_and_203()

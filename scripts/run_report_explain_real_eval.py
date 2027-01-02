@@ -56,10 +56,10 @@ from eval.release_evaluation_target import (  # noqa: E402
 from rag.policy_retrieval import PolicyRetrievalError  # noqa: E402
 
 
-AUTHORIZED_MAX_PROVIDER_ATTEMPTS = 45
-# #190 已批准的当前 active release 报告解释复验预算。
-AUTHORIZED_COST_LIMIT_MICRO_CNY = 3_000_000
-AUTHORIZED_TOKEN_LIMIT = 5_000_000
+AUTHORIZED_MAX_PROVIDER_ATTEMPTS = 70
+# #190 r2 已执行上限；这不是后续 r3 新批次的自动授权。
+AUTHORIZED_COST_LIMIT_MICRO_CNY = 2_000_000
+AUTHORIZED_TOKEN_LIMIT = 1_000_000
 DEFAULT_BATCH_ID = "spec141-20261227-batch1"
 REPORT_EXPLAIN_SCOPE = {
     "province": "湖南",

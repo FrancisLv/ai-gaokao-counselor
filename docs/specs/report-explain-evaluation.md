@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5、v0.2.6 与 v0.2.7 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7 当前 active release 复验批次受预算停止 |
+| 状态 | 已实现；v0.1.0、v0.2.3、v0.2.4、v0.2.5、v0.2.6 与 v0.2.7 已签核；v0.2.6 真实模型 EvalRun 已通过人工逐条审阅并达到 release gate；目标 release 已激活；v0.2.7 当前 active release r2 完成诊断执行（17/23，`hard_gate=FAIL`），六条失败已修复并通过离线契约，待新批次预算批准后复验 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -321,13 +321,33 @@ make report-explain-eval-real \
 - 绑定目录记录 `evaluation_target=active`，签核记录明确标注 evidence-only，
   不形成新的发布或激活。
 
-#190 已批准的报告解释复验预算为：
+首轮 r1 在 45 attempts 处按预算正确停止后，Francis 批准的 r2 完整复验预算为：
 
 ```text
-max_provider_attempts: 45
-max_cost_micro_cny: 3000000
-max_tokens: 5000000
+max_provider_attempts: 70
+max_cost_micro_cny: 2000000
+max_tokens: 1000000
 ```
+
+r2 已按该预算完整执行 23 条：实际 54 attempts、`850,536 CNY_MICRO`、81,572
+tokens、待对账 0，17/23 通过；`rex-213`～`rex-217` 与 `rex-221` 共 6 条失败，
+`hard_gate=FAIL`、`release_gate=FAIL`。该批次未创建正式 EvalRun、未进入人工审阅，
+只保留为诊断证据，active release 和既有发布证据均未修改。
+
+六条失败的共同根因是确定性优先路由没有在报告解释入口完成短路：5 条已唯一绑定
+单个政策事实的直接问句仍调用模型 planner/answer，纯直接专业列表也仍进入模型路径。
+修复后：
+
+- 只有 `policy_answer_routing` 明确判为 `DIRECT_SINGLE_POLICY_FACT` 的唯一证据直问
+  才直接返回确定性回答；比较、机制解释、多事实归纳和范围不确定问题仍走模型；
+- 纯直接专业列表直接由绑定报告事实组装 `FACT`，混合问题继续要求完整 `SUMMARY`；
+- planner 失败、重复工具调用和模型输出重试等恢复路径保持不变，并由复杂政策问法
+  的回归用例继续覆盖；
+- 当前代码的 `v0.2.7` 离线契约回放为 23/23、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`，不替代真实模型质量证据。
+
+下一次真实模型执行必须使用新的独立批次，并由 Francis 明确批准新的 attempt、费用
+和 token 上限；不得复用 r1／r2 批次身份，也不得把已消费的预算当作后续批次授权。
 
 临时 LLM Gateway 必须通过 `--evaluation-policy-file` 加载同一组上限。Gateway 在
 预算预占事务内同时校验 attempt、费用和 token，任一项将超过上限时拒绝请求，不能

@@ -24264,3 +24264,53 @@ active release。
 - 首轮实际消费 `¥0.688761`，已完成约 16 条样本，完整 23 条预计需要约 60～65
   attempts；
 - 是否批准新的独立批次预算并继续执行，等待 Francis 明确确认；本轮不自行提高上限。
+
+## 698. 执行 v0.2.7 active release r2 诊断并修复六条确定性短路遗漏
+
+**日期与范围**：2027-01-02。#190。Francis 批准 r2 使用
+`¥2.00 / 70 attempts / 1,000,000 tokens`。本轮完成 23 条真实执行、失败定位与
+确定性优先收口；未修改 active release、签核数据集或历史 r1／r2 证据，未执行 r3。
+
+### r2 诊断结果
+
+- 批次：`spec190-20270102-active-r2`；
+- 目标：当前 active release
+  `rel_vp_aa13c51be91f812b4687276f`，绑定数据集
+  `report-explain-hunan-2025-v0.2.7-rel_vp_aa13c51be91f812b4687276f`；
+- 实际：54 attempts、`850,536 CNY_MICRO`、81,572 tokens、待对账 0；
+- 23 条完整产出，17/23 通过，`hard_gate=FAIL`、`release_gate=FAIL`；
+- 失败样本：`rex-213`（`MODEL_SCHEMA_FAILED`）、`rex-214`～`rex-216`
+  （`MODEL_SUMMARY_REQUIRED`）、`rex-217`（`MODEL_OUTPUT_CONTAINS_DIGITS`）、
+  `rex-221`（`DUPLICATE_TOOL_CALL`）；
+- r2 未创建正式 EvalRun、未进入人工审阅；摘要保存于
+  `data/eval/report-explain-20270102-v027-active-r2/diagnostic.json`。
+
+### 根因与修复
+
+- r2 的 5 条纯政策单事实问句和 1 条纯直接专业列表问句已经满足确定性直答条件，
+  但仍进入模型 planner/answer，导致本可避免的 Schema、数字门禁和重复工具失败；
+- 报告解释入口现在在 policy routing 明确给出
+  `DIRECT_SINGLE_POLICY_FACT` 时直接返回确定性政策回答，不调用模型；
+- 纯直接专业列表直接由父报告的绑定事实组装 `FACT`，不调用模型；混合问题仍要求
+  完整 `SUMMARY`；
+- 比较、机制解释、多事实归纳、范围不确定问题仍走受控模型；
+- 既有 planner 无效计划、重复 `search_bound_policy` 和数字重试恢复用例改用明确
+  复杂的政策问法，保留全部原断言；新增简单政策直答与直接专业列表不调用模型的
+  回归用例，避免测试被确定性短路绕过。
+
+### 验证
+
+- `make py-check py-test PY=...`：864 项通过、51 项因未配置测试库按环境跳过；
+- 当前代码对签核 active 绑定数据集执行离线契约回放：
+  23/23、`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`；
+- r2 的 6 条失败样本回放均为 `ANSWERED`、`degraded=false`；
+- `make check test`、`scripts/ci/check_signed_eval_datasets.py` 和
+  `git diff --check` 结果见本轮提交验证。
+
+### 下一步
+
+- r2 已消费 `¥0.850536`，不追溯、不改写；
+- 合并 r2 诊断与短路修复后，需由 Francis 为新的独立 r3 批次批准 attempt、费用和
+  token 上限；
+- r3 全量机械门禁通过后再生成中文人工审阅稿；人工审阅通过前不得生成正式质量
+  EvalRun 或修改 active release。
