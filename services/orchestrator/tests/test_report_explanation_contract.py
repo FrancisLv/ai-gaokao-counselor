@@ -3385,6 +3385,10 @@ class ReportExplanationContractTests(unittest.TestCase):
             ReportExplanationAgent,
             ReportToolPlan,
         )
+        from app.run_lifecycle.major_catalog import (
+            MajorCatalogSnapshot,
+            StaticMajorCatalog,
+        )
         from rag.policy_retrieval import (
             PolicyRetrievalDiagnostics,
             PolicyRetrievalResult,
@@ -3420,6 +3424,20 @@ class ReportExplanationContractTests(unittest.TestCase):
                 )
 
         retriever = Retriever()
+        major_catalog = StaticMajorCatalog((
+            MajorCatalogSnapshot(
+                catalog_version=(
+                    "cn-undergraduate-2025-full-v1"
+                ),
+                application_year=2025,
+                major_names=(
+                    "动画",
+                    "计算机科学与技术",
+                    "视觉传达设计",
+                    "环境设计",
+                ),
+            ),
+        ))
         for fragment in (
             "该专业组所有专业都建议慎重填报",
             "动画专业也建议慎重填报",
@@ -3454,6 +3472,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                     ReportExplanationAgent(
                         model,
                         policy_retriever=retriever,
+                        major_catalog=major_catalog,
                     ).explain(
                         result_version=uuid4(),
                         parent_result_version=uuid4(),
@@ -3492,6 +3511,49 @@ class ReportExplanationContractTests(unittest.TestCase):
                     "视觉传达设计、环境设计等专业",
                     outcome.payload["answer"],
                 )
+
+        unavailable_model = _ScriptedModel(
+            plans=(
+                ReportToolPlan(action="READY_TO_ANSWER"),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(),
+        )
+        unavailable_outcome = asyncio.run(
+            ReportExplanationAgent(
+                unavailable_model,
+                policy_retriever=retriever,
+                major_catalog=StaticMajorCatalog(()),
+            ).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=release_id,
+                question=(
+                    "请解释北京工业大学 203专业组"
+                    "有哪些资格限制？"
+                ),
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            )
+        )
+
+        self.assertEqual(
+            unavailable_outcome.payload["degradation_reason"],
+            "MAJOR_CATALOG_UNAVAILABLE",
+        )
+        self.assertEqual(unavailable_model.answer_requests, [])
+        self.assertIn(
+            "视觉传达设计、环境设计等专业",
+            unavailable_outcome.payload["answer"],
+        )
 
     def test_policy_answer_ignores_model_followups_for_supported_templates(
         self,

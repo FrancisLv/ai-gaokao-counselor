@@ -80,6 +80,7 @@ from app.run_lifecycle.intake import (
     IntakeParser, IntakeRequest, default_fields, form_required, parse_intake, validate_text,
 )
 from app.run_lifecycle.intake_state import issues_from_view
+from app.run_lifecycle.major_catalog import MajorCatalog
 from app.run_lifecycle.historical_demo import (
     load_historical_demo,
     select_historical_release,
@@ -686,6 +687,7 @@ class RunLifecycle:
         clock: Callable[[], datetime] | None = None,
         algo_client: AlgoClient | None = None,
         policy_retriever: PolicyRetriever | None = None,
+        major_catalog: MajorCatalog | None = None,
         entailment_verifier: EntailmentVerifier | None = None,
         structured_evidence_authority: StructuredEvidenceAuthority | None = None,
         derived_evidence_recomputer: DerivedEvidenceRecomputer | None = None,
@@ -713,6 +715,7 @@ class RunLifecycle:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._algo_client = algo_client
         self._policy_retriever = policy_retriever
+        self._major_catalog = major_catalog
         self._entailment_verifier = entailment_verifier
         self._structured_evidence_authority = structured_evidence_authority
         self._derived_evidence_recomputer = derived_evidence_recomputer
@@ -7935,6 +7938,7 @@ class RunLifecycle:
         agent = PolicyAnswerAgent(
             self._report_explanation_model,
             policy_retriever=self._policy_retriever,
+            major_catalog=self._major_catalog,
         )
         try:
             answer_kwargs = {
@@ -12318,6 +12322,7 @@ class RunLifecycle:
         agent = ReportExplanationAgent(
             self._report_explanation_model,
             policy_retriever=self._policy_retriever,
+            major_catalog=self._major_catalog,
         )
         outcome = None
         if direct_projection is not None:

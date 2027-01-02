@@ -21,6 +21,9 @@ async def _serve() -> None:
     )
     from app.run_lifecycle.intake import GrpcIntakeParser
     from app.run_lifecycle.llm_report import GrpcReportNarrativeWriter
+    from app.run_lifecycle.major_catalog import (
+        PostgresMajorCatalog,
+    )
     from app.run_lifecycle.policy import PostgresPolicyRetriever
     from app.run_lifecycle.report_explain_agent import (
         GrpcReportExplanationModel,
@@ -95,6 +98,7 @@ async def _serve() -> None:
                 else None
             ),
             algo_client=algo_client,
+            major_catalog=PostgresMajorCatalog(dsn),
             policy_retriever=PostgresPolicyRetriever(
                 dsn,
                 embedding_model=os.getenv("POLICY_EMBEDDING_MODEL"),

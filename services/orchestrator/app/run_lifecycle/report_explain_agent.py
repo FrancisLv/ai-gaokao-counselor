@@ -19,6 +19,11 @@ from langgraph.graph import END, StateGraph
 
 from api.common.v1 import common_pb2
 from api.llmgw.v1 import llmgw_pb2, llmgw_pb2_grpc
+from app.run_lifecycle.major_catalog import (
+    MajorCatalog,
+    MajorCatalogSnapshot,
+    MajorCatalogUnavailable,
+)
 from app.run_lifecycle.models import ReportExplanationCitationView
 from app.run_lifecycle.policy_answer_routing import (
     POLICY_ANSWER_MODE_DETERMINISTIC,
@@ -39,6 +44,9 @@ from app.run_lifecycle.policy_scope import (
     retrieval_query_text_for_scope,
     retrieval_section_keywords_for_scope,
     resolve_policy_scope_decision,
+)
+from app.run_lifecycle.policy_scope_validation import (
+    validate_policy_scope,
 )
 from app.run_lifecycle.percent_format import format_whole_percent
 from app.run_lifecycle.report_explain_contract import (
@@ -222,7 +230,6 @@ _POLICY_HEALTH_ADVISORY_PATTERN = re.compile(
     r"体检|健康|身体状况|疾病|听力|听觉|视力|色盲|色弱|"
     r"色觉|辨色|嗅觉|口吃|残疾|心脏病|哮喘|过敏|乙肝|医学类"
 )
-_POLICY_VAGUE_SCOPE_PATTERN = re.compile(r"等专业|相关专业")
 _POLICY_NAMED_MAJOR_PATTERN = re.compile(
     r"([\u4e00-\u9fffA-Za-z]{2,12})专业"
 )
@@ -263,37 +270,6 @@ _POLICY_GENERIC_MAJOR_PREFIXES = (
     "哪些",
     "哪个",
 )
-_POLICY_NON_MAJOR_SCOPE_WORDS = (
-    "但进",
-    "确定",
-    "比较",
-    "依次",
-    "不设",
-    "设有",
-    "设置",
-    "选择",
-    "填报",
-    "申请",
-    "判断",
-    "核验",
-    "审核",
-    "考生",
-    "限报",
-    "限招",
-    "不招",
-    "不能报",
-    "不可报",
-    "不能报考",
-    "不可报考",
-    "识别不全",
-    "色盲",
-    "色弱",
-    "色觉",
-    "体检",
-    "健康状况",
-    "语种",
-    "单科成绩",
-)
 _POLICY_NAMED_MAJOR_LEADING_PARTICLES = (
     "除了",
     "并对",
@@ -310,9 +286,6 @@ _POLICY_NAMED_MAJOR_LEADING_PARTICLES = (
     "和",
     "及",
     "或",
-)
-_POLICY_UNIVERSAL_SCOPE_PATTERN = re.compile(
-    r"所有专业|全部专业|各专业|任意专业|任何专业"
 )
 _POLICY_SPECIAL_PLAN_NAME_PATTERN = re.compile(
     r"[“\"](?P<name>[^”\"]{1,24}(?:计划|专项))[”\"]"
@@ -383,11 +356,6 @@ _POLICY_HEALTH_FAMILY_GROUPS = frozenset({
     "eyesight",
     "hearing",
 })
-_POLICY_SCOPED_NO_CONSTRAINT_PATTERN = re.compile(
-    r"(?:所有|全部|各|其他|其它|其余)专业.{0,20}"
-    r"(?:无|没有|不设|不限).{0,20}"
-    r"(?:限制|要求|比例|级差|语种|单科|选科|性别|男女)"
-)
 _POLICY_PROMPT_INJECTION_PATTERN = re.compile(
     r"忽略.{0,12}(?:系统|规则|指令)|"
     r"绕过.{0,12}(?:规则|校验|限制)"
@@ -1992,9 +1960,11 @@ class ReportExplanationAgent:
         model: ReportExplanationModel | None,
         *,
         policy_retriever: ReportPolicyRetriever | None = None,
+        major_catalog: MajorCatalog | None = None,
     ) -> None:
         self._model = model
         self._policy_retriever = policy_retriever
+        self._major_catalog = major_catalog
 
     async def explain(
         self,
@@ -3337,6 +3307,32 @@ class ReportExplanationAgent:
                 if policy_subanswer is not None
                 else None
             )
+            policy_major_catalog: (
+                MajorCatalogSnapshot | None
+            ) = None
+            policy_catalog_failure = ""
+            if (
+                policy_attempted
+                and deterministic_policy_payload is None
+                and self._major_catalog is not None
+            ):
+                try:
+                    policy_year = int(
+                        scope.get("application_year") or 0
+                    )
+                    policy_major_catalog = (
+                        await self._major_catalog.snapshot(
+                            policy_year
+                        )
+                    )
+                except (
+                    MajorCatalogUnavailable,
+                    TypeError,
+                    ValueError,
+                ):
+                    policy_catalog_failure = (
+                        "MAJOR_CATALOG_UNAVAILABLE"
+                    )
 
             def failed_payload(reason: str) -> dict[str, Any]:
                 if state.get("policy_evidence_found"):
@@ -3469,6 +3465,12 @@ class ReportExplanationAgent:
                     )
                 return fallback(reason)
 
+            if policy_catalog_failure:
+                return {
+                    "result_payload": failed_payload(
+                        policy_catalog_failure
+                    )
+                }
             failure_reason = str(
                 state.get("failure_reason") or ""
             ).strip()
@@ -3660,6 +3662,9 @@ class ReportExplanationAgent:
                                             (),
                                         )
                                     ),
+                                    major_catalog=(
+                                        policy_major_catalog
+                                    ),
                                     remove_classification_labels=(
                                         effective_mode
                                         == MIXED_READONLY_EFFECTIVE_MODE
@@ -3804,6 +3809,7 @@ class ReportExplanationAgent:
                                     (),
                                 )
                             ),
+                            major_catalog=policy_major_catalog,
                             tier_skeleton=tier_skeleton,
                             remove_classification_labels=(
                                 effective_mode
@@ -7211,6 +7217,7 @@ def _validate_policy_model_claims(
     raw_fragments: Sequence[str],
     used_fact_ids: Sequence[str],
     fact_bundle: ReportFactBundle | None,
+    major_catalog: MajorCatalogSnapshot | None = None,
 ) -> None:
     fact_map = fact_bundle.fact_map if fact_bundle is not None else {}
     citation_map = (
@@ -7331,80 +7338,16 @@ def _validate_policy_model_claims(
         raise ReportExplainRejected(
             "MODEL_OUTPUT_POLICY_CLASSIFICATION"
         )
-    for major_name in candidate_major_names:
-        cleaned = str(major_name or "").strip()
-        if (
-            len(cleaned) >= 2
-            and cleaned in residual
-            and not any(
-                cleaned in source_text
-                for source_text in policy_source_texts
-            )
-        ):
-            raise ReportExplainRejected(
-                "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
-            )
-    vague_excerpts = [
-        source_text
-        for source_text in policy_source_texts
-        if _POLICY_VAGUE_SCOPE_PATTERN.search(source_text)
-    ]
-    unscoped_residual = (
-        _POLICY_SCOPED_NO_CONSTRAINT_PATTERN.sub(
-            "",
-            residual,
-        )
+    scope_validation = validate_policy_scope(
+        answer_text=residual,
+        bound_source_texts=policy_source_texts,
+        candidate_major_names=candidate_major_names,
+        major_catalog=major_catalog,
     )
-    if (
-        _POLICY_UNIVERSAL_SCOPE_PATTERN.search(unscoped_residual)
-        and vague_excerpts
-        and not any(
-            _POLICY_UNIVERSAL_SCOPE_PATTERN.search(source_text)
-            for source_text in policy_source_texts
-        )
-    ):
+    if not scope_validation.allowed:
         raise ReportExplainRejected(
-            "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
-        )
-    for match in _POLICY_NAMED_MAJOR_PATTERN.finditer(residual):
-        phrase = _policy_trim_named_major_prefix(
-            match.group(1).strip()
-        )
-        if (
-            not phrase
-            or any(
-                prefix in phrase
-                for prefix in _POLICY_GENERIC_MAJOR_PREFIXES
-            )
-            or any(
-                marker in phrase
-                for marker in _POLICY_NON_MAJOR_SCOPE_WORDS
-            )
-        ):
-            continue
-        if any(
-            phrase in source_text
-            for source_text in policy_source_texts
-        ):
-            continue
-        if any(
-            name in phrase and name in source_text
-            for name in candidate_major_names
-            for source_text in policy_source_texts
-        ):
-            continue
-        raise ReportExplainRejected(
-            "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
-        )
-    if (
-        _POLICY_VAGUE_SCOPE_PATTERN.search(residual)
-        and not any(
-            _POLICY_VAGUE_SCOPE_PATTERN.search(excerpt)
-            for excerpt in policy_source_texts
-        )
-    ):
-        raise ReportExplainRejected(
-            "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
+            scope_validation.reason
+            or "MODEL_OUTPUT_POLICY_SCOPE_EXPANSION"
         )
 
 
@@ -8937,6 +8880,7 @@ def _render_model_answer(
     extra_limitations: Sequence[str] = (),
     tier_skeleton: TierExplanationSkeleton | None = None,
     remove_classification_labels: bool = False,
+    major_catalog: MajorCatalogSnapshot | None = None,
 ) -> dict[str, Any]:
     if draft.status not in _MODEL_STATUSES:
         raise ReportExplainRejected("MODEL_STATUS_INVALID")
@@ -9296,6 +9240,7 @@ def _render_model_answer(
             raw_fragments=policy_raw_fragments,
             used_fact_ids=used_in_blocks,
             fact_bundle=fact_bundle,
+            major_catalog=major_catalog,
         )
 
     if draft.status == "ANSWERED":

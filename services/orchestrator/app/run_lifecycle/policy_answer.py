@@ -14,6 +14,11 @@ from app.run_lifecycle.models import (
     ReportExplanationActionView,
     ReportExplanationBlockView,
 )
+from app.run_lifecycle.major_catalog import (
+    MajorCatalog,
+    MajorCatalogSnapshot,
+    MajorCatalogUnavailable,
+)
 from app.run_lifecycle.readonly_inquiry import (
     EFFECTIVE_MODE_POLICY_QA,
     READONLY_INQUIRY_ANSWER_SCHEMA_VERSION,
@@ -225,9 +230,11 @@ class PolicyAnswerAgent:
         model: ReportExplanationModel | None,
         *,
         policy_retriever: ReportPolicyRetriever | None,
+        major_catalog: MajorCatalog | None = None,
     ) -> None:
         self._model = model
         self._policy_retriever = policy_retriever
+        self._major_catalog = major_catalog
 
     async def answer(
         self,
@@ -509,9 +516,27 @@ class PolicyAnswerAgent:
             == POLICY_SCOPE_SCHOOL_WIDE_ENUMERATION
             else ()
         )
+        major_catalog_snapshot: (
+            MajorCatalogSnapshot | None
+        ) = None
         if self._model is None:
             failure_reason = "READONLY_MODEL_NOT_CONFIGURED"
-        else:
+        elif self._major_catalog is not None:
+            try:
+                major_catalog_snapshot = (
+                    await self._major_catalog.snapshot(
+                        int(scope.application_year or 0)
+                    )
+                )
+            except (
+                MajorCatalogUnavailable,
+                TypeError,
+                ValueError,
+            ):
+                failure_reason = (
+                    "MAJOR_CATALOG_UNAVAILABLE"
+                )
+        if self._model is not None and not failure_reason:
             def render_policy_answer(
                 prepared: ReportAnswerDraft,
                 *,
@@ -537,6 +562,7 @@ class PolicyAnswerAgent:
                         if outcome.limitation
                         else ()
                     ),
+                    major_catalog=major_catalog_snapshot,
                     remove_classification_labels=True,
                 )
 
@@ -775,6 +801,7 @@ class PolicyAnswerAgent:
             lease=lease,
             model=self._model,
             policy_retriever=self._policy_retriever,
+            major_catalog=self._major_catalog,
             result_version=durable_result_version,
             run_id=run_id,
             principal_id=principal_id,

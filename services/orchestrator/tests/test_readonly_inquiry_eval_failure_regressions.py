@@ -2688,6 +2688,93 @@ class PolicyAnswerFailureTests(
             outcome.payload["answer"],
         )
 
+    async def test_missing_major_catalog_falls_back_before_model_call(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.major_catalog import (
+            StaticMajorCatalog,
+        )
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        evidence = _fixture_result(
+            dataset,
+            "ri-004-policy-general-rules-default-year",
+        ).evidence[0]
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            def __init__(self):
+                self.calls = 0
+
+            async def answer(self, request):
+                self.calls += 1
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=(
+                                "北京工业大学招生章程中有录取规则。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        model = Model()
+        outcome = await PolicyAnswerAgent(
+            model,
+            policy_retriever=Retriever(),
+            major_catalog=StaticMajorCatalog(()),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-missing-catalog",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text="北京工业大学招生章程有哪些录取规则？",
+            resolution=replace(
+                _policy_resolution(school_id="30"),
+                policy_scope_kind="SCHOOL_WIDE_ENUMERATION",
+                deterministic_policy_scope=(
+                    "SCHOOL_WIDE_ENUMERATION"
+                ),
+                policy_scope_decision_source="DETERMINISTIC",
+            ),
+            school_name="北京工业大学",
+        )
+
+        self.assertEqual(model.calls, 0)
+        self.assertEqual(
+            outcome.payload["answer_mode"],
+            "DETERMINISTIC_FALLBACK",
+        )
+        self.assertTrue(outcome.payload["degraded"])
+        self.assertEqual(
+            outcome.payload["degradation_reason"],
+            "MAJOR_CATALOG_UNAVAILABLE",
+        )
+
     async def test_school_wide_incomplete_answer_retries_once_with_feedback(
         self,
     ):

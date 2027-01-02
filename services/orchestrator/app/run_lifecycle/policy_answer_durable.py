@@ -34,6 +34,11 @@ from app.run_lifecycle.agent_execution_store import (
     RunLeaseFence,
     persist_agent_node_duration_samples,
 )
+from app.run_lifecycle.major_catalog import (
+    MajorCatalog,
+    MajorCatalogSnapshot,
+    MajorCatalogUnavailable,
+)
 from app.run_lifecycle import policy_answer as pa
 from app.run_lifecycle import report_explain_agent as rea
 from app.run_lifecycle.policy_answer_routing import (
@@ -349,6 +354,7 @@ async def run_durable_policy_answer(
     lease: RunLeaseFence,
     model: rea.ReportExplanationModel | None,
     policy_retriever: rea.ReportPolicyRetriever | None,
+    major_catalog: MajorCatalog | None = None,
     result_version: UUID,
     run_id: UUID,
     principal_id: str,
@@ -771,7 +777,25 @@ async def run_durable_policy_answer(
             failure_reason = (
                 "READONLY_MODEL_NOT_CONFIGURED"
             )
-        else:
+        major_catalog_snapshot: (
+            MajorCatalogSnapshot | None
+        ) = None
+        if model is not None and major_catalog is not None:
+            try:
+                major_catalog_snapshot = (
+                    await major_catalog.snapshot(
+                        int(scope.application_year or 0)
+                    )
+                )
+            except (
+                MajorCatalogUnavailable,
+                TypeError,
+                ValueError,
+            ):
+                failure_reason = (
+                    "MAJOR_CATALOG_UNAVAILABLE"
+                )
+        if model is not None and not failure_reason:
             def render_policy_answer(
                 prepared: rea.ReportAnswerDraft,
                 *,
@@ -797,6 +821,7 @@ async def run_durable_policy_answer(
                         if outcome.limitation
                         else ()
                     ),
+                    major_catalog=major_catalog_snapshot,
                     remove_classification_labels=True,
                 )
 

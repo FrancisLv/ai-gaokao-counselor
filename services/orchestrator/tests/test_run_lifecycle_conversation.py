@@ -3298,6 +3298,10 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self,
     ):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+        from app.run_lifecycle.major_catalog import (
+            MajorCatalogSnapshot,
+            StaticMajorCatalog,
+        )
         from rag.policy_retrieval import (
             PolicyRetrievalDiagnostics,
             PolicyRetrievalResult,
@@ -3343,7 +3347,6 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                         ReportAnswerBlockDraft(
                             kind="SUMMARY",
                             text=(
-                                "[[fact:candidate.1001.03.identity]]："
                                 "该条款还包括计算机科学与技术专业："
                                 "[[fact:policy.evidence."
                                 "evidence-vague-scope.source]]"
@@ -3358,6 +3361,20 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         lifecycle = RunLifecycle(
             self.dsn,
             worker_owner="policy-scope-expansion-worker",
+            major_catalog=StaticMajorCatalog((
+                MajorCatalogSnapshot(
+                    catalog_version=(
+                        "cn-undergraduate-2025-full-v1"
+                    ),
+                    application_year=2025,
+                    major_names=(
+                        "动画",
+                        "计算机科学与技术",
+                        "视觉传达设计",
+                        "环境设计",
+                    ),
+                ),
+            )),
             report_explanation_model=model,
             policy_retriever=retriever,
         )

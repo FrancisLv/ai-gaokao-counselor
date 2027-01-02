@@ -1852,6 +1852,10 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
     def test_scope_validation_ignores_predicate_before_major_word(
         self,
     ):
+        from app.run_lifecycle.major_catalog import (
+            MajorCatalogSnapshot,
+        )
+
         fact = ReportOverviewFact(
             fact_id="policy.evidence.e-color.source",
             text=(
@@ -1863,6 +1867,14 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
             facts=(fact,),
             citations=(),
             forbidden_names=(),
+        )
+        major_catalog = MajorCatalogSnapshot(
+            catalog_version="cn-undergraduate-2025-full-v1",
+            application_year=2025,
+            major_names=(
+                "人工智能",
+                "计算机科学与技术",
+            ),
         )
 
         for fragment in (
@@ -1877,6 +1889,7 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
                     raw_fragments=(fragment,),
                     used_fact_ids=(fact.fact_id,),
                     fact_bundle=bundle,
+                    major_catalog=major_catalog,
                 )
 
 

@@ -332,10 +332,13 @@ class DurablePolicyAnswerTests(
         seeded: _SeededPolicyRun,
         model,
         retriever,
+        *,
+        major_catalog=None,
     ):
         return await pa.PolicyAnswerAgent(
             model,
             policy_retriever=retriever,
+            major_catalog=major_catalog,
         ).answer_durable(
             dsn=self.dsn,
             execution=seeded.execution,
@@ -570,7 +573,6 @@ class DurablePolicyAnswerTests(
             ].agent_execution_id,
             str(seeded.execution.agent_execution_id),
         )
-
         second = await self._answer(
             seeded,
             model,
@@ -608,6 +610,33 @@ class DurablePolicyAnswerTests(
                 "finalize",
             ],
         )
+
+    async def test_missing_major_catalog_falls_back_before_model_call(
+        self,
+    ):
+        from app.run_lifecycle.major_catalog import StaticMajorCatalog
+
+        seeded = await self._seed_policy_execution()
+        retriever = self._found_retriever(seeded.release_id)
+        model = _CachedPolicyAnswerModel()
+
+        outcome = await self._answer(
+            seeded,
+            model,
+            retriever,
+            major_catalog=StaticMajorCatalog(()),
+        )
+
+        self.assertEqual(
+            outcome.payload["answer_mode"],
+            "DETERMINISTIC_FALLBACK",
+        )
+        self.assertTrue(outcome.payload["degraded"])
+        self.assertEqual(
+            outcome.payload["degradation_reason"],
+            "MAJOR_CATALOG_UNAVAILABLE",
+        )
+        self.assertEqual(model.answer_requests, [])
 
     async def test_digit_violation_retries_once_without_degrading(self):
         seeded = await self._seed_policy_execution()

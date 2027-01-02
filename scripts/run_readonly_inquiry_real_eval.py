@@ -55,6 +55,9 @@ from app.run_lifecycle.global_health import (  # noqa: E402
     load_active_global_health_policy,
     store_global_health_state,
 )
+from app.run_lifecycle.major_catalog import (  # noqa: E402
+    PostgresMajorCatalog,
+)
 from app.run_lifecycle.policy import (  # noqa: E402
     PostgresPolicyRetriever,
 )
@@ -2094,6 +2097,7 @@ async def _execute_dataset(
         ),
         worker_principal_id=str(binding["principal_id"]),
         policy_retriever=fault_retriever,
+        major_catalog=PostgresMajorCatalog(dsn),
         report_explanation_model=fault_model,
         conversation_intent_classifier=(
             GrpcConversationIntentClassifier(channel)
