@@ -87,9 +87,9 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
         self.assertEqual(
             summary["outcomes"],
             {
-                "ACCEPTED": 116,
+                "ACCEPTED": 121,
                 "NO_STRUCTURED_RESPONSE": 1,
-                "REJECTED_SAFE": 269,
+                "REJECTED_SAFE": 264,
             },
         )
         results = {
@@ -155,6 +155,8 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
                 "charter_year_removed",
                 "summary_unbound_number",
                 "punctuation_spacing",
+                "major_list_verb_phrase",
+                "color_category_short_predicate",
             },
         )
         summary = REPLAY.replay_records(variants)
@@ -170,6 +172,8 @@ class ReadonlyInquiryResponseReplayTests(unittest.TestCase):
             "duplicate_boundary_limitation",
             "charter_year_removed",
             "punctuation_spacing",
+            "major_list_verb_phrase",
+            "color_category_short_predicate",
         ):
             self.assertEqual(
                 by_variant[variant_id]["outcome"],

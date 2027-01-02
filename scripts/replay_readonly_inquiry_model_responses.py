@@ -482,6 +482,14 @@ def build_synthetic_variants(
         records,
         "ri-056-policy-bju-computer-color-language",
     )
+    ri_052 = _r11_record(
+        records,
+        "ri-052-policy-bju203-multi-requirement-summary",
+    )
+    ri_055 = _r11_record(
+        records,
+        "ri-055-policy-gz108-color-category-comparison",
+    )
     identity = (
         "北京工业大学 203专业组"
         "（院校代码 112002700）"
@@ -591,6 +599,34 @@ def build_synthetic_variants(
         ).replace("。", " 。")
     _set_variant_blocks(punctuation, punctuation_blocks)
     variants.append(punctuation)
+
+    major_verb_phrase = _variant_record(
+        ri_052,
+        variant_id="major_list_verb_phrase",
+    )
+    verb_blocks = _variant_blocks(major_verb_phrase)
+    for block in verb_blocks:
+        text = str(block.get("text") or "")
+        if "色盲、色弱" in text:
+            block["text"] = (
+                "色弱考生均限报专业包括："
+                + text.split("：", 1)[-1]
+            )
+    _set_variant_blocks(major_verb_phrase, verb_blocks)
+    variants.append(major_verb_phrase)
+
+    short_predicate = _variant_record(
+        ri_055,
+        variant_id="color_category_short_predicate",
+    )
+    predicate_blocks = _variant_blocks(short_predicate)
+    predicate_blocks[0]["text"] = (
+        "广州大学 108专业组（院校代码 442001400）中，"
+        "色盲、色盲色弱和单色识别不全者分别不能报的"
+        "专业如下。"
+    )
+    _set_variant_blocks(short_predicate, predicate_blocks)
+    variants.append(short_predicate)
     return variants
 
 
