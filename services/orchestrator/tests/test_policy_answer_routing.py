@@ -1794,6 +1794,61 @@ class PolicyAnswerModelOutputTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "ANSWERED")
 
+    def test_policy_boundary_text_is_owned_by_deterministic_renderer(
+        self,
+    ):
+        fact = ReportOverviewFact(
+            fact_id="policy.evidence.e-bju.source",
+            text=(
+                "外语单科高考成绩不得低于110分（满分150分）。"
+            ),
+        )
+        bundle = ReportFactBundle(
+            facts=(fact,),
+            citations=(),
+            forbidden_names=(),
+        )
+        draft = ReportAnswerDraft(
+            status="ANSWERED",
+            blocks=(
+                ReportAnswerBlockDraft(
+                    kind="FACT",
+                    text=f"[[fact:{fact.fact_id}]]",
+                ),
+            ),
+            limitations=(
+                (
+                    "招生章程不等同正式审核，"
+                    "不代表录取保证。"
+                ),
+            ),
+            suggested_followups=(),
+        )
+
+        result = _render_model_answer(
+            draft=draft,
+            fact_bundle=bundle,
+            result_version=uuid4(),
+            parent_result_version=uuid4(),
+            require_policy_evidence=True,
+            allow_fact_only_policy_answer=True,
+        )
+
+        self.assertNotIn(
+            "招生章程不等同正式审核",
+            result["answer"],
+        )
+        self.assertIn(
+            "不代表判断你是否符合报考条件",
+            result["answer"],
+        )
+        self.assertEqual(
+            result["answer"].count(
+                "不代表判断你是否符合报考条件"
+            ),
+            1,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

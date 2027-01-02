@@ -8825,17 +8825,24 @@ def _ensure_policy_identity_block_first(
 
     anchor = blocks[anchor_index]
     stripped = anchor.text.lstrip()
-    anchor_text = stripped
-    if (
-        stripped.startswith(identity_text)
-        and not stripped.startswith(placeholder)
-    ):
-        anchor_text = (
-            placeholder + stripped[len(identity_text):]
-        )
+    if stripped.startswith(placeholder):
+        remainder = stripped[len(placeholder):]
+    else:
+        remainder = stripped[len(identity_text):]
+    remainder = remainder.lstrip(" \t，,。；;：:")
+    if remainder.startswith("的"):
+        remainder = remainder[1:].lstrip()
+    remainder = normalize_reference(remainder)
     normalized = [
-        replace(anchor, text=anchor_text)
+        ReportAnswerBlockDraft(
+            kind="FACT",
+            text=placeholder,
+        )
     ]
+    if remainder and remainder != "该专业组":
+        normalized.append(
+            replace(anchor, text=remainder)
+        )
     for index, block in enumerate(blocks):
         if index == anchor_index:
             continue
@@ -8881,6 +8888,23 @@ def _policy_limitation_repeats_answer(
         ):
             return True
     return False
+
+
+def _is_policy_charter_scope_limitation(
+    limitation: str,
+) -> bool:
+    return bool(
+        "招生章程" in limitation
+        and (
+            "不代表" in limitation
+            or "不等同" in limitation
+            or "不代替" in limitation
+        )
+        and (
+            "审核" in limitation
+            or "录取保证" in limitation
+        )
+    )
 
 
 def _render_model_answer(
@@ -9219,22 +9243,18 @@ def _render_model_answer(
                 blocks,
             ):
                 continue
+            if _is_policy_charter_scope_limitation(
+                rendered
+            ):
+                continue
         if rendered not in limitations:
             limitations.append(rendered)
     if (
         require_policy_evidence
         and tier_skeleton is None
         and not any(
-            "招生章程" in limitation
-            and (
-                "不代表" in limitation
-                or "不等同" in limitation
-                or "不代替" in limitation
-            )
-            and (
-                "审核" in limitation
-                or "录取保证" in limitation
-            )
+            limitation
+            == _POLICY_CHARTER_SCOPE_LIMITATION
             for limitation in limitations
         )
     ):

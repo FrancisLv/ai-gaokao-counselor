@@ -1558,6 +1558,98 @@ class PolicyAnswerFailureTests(
                     ],
                 )
 
+    async def test_policy_identity_prefix_is_split_into_first_line(
+        self,
+    ):
+        from dataclasses import replace
+
+        from app.run_lifecycle.policy_answer import PolicyAnswerAgent
+
+        dataset = load_readonly_inquiry_eval_dataset(
+            ROOT
+            / "data"
+            / "golden"
+            / (
+                "readonly-inquiry-hunan-2025-v0.3.2-"
+                "rel_vp_aa13c51be91f812b4687276f"
+            )
+        )
+        release_id = str(dataset.manifest["release_id"])
+        evidence = _fixture_result(
+            dataset,
+            "ri-054-policy-hunau112-health-tier-summary",
+        ).evidence[0]
+        fact_id = (
+            f"policy.evidence.{evidence.evidence_id}.source"
+        )
+
+        class Retriever:
+            async def retrieve(self, query):
+                return PolicyRetrievalResult(
+                    status="FOUND",
+                    release_id=release_id,
+                    evidence=(evidence,),
+                )
+
+        class Model:
+            async def answer(self, request):
+                return ReportAnswerDraft(
+                    status="ANSWERED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "湖南农业大学 112专业组"
+                                "（院校代码 432000900）的"
+                                "体检要求如下。"
+                            ),
+                        ),
+                        ReportAnswerBlockDraft(
+                            kind="FACT",
+                            text=f"[[fact:{fact_id}]]",
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                )
+
+        outcome = await PolicyAnswerAgent(
+            Model(),
+            policy_retriever=Retriever(),
+        ).answer(
+            result_version=uuid4(),
+            run_id=uuid4(),
+            principal_id="principal-identity-prefix",
+            session_id=uuid4(),
+            release_id=release_id,
+            query_text=(
+                "湖南农业大学 112 专业组体检有什么要求？"
+                "色盲色弱或者分不清单色会有影响吗？"
+            ),
+            resolution=replace(
+                _policy_resolution(school_id="392"),
+                resolved_university_name="湖南农业大学",
+                resolved_university_code="432000900",
+                resolved_major_group="112",
+            ),
+            school_name="湖南农业大学",
+        )
+
+        answer = outcome.payload["answer"]
+        identity = (
+            "湖南农业大学 112专业组"
+            "（院校代码 432000900）"
+        )
+        self.assertEqual(
+            answer.splitlines()[0],
+            identity,
+            answer,
+        )
+        self.assertTrue(
+            answer.startswith(f"{identity}\n体检要求如下。"),
+            answer,
+        )
+
     async def test_policy_summary_does_not_repeat_following_fact_sentence(
         self,
     ):
