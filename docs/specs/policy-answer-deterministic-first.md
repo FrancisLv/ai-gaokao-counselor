@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r10 机械硬门禁通过（54/54），复核发现的 `ri-009` 身份首行与 `ri-056` 标点空格已由 `dac9994` 修复；待确认 r11 复验预算，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r11 为 53/54，`ri-009`/`ri-056` 已确认修复，唯一失败 `ri-004` 的招生章程年份回绑已由 `c93ace4` 修复；待确认 r12 复验预算，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -444,6 +444,30 @@ r10 机械门禁全部通过，但用户可见回答复核发现两项展示问�
   空格；完整 Python/Go 与 PostgreSQL durable 回归通过。
 
 r10 证据保持不可变，下一步需确认 r11 复验预算并重跑完整 54 条；完成人工签核
+前目标 STAGING 不得激活。
+
+r11 已完成 54/54 产出、65 attempts、`1,139,436 CNY_MICRO`、105,212 tokens；
+`53/54`、`hard_gate=FAIL`，唯一失败为 `ri-004` 的
+`MODEL_SCHEMA_FAILED`；EvalRun
+`eval_925aad1353f6352b7d7d41008ba12abe8f824caea16b5ff57058cb908f62b8bb`
+已持久化。`ri-009` 的身份首行和 `ri-056` 的标点空格均已确认修复。
+
+### 11.6 r11 失败用例修复
+
+`ri-004` 首次回答在摘要中直接写了“北京工业大学2025年招生章程”。该年份同时
+出现在 3 条政策事实中，旧逻辑无法选出唯一 fact，于是拒绝并触发重试；重试响应
+未通过模型 schema 校验，最终安全降级。
+
+提交 `c93ace4` 修复：
+
+- 仅识别 `SUMMARY/REASON` 中“招生章程”相关的四位年份上下文；
+- 取同时包含全部年份片段的绑定政策事实交集，为摘要附加隐藏引用并保留原文；
+- 不把候选、专业组、成绩、比例等实质数字改成多事实绑定；候选歧义仍拒绝；
+- r11 `ri-004` 的原始模型响应和真实检索事实离线回放通过，首次回答即可
+  `LLM_ASSISTED`，无需第二次模型调用；
+- 完整 Python/Go、PostgreSQL durable 与既有数字门禁回归通过。
+
+r11 证据保持不可变，下一步需确认 r12 复验预算并重跑完整 54 条；完成人工签核
 前目标 STAGING 不得激活。
 
 ## 12. 非目标

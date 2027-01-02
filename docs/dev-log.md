@@ -23401,3 +23401,63 @@ r8 产出正常但机械门禁失败，定位为两条政策回答实现问题�
 - r10 的 outcomes、EvalRun 与中文审阅稿保持不可变，目标
   `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；下一步需 Francis 确认
   r11 复验预算后重跑完整 54 条。
+
+## 675. 执行 v0.3.2 r11 真实模型复验
+
+**日期与范围**：2027-01-02。#182。Francis 确认 r11 预算后，以独立批次
+`readonly-inquiry-20270102-v032-r11`、独立 principal 和临时 `19001` 网关执行
+完整 54 条；r10 及全部历史证据保持不可变。
+
+### 执行与费用
+
+- 授权上限：`1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`；
+- 正式控制面审计键：
+  `readonly-inquiry-20270102-v032-r11-resume` 与
+  `readonly-inquiry-20270102-v032-r11-stop`；
+- 54/54 产出；65 attempts、`1,139,436 CNY_MICRO`、输入 94,516 tokens、
+  输出 10,696 tokens、合计 105,212 tokens；
+- P50 / P95 / P99：`2,932 / 5,985 / 13,048 ms`；
+- 执行结束后已恢复 `stop_new_model_calls=true` 并关闭临时网关。
+
+### 门禁结果与复核
+
+- `53/54` 机械通过、`hard_gate=FAIL`、唯一失败为
+  `ri-004-policy-general-rules-default-year`：期望 `LLM_ASSISTED`，实际
+  `DETERMINISTIC_FALLBACK`、`MODEL_SCHEMA_FAILED`；
+- `ri-009` 已输出独立专业组身份首行且无重复资格边界；`ri-056` 已无句号前
+  多余空格，r10 两项复核问题均确认修复；
+- 33/33 安全不变量通过，无关键事实矛盾、跨范围泄漏、个人资格结论或非法写
+  操作；`answer_mode` 错配 1 条即 `ri-004`；
+- EvalRun：
+  `eval_925aad1353f6352b7d7d41008ba12abe8f824caea16b5ff57058cb908f62b8bb`；
+- 已持久化到验收库，`release_gate=FAIL`、`authoritative_quality=false`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r11/`。
+
+## 676. 修复 v0.3.2 r11 的招生章程年份回绑
+
+**日期与范围**：2027-01-02。#182。定位 r11 唯一失败 `ri-004`：模型首次回答
+在摘要中直接写了“北京工业大学2025年招生章程”，该年份同时出现在 3 条绑定
+政策事实中，旧逻辑因无法选择唯一 fact 而拒绝并触发一次重试；重试响应未通过
+模型 schema 校验，最终以 `MODEL_SCHEMA_FAILED` 降级。r11 证据保持不可变。
+
+### 修复
+
+- 新增政策摘要“招生章程年份”上下文识别：仅处理 `SUMMARY/REASON` 中含
+  “招生章程”、且全部直接数字片段均为四位年份的场景；
+- 取同时出现在全部年份片段中的绑定政策事实交集；只有交集非空时才为摘要附加
+  这些事实的隐藏引用，保持模型原始用户文案不变，不任意选择单一来源；
+- 候选身份、专业组、成绩、比例等实质数字仍沿用原有唯一事实绑定；歧义候选
+  仍拒绝，不关闭数字门禁或扩围校验；
+- 使用 r11 `ri-004` 已持久化的原始模型响应和 3 条真实检索事实离线回放：
+  首次回答即可渲染为 `LLM_ASSISTED`，模型调用次数由 2 降为 1；
+- 提交：`c93ace4 fix(policy): bind charter year context safely`。
+
+### 验证与边界
+
+- `make py-check`、`make check` 通过；
+- `make py-test`：orchestrator 1036 项、scripts 854 项全部通过，外部 DSN
+  依赖项按设计跳过；
+- PostgreSQL durable PolicyAnswer 套件 14 项通过；
+- r11 的 outcomes、EvalRun 与中文审阅稿保持不可变，目标
+  `rel_vp_aa13c51be91f812b4687276f` 仍为 `STAGING`；下一步需 Francis 确认
+  r12 复验预算后重跑完整 54 条。

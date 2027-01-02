@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r10 机械硬门禁通过（54/54），复核发现的 `ri-009` 身份首行与 `ri-056` 标点空格已由 `dac9994` 修复；待确认 r11 复验预算，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r11 为 53/54，`ri-009`/`ri-056` 已确认修复，唯一失败 `ri-004` 的招生章程年份回绑已由 `c93ace4` 修复；待确认 r12 复验预算，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -333,6 +333,21 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
   无法形成独立首行；`ri-056` 另出现句号前空格。提交 `dac9994` 从占位符或
   直接写出的完整身份中确定性拆出身份首行，将句内引用改为“该专业组”并清理
   中文标点前空格。r10 证据保持不可变，下一步需确认 r11 预算后再完成全量复验。
+- 2027-01-02 按授权上限执行 `readonly-inquiry-20270102-v032-r11`：
+  - 54/54 产出，65 attempts、`1,139,436 CNY_MICRO`、105,212 tokens；
+  - P50 / P95 / P99：`2,932 / 5,985 / 13,048 ms`；
+  - `53/54`、`hard_gate=FAIL`，唯一失败为 `ri-004` 的
+    `MODEL_SCHEMA_FAILED` 安全降级；33/33 安全不变量通过；
+  - `ri-009`、`ri-056` 均确认修复；
+  - EvalRun
+    `eval_925aad1353f6352b7d7d41008ba12abe8f824caea16b5ff57058cb908f62b8bb`
+    已持久化，`release_gate=FAIL`；
+  - 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r11/`。
+- r11 `ri-004` 首次模型响应只在摘要中直接写了“2025年招生章程”；该年份由全部
+  3 条绑定政策事实共同支持，但旧逻辑因无唯一 fact 而拒绝并重试，重试又遇到
+  模型 schema 校验失败。提交 `c93ace4` 仅对“招生章程”摘要中的四位年份附加
+  共同事实的隐藏引用，实质数字与候选歧义门禁保持不变。r11 证据不可变，下一步
+  需确认 r12 预算后再完成全量复验。
 
 ## 1. 目标与边界
 
