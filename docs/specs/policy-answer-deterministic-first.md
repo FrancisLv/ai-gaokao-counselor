@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 已实现；v0.3.2 r9 机械硬门禁通过（54/54、64 attempts、`1,086,714 CNY_MICRO`），r8 两个失败用例均已恢复；待 Francis 人工签核，目标 STAGING 未激活 |
+| 状态 | #180/#181 已实现；v0.3.2 r9 机械硬门禁通过，人工复核发现的 `ri-009` 身份顺序与资格边界重复已由 `f55eac0` 修复并回放通过；待确认 r10 复验预算，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -402,8 +402,25 @@ r9 已完成 54/54、64 attempts、`1,086,714 CNY_MICRO`、102,064 tokens；
 `eval_faf01ee782ca07d0377225d4e7ea9fb4564449826d976e6940918534a3235bcc`
 当前为 `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`。
 
-下一步由 Francis 审阅 r9 中文审阅稿并确认人工结论，完成发布签核前目标
-STAGING 不得激活。
+### 11.4 r9 人工复核与修复
+
+r9 人工复核只发现 `ri-009-policy-personal-eligibility` 两项用户可见问题：
+
+- 回答包含 `SUMMARY` 时，专业组身份仍排在规则正文之后；
+- 摘要已经说明无法仅凭现有信息确认资格，`limitations` 又重复同一边界。
+
+提交 `f55eac0` 在统一渲染层修复：
+
+- 只要政策回答包含 `candidate.policy.identity` 就稳定前置，不再要求所有块
+  均为 `FACT`；
+- 对同时包含“无法”和“资格”的 limitation 计算与回答块的规范化 bigram
+  覆盖，达到 `0.55` 视为重复并丢弃，普通政策限制不受影响；
+- r9 保存的原始模型响应回放后，回答依次展示候选身份、资格边界、都柏林
+  学院规则和正式审核提示，资格边界仅出现一次；
+- 完整 Python、Go 与 PostgreSQL durable 回归通过。
+
+r9 证据保持不可变，下一步需确认 r10 复验预算并重跑完整 54 条；完成人工签核
+前目标 STAGING 不得激活。
 
 ## 12. 非目标
 

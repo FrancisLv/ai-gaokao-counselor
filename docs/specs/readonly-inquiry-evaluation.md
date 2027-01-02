@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r9 机械硬门禁通过（54/54、64 attempts、`1,086,714 CNY_MICRO`），`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；待 Francis 逐条审阅 r9 中文审阅稿，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r9 机械硬门禁通过，人工复核发现的 `ri-009` 身份顺序与资格边界重复已由 `f55eac0` 修复并回放通过；待确认 r10 复验预算，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -313,6 +313,12 @@ manifest 通过 `case_revision_fields` 逐字段声明 3 条修订范围；加�
     已持久化，`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
   - 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r9/`。r8 的
     `ri-004/ri-052` 失败均已恢复，r9 结束后已恢复紧急停止并关闭网关。
+- r9 人工复核发现 `ri-009` 两项问题：含 `SUMMARY` 的回答没有将专业组身份
+  块前置；摘要已说明无法确认资格后，`limitations` 又重复同一边界。提交
+  `f55eac0` 改为对所有政策回答稳定前置 `candidate.policy.identity`，并对
+  同时包含“无法/资格”且 bigram 覆盖率不低于 `0.55` 的重复 limitation
+  去重。r9 真实响应离线回放、完整 Python/Go 检查和 14 项 durable 回归均通过；
+  r9 证据保持不可变，下一步需 Francis 确认 r10 预算后再重跑完整 54 条。
 
 ## 1. 目标与边界
 
