@@ -1,0 +1,20 @@
+{
+  "batch_ids": [
+    "readonly-inquiry-20270101-v032-r1",
+    "readonly-inquiry-20270101-v032-r2",
+    "readonly-inquiry-20270101-v032-r3",
+    "readonly-inquiry-20270101-v032-r4",
+    "readonly-inquiry-20270101-v032-r5",
+    "readonly-inquiry-20270101-v032-r6",
+    "readonly-inquiry-20270101-v032-r7",
+    "readonly-inquiry-20270102-v032-r8",
+    "readonly-inquiry-20270102-v032-r9",
+    "readonly-inquiry-20270102-v032-r10",
+    "readonly-inquiry-20270102-v032-r11"
+  ],
+  "matrix_sha256": "4269a72676f4398ce0d52d992a925dc1aeab2646db82c6a7a8e290198981feaa",
+  "record_count": 386,
+  "release_id": "rel_vp_aa13c51be91f812b4687276f",
+  "schema_version": "readonly-inquiry-response-replay-manifest-v1",
+  "structured_response_count": 385
+}

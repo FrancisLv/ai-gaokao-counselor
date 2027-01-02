@@ -32,7 +32,7 @@ SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
 .PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery charter-urls charter-manifest charter-import charter-extract charter-extract-worker major-category-discovery major-category-discovery-worker \
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import real-policy-snapshot-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
-.PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-v025-eval report-explain-eval-real readonly-inquiry-datasets readonly-inquiry-v020-datasets readonly-inquiry-v020-eval readonly-inquiry-v030-datasets readonly-inquiry-v030-eval readonly-inquiry-v031-datasets readonly-inquiry-v031-eval readonly-inquiry-v032-datasets readonly-inquiry-v032-eval readonly-inquiry-eval readonly-inquiry-phase1-eval readonly-inquiry-phase2-eval readonly-inquiry-phase3-eval readonly-inquiry-eval-real agent-trajectory-datasets agent-trajectory-eval agent-fault-injected-eval history-probability-eval \
+.PHONY: report-explain-eval report-explain-v2-eval report-explain-v3-eval report-explain-v025-eval report-explain-eval-real readonly-inquiry-datasets readonly-inquiry-v020-datasets readonly-inquiry-v020-eval readonly-inquiry-v030-datasets readonly-inquiry-v030-eval readonly-inquiry-v031-datasets readonly-inquiry-v031-eval readonly-inquiry-v032-datasets readonly-inquiry-v032-eval readonly-inquiry-eval readonly-inquiry-phase1-eval readonly-inquiry-phase2-eval readonly-inquiry-phase3-eval readonly-inquiry-eval-real readonly-inquiry-response-replay readonly-inquiry-response-export agent-trajectory-datasets agent-trajectory-eval agent-fault-injected-eval history-probability-eval \
         report-explain-v026-eval \
         versioned-release-prepare versioned-release-activate versioned-release-activate-readonly versioned-release-activate-agent-trajectory versioned-release-rollback versioned-release-status
 
@@ -432,6 +432,13 @@ versioned-release-rollback: api-py ## 追加回退记录到指定/上一个 rele
 versioned-release-status: api-py ## 读取当前 active release；需 DSN
 	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
 	$(PY) scripts/manage_versioned_release.py status --dsn "$(DSN)"
+
+readonly-inquiry-response-replay: api-py ## 离线回放 r1～r11 原始模型回答与确定性变体
+	$(PY) scripts/replay_readonly_inquiry_model_responses.py replay --include-synthetic
+
+readonly-inquiry-response-export: api-py ## 从验收库导出 r1～r11 原始回答回放矩阵；需 DSN
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	$(PY) scripts/replay_readonly_inquiry_model_responses.py export --dsn "$(DSN)"
 
 rule-set-mapping-eval: api-py ## 规则集省份映射 golden set 的离线评测
 	$(PY) scripts/run_charter_rule_set_mapping_eval.py --output /tmp/charter-rule-set-mapping-eval.json
