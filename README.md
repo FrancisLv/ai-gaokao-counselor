@@ -16,7 +16,9 @@
 系统明确失败关闭，不猜测、不编造结果。
 
 可靠性不变量、故障矩阵、签字评测、CI 门禁和已知限制统一见
-[AI-RELIABILITY.md](AI-RELIABILITY.md)。
+[AI-RELIABILITY.md](AI-RELIABILITY.md)。截至 2027-01-02 的统一质量、成本、延迟、
+运行时韧性和失败复盘见
+[AI 可靠性评测报告](docs/qa/ai-reliability-report-20270102-zh.md)。
 
 ---
 
@@ -276,6 +278,8 @@ go test -tags integration ./internal/gateway -count=1
 - [开发指南](docs/development-guide.md)：架构、配置、运行和测试
 - [算法说明](docs/algorithms.md)：位次、概率、资格和冲稳保口径
 - [现状与差距分析](docs/gap-analysis.md)：目标能力与代码现状
+- [AI 可靠性证据入口](AI-RELIABILITY.md)：不变量、故障矩阵、签核索引与复现入口
+- [AI 可靠性评测报告](docs/qa/ai-reliability-report-20270102-zh.md)：统一质量、成本、延迟和边界快照
 - [架构决策 ADR](docs/adr/)：关键取舍与否决方案
 - [开发与验收记录](docs/dev-log.md)：真实问题、修复和验证证据
 - [招生章程导入与抽取](docs/charter-import-acceptance.md)

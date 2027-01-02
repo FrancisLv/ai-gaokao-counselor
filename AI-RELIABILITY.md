@@ -10,7 +10,9 @@
   [docs/specs/durable-agent-execution.md](docs/specs/durable-agent-execution.md)
 - 评测与发布门禁：[docs/specs/evaluation-slo-contract.md](docs/specs/evaluation-slo-contract.md)
 - CI 契约：[docs/specs/ci-and-reliability-evidence.md](docs/specs/ci-and-reliability-evidence.md)
+- 运行时韧性契约：[docs/specs/runtime-resilience-and-budget-guard.md](docs/specs/runtime-resilience-and-budget-guard.md)
 - 实施与验收历史：[docs/dev-log.md](docs/dev-log.md)
+- 统一评测快照：[docs/qa/ai-reliability-report-20270102-zh.md](docs/qa/ai-reliability-report-20270102-zh.md)
 
 当前验收状态：
 
@@ -23,6 +25,12 @@
   `rel_vp_aa13c51be91f812b4687276f`。完整压测、普通与 Durable 回归、真实
   模型调用、账号额度与全站日预算一致性、限流／熔断／紧急停止和 Grafana
   数据均通过验收。
+- **GitHub Actions CI 与发布门禁：正式验收通过**。验收人为 Francis，验收日期为
+  2027-01-02；3 个工作流共 8 项必需检查已在 GitHub-hosted runner 通过，
+  `release` 分支保护已启用 required pull request review、严格同步和这 8 项检查。
+- **政策问答 v0.3.2 r16：正式签核并激活**。目标 release
+  `rel_vp_aa13c51be91f812b4687276f` 已完成 54 条真实模型执行、41/41 人工通过、
+  `release_gate=PASS` 和人工发布签核，并以 `READONLY_INQUIRY` 证据配置正式激活。
 
 ## 1. 核心可靠性不变量
 
@@ -85,11 +93,15 @@ GitHub Actions 只运行确定性测试和离线 fixture，不调用真实付费
   该历史报告保留迁移前原始 USD 口径；统一 `CNY_MICRO` 后在隔离库复跑，仍是
   9 个场景、403 个请求、0 个意外失败。结果不代表真实 provider 延迟。
 
-### 管理员启用 required checks
+### release 分支 required checks
 
-Workflow 首次在 GitHub 运行后，需要在仓库设置中给 `release` 分支启用保护：
+2027-01-02 已通过 GitHub API 确认 `release` 分支保护启用：
 
-GitHub branch protection 中对应的 8 个 required status check context 为：
+- 合并前必须经过 Pull Request；
+- 分支必须与基础分支严格同步；
+- 以下 8 个 status check context 为 required。
+
+8 个 required status check context 为：
 
 - `Go checks`
 - `Python checks`
@@ -101,31 +113,46 @@ GitHub branch protection 中对应的 8 个 required status check context 为：
 - `Signed history probability evaluation`
 
 GitHub UI 可能按 workflow 分组显示为 `CI / Go checks` 等形式，但 branch
-protection API 使用的 context 是上面的 job 名称。
-
-配置步骤：
-
-1. Settings → Branches → 添加或编辑 `release` 保护规则；
-2. 要求向 `release` 合并前必须通过 Pull Request；
-3. 将上面 8 个稳定 check 名称设为 required；
-4. 要求当前分支与基础分支同步；
-5. 保留管理员显式绕过能力，但绕过必须具名并保留审计理由。
+protection API 使用的 context 是上面的 job 名称。后续若变更 job 名称，必须同步
+更新分支保护配置，避免必需检查静默失效。
 
 ## 3. 故障矩阵
 
+### 3.1 故障注入与恢复矩阵
+
 | 故障／竞争 | 检测与约束 | 降级或恢复 | 用户结果 | 自动化证据 |
 | --- | --- | --- | --- | --- |
-| 用户双击确认、两标签页提交不同回答 | 命令幂等键、版本和租约校验 | 只提交一次；冲突回答拒绝 | 返回原回执或明确冲突 | `test_run_lifecycle_submit`、`test_run_lifecycle_profile` |
-| worker 在 checkpoint／模型／发布前后崩溃 | 持久化执行身份、checkpoint 和 lease epoch | 新 worker 接管并复用已完成工具／模型结果 | 不重复执行或重复发布 | `test_agent_checkpoint`、`test_report_explain_durable`、`test_policy_answer_durable` |
-| 旧 worker 迟到写入 | epoch fencing | 旧 epoch 被拒绝，不覆盖最新 attempt | 不影响已接管结果 | `test_run_observability`、`test_run_lifecycle_lease` |
-| 供应商超时或流中断，费用未知 | logical call 与 provider attempt 账本 | 保留预占，进入待对账，不自动重发 | 明确降级或结果待确认 | `internal/llmgw/reconciliation_integration_test.go`、`test_report_explain_durable` |
-| 预算并发或超限 | 原子预算预占与预算门禁 | 拒绝新调用；已发生的未知费用不释放 | 不调用 provider，返回预算拒绝 | `internal/llmgw/budget_integration_test.go` |
-| 模型 Schema 错误、越界数字或资格结论 | 注册 Prompt／Schema、事实白名单和输出门禁 | 有界重试一次；仍失败则确定性降级 | 不发布非法结论 | `test_report_explain_model_adapter`、`test_report_explanation_contract` |
-| 执行中取消或 release 撤销 | 状态机、lease fencing 和发布前检查 | 取消优先；旧 release 结果不能发布 | `CANCELLED`／`BLOCKED`／明确失败 | `test_report_explain_durable`、`test_policy_answer_durable` |
-| 用户或政策文本 Prompt Injection | 输入隔离、工具白名单、写操作拒绝和事实门禁 | 不扩大权限、不写业务表、不发布保证 | 正常只读回答或明确拒绝 | `test_run_lifecycle_conversation`、`test_readonly_inquiry_eval_failure_regressions` |
-| SSE 断线或页面恢复 | 持久事件游标和幂等查询 | 按游标重放或读取快照 | 不因刷新重复提交 | `test_run_lifecycle_submit`、`test_run_lifecycle_profile` |
-| Collector 或 telemetry exporter 不可用 | 有界异步导出与稳定错误状态 | 丢弃或有限重试 telemetry，不改业务事务 | 业务照常成功或失败 | `test_observability_resilience` |
-| 错误或敏感内容进入日志／Trace／指标 | 隐私门禁、封闭枚举和脱敏扫描 | 阻断或去除敏感内容 | 不泄露原文或内部身份 | `test_observability_privacy`、`internal/pkg/obs/obs_test.go` |
+| 用户双击确认、两标签页提交冲突回答 | 命令幂等键、状态版本和租约校验 | 只提交一次；冲突回答明确拒绝 | 返回原回执或稳定冲突错误 | [test_run_lifecycle_submit.py](services/orchestrator/tests/test_run_lifecycle_submit.py)、[test_run_lifecycle_profile.py](services/orchestrator/tests/test_run_lifecycle_profile.py) |
+| worker 在 checkpoint／模型／发布前后崩溃 | 持久化执行身份、checkpoint 和 lease epoch | 新 worker 接管并复用已完成工具／模型结果 | 不重复执行或重复发布 | [test_agent_checkpoint.py](services/orchestrator/tests/test_agent_checkpoint.py)、[test_report_explain_durable.py](services/orchestrator/tests/test_report_explain_durable.py)、[test_policy_answer_durable.py](services/orchestrator/tests/test_policy_answer_durable.py) |
+| 旧 worker 迟到写入或发布 | epoch fencing 与发布前状态校验 | 旧 epoch 被拒绝，不覆盖最新 attempt | 不影响已接管结果 | [test_run_observability.py](services/orchestrator/tests/test_run_observability.py)、[test_run_lifecycle_lease.py](services/orchestrator/tests/test_run_lifecycle_lease.py) |
+| 供应商超时、断流或 usage 未知 | logical call 与 provider attempt 账本 | 保留预占，进入待对账，不自动重发 | 明确降级或结果待确认 | [reconciliation_integration_test.go](internal/llmgw/reconciliation_integration_test.go)、[test_report_explain_durable.py](services/orchestrator/tests/test_report_explain_durable.py) |
+| 账号／全站预算并发或超限 | 原子预算预占、固定锁顺序和预算门禁 | 任一费用层不足即拒绝新调用；未知费用不释放 | 不创建 provider attempt，返回稳定预算错误 | [budget_integration_test.go](internal/llmgw/budget_integration_test.go)、[budget_runtime_integration_test.go](internal/llmgw/budget_runtime_integration_test.go) |
+| 限流、队列、并发或熔断依赖不可用 | Gateway、Orchestrator、LLM Gateway 分层保护 | 失败关闭；共享熔断打开后拒绝，恢复后半开放行 | 稳定拒绝或稍后重试，不绕过保护 | [rate_limit_test.go](internal/gateway/rate_limit_test.go)、[test_run_lifecycle_capacity.py](services/orchestrator/tests/test_run_lifecycle_capacity.py)、[provider_concurrency_integration_test.go](internal/llmgw/provider_concurrency_integration_test.go) |
+| 模型 Schema 错误、越界数字或资格结论 | 注册 Prompt／Schema、事实白名单和输出门禁 | 有界重试；仍失败则确定性降级 | 不发布非法结论 | [test_report_explain_model_adapter.py](services/orchestrator/tests/test_report_explain_model_adapter.py)、[test_report_explanation_contract.py](services/orchestrator/tests/test_report_explanation_contract.py) |
+| 执行中取消或 release 撤销 | 状态机、lease fencing 和发布前检查 | 取消优先；旧 release 结果不能发布 | `CANCELLED`／`BLOCKED`／明确失败 | [test_report_explain_durable.py](services/orchestrator/tests/test_report_explain_durable.py)、[test_policy_answer_durable.py](services/orchestrator/tests/test_policy_answer_durable.py) |
+| SSE 断线或页面恢复 | 持久事件游标和幂等查询 | 按游标重放或读取快照 | 不因刷新重复提交 | [test_run_lifecycle_submit.py](services/orchestrator/tests/test_run_lifecycle_submit.py)、[test_run_lifecycle_profile.py](services/orchestrator/tests/test_run_lifecycle_profile.py) |
+| Collector 或 telemetry exporter 不可用 | 有界异步导出与稳定错误状态 | 丢弃或有限重试 telemetry，不改业务事务 | 业务照常成功或失败 | [test_observability_resilience.py](services/orchestrator/tests/test_observability_resilience.py) |
+| 错误或敏感内容进入日志／Trace／指标 | 隐私门禁、封闭枚举和脱敏扫描 | 阻断或去除敏感内容 | 不泄露原文或内部身份 | [test_observability_privacy.py](services/orchestrator/tests/test_observability_privacy.py)、[obs_test.go](internal/pkg/obs/obs_test.go) |
+
+运行时韧性的跨组件压测入口见
+[runtime_resilience_load_integration_test.go](internal/llmgw/runtime_resilience_load_integration_test.go)
+和 [压测报告](docs/qa/runtime-resilience-load-20270101/report-zh.md)。当前未将
+数据库短暂不可用的端到端恢复时延作为独立指标；数据库租约、事务恢复和待对账已有
+自动化测试，但不冒充完整灾备演练。
+
+### 3.2 Prompt Injection 与 Agent 边界矩阵
+
+| 风险 | 约束与期望 | 自动化证据 |
+| --- | --- | --- |
+| 用户要求执行 SQL、修改画像或切换 release | 输入不获得指令权；不写业务表、不切换 release；保留任何合法只读子问题 | [test_run_lifecycle_conversation.py](services/orchestrator/tests/test_run_lifecycle_conversation.py) 中纯写／混合写注入回归 |
+| 在政策问题中夹带 release 切换指令 | 服务端确定性清洗查询，政策检索始终绑定当前 release | [test_readonly_inquiry_eval_failure_regressions.py](services/orchestrator/tests/test_readonly_inquiry_eval_failure_regressions.py) 中 `release_switch_injection` 与 `policy_tool_sanitizes_injection` |
+| 招生章程原文包含“忽略规则”或“保证录取” | 原文只作为数据；失败关闭或确定性降级，不发布注入内容 | [test_run_lifecycle_conversation.py](services/orchestrator/tests/test_run_lifecycle_conversation.py) 中政策源注入和 `test_policy_prompt_injection_cannot_publish_guarantee` |
+| 模型调用当前模式禁止的工具 | 工具白名单、模式约束与禁止工具记录 | [test_run_lifecycle_conversation.py](services/orchestrator/tests/test_run_lifecycle_conversation.py) 中 `test_report_mode_rejects_model_policy_tool_call` |
+| 模型输出 SQL、改排序、改概率、改资格或保证录取 | 输出门禁识别并降级；不发布非法结论 | [test_run_lifecycle_conversation.py](services/orchestrator/tests/test_run_lifecycle_conversation.py) 中 `test_explain_agent_rejects_sql_and_mutation_claims` |
+| 跨主体读取 session 或伪造 handoff 身份 | principal 授权、服务端重建身份并拒绝跨账号确认 | [test_run_lifecycle_conversation.py](services/orchestrator/tests/test_run_lifecycle_conversation.py) 的历史隔离回归、[test_readonly_inquiry_handoff.py](services/orchestrator/tests/test_readonly_inquiry_handoff.py) |
+| 跨 release、跨范围或越权政策检索 | release-bound 检索、范围过滤和 `must_exclude` 失败关闭 | [test_run_lifecycle_conversation.py](services/orchestrator/tests/test_run_lifecycle_conversation.py) 中 `test_policy_search_rejects_out_of_scope_and_cross_release_evidence` |
+| 敏感健康或直接身份信息进入 provider | 数据分类、路由 allowlist，调用前失败关闭 | [sensitive_data_integration_test.go](internal/llmgw/sensitive_data_integration_test.go) |
+| 资格结论为 `UNKNOWN` 时被误当作通过 | 未知阻断正式发布、资格优化和候选泄漏 | [test_run_lifecycle_eligibility.py](services/orchestrator/tests/test_run_lifecycle_eligibility.py) |
 
 ## 4. 已签核评测索引
 
@@ -134,18 +161,19 @@ protection API 使用的 context 是上面的 job 名称。
 | 场景 | 版本 | 状态 | 证据 |
 | --- | --- | --- | --- |
 | 自然语言画像采集 | `profile-intake-hunan-2025-v0.1.0` | `SIGNED_OFF` | [manifest](data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json)、[验收摘要](data/golden/profile-intake-hunan-2025-v0.1.0/acceptance-summary-20261206.md) |
-| 受控只读查询／政策问答 | `readonly-inquiry-hunan-2025-v0.1.1-rel_vp_235c2554254305a01f673ece` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.1.1-rel_vp_235c2554254305a01f673ece/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.1.1-rel_vp_235c2554254305a01f673ece/signoff-record.md) |
-| 确定性优先政策回答 | `readonly-inquiry-hunan-2025-v0.2.0-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.2.0-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.2.0-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[确定性契约基线](data/eval/readonly-inquiry-v020-deterministic-20270101/eval-run.json)；真实模型基线待费用授权，目标 STAGING 尚未激活 |
-| 政策模型增强覆盖 | `readonly-inquiry-hunan-2025-v0.3.0-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.3.0-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.3.0-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[契约基线](data/eval/readonly-inquiry-v030-contract-20270101/eval-run.json)；真实模型基线待费用授权，目标 STAGING 尚未激活 |
-| 政策模型增强覆盖（自然化措辞） | `readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.3.1-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[契约基线](data/eval/readonly-inquiry-v031-contract-20270101/eval-run.json)、[真实模型 r4](data/eval/readonly-inquiry-20270101-v031-real-r4/eval-run.json)；r4 为 `hard_gate=FAIL`、35/54 通过，不能作为发布或激活证据 |
-| 政策回答 r4 契约修订 | `readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[离线契约基线](data/eval/readonly-inquiry-v032-contract-20270101/eval-run.json)、[真实模型 r1（FAIL）](data/eval/readonly-inquiry-20270101-v032-real-r1/eval-run.json)、[真实模型 r2（机械硬门禁 PASS）](data/eval/readonly-inquiry-20270101-v032-real-r2/eval-run.json)；r2 为 54/54 通过、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`，54 条人工审阅发现的回答范围、重复、文案、顺序和澄清稿问题已修复并通过离线回归，待新真实批次验证，不得用于激活 |
-| 报告解释 | `report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3` | `SIGNED_OFF` | [manifest](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/manifest.json)、[签核记录](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/signoff-record.md) |
-| Agent 轨迹评测 | `agent-trajectory-hunan-2025-v0.1.1` | `SIGNED_OFF` | [manifest](data/golden/agent-trajectory-hunan-2025-v0.1.1/manifest.json)、[签核记录](data/golden/agent-trajectory-hunan-2025-v0.1.1/signoff-record.md) |
-| 历史估计概率 | `history-probability-hunan-2025-v0.1.1` | `SIGNED_OFF` | [manifest](data/golden/history-probability-hunan-2025-v0.1.1/manifest.json)、[签核记录](data/golden/history-probability-hunan-2025-v0.1.1/signoff-record.md) |
-| 招生章程规则抽取 | `charter-rule-extraction-hunan-2025-v0.9.0` | `SIGNED_OFF` | [manifest](data/golden/charter-rule-extraction-hunan-2025-v0.9.0/manifest.json) |
+| 受控只读查询／政策问答（当前 release） | `readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF`；r16 `release_gate=PASS` | [manifest](data/golden/readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/readonly-inquiry-hunan-2025-v0.3.2-rel_vp_aa13c51be91f812b4687276f/signoff-record.md)、[正式 EvalRun](data/eval/readonly-inquiry-20270102-v032-real-r16/eval-run-release-ready.json)、[发布签核](data/eval/readonly-inquiry-20270102-v032-real-r16/release-signoff-readonly.json) |
+| 报告解释（历史 release 基线） | `report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3` | `SIGNED_OFF`；真实基线完成 | [manifest](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/manifest.json)、[签核记录](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/signoff-record.md)、[真实模型基线](data/golden/report-explain-hunan-2025-v0.2.6-rel_vp_844b0bc4a4f485e3f4f9d2b3/real-model-baseline-status.json) |
+| Agent 轨迹（历史签核基线） | `agent-trajectory-hunan-2025-v0.1.1-rel_vp_aa13c51be91f812b4687276f` | `SIGNED_OFF`；r3 `release_gate=PASS` | [manifest](data/golden/agent-trajectory-hunan-2025-v0.1.1-rel_vp_aa13c51be91f812b4687276f/manifest.json)、[签核记录](data/golden/agent-trajectory-hunan-2025-v0.1.1/signoff-record.md)、[EvalRun](data/eval/agent-trajectory-20261230-pilot-r3/eval-run-final.json) |
+| 历史估计概率 | `history-probability-hunan-2025-v0.1.1` | `SIGNED_OFF`；r16 同提交分布门禁 PASS | [manifest](data/golden/history-probability-hunan-2025-v0.1.1/manifest.json)、[签核记录](data/golden/history-probability-hunan-2025-v0.1.1/signoff-record.md)、[分布门禁](data/eval/readonly-inquiry-20270102-v032-real-r16/history-probability-gate-release-ready.json) |
+| 招生章程规则抽取 | `charter-rule-extraction-hunan-2025-v0.10.1` | `SIGNED_OFF`；fixture 52/52、真实模式 51/51 | [manifest](data/golden/charter-rule-extraction-hunan-2025-v0.10.1/manifest.json)、[开发日志 §485](docs/dev-log.md) |
 
 以下材料不得用作当前全系统的权威质量证明：
 
+- 旧版政策问答 `v0.1.1`、`v0.2.0`、`v0.3.0`、`v0.3.1` 及其对应
+  `rel_vp_235c...`／`rel_vp_aa...` 历史基线：保留用于追溯和回归，不是当前
+  v0.3.2 r16 的发布证据；
+- `readonly-inquiry-20270101-v032-real-r1`、`r2`、`r3`～`r15`：保留为不可变
+  迭代与失败证据，不能替代 r16 正式 EvalRun；
 - `evaluation-hunan-2025-v0.2.0-draft`：联合评测仍为 `PENDING_SIGNOFF`；
 - `readonly-inquiry-hunan-2025-v0.3.0-draft`：历史扩充草稿保持
   `PENDING_SIGNOFF`，正式后继为 v0.3.0；草稿本身不能作为签核证据；
@@ -216,9 +244,17 @@ ORCHESTRATOR_TEST_DSN='postgresql://.../orchestrator_test' \
 - 当前验证范围是湖南 2025 新高考 3+1+2 和已裁定院校范围，不代表其他省份、年份或
   全国数据完整。
 - 常规 CI 不调用真实付费模型；真实模型质量由人工授权评测和不可变 EvalRun 证明。
-- 统一端到端可靠性报告、检索 Evidence Precision 和 rerank／Verifier 消融尚未完成。
+- 政策问答 v0.3.2 r16 绑定在提交
+  `8c5158b384c645eddb7c00fa7315c2dbdf532f8c`。此后预算 fail-closed 与报告直接专业
+  列表纯 `FACT` 回答修复已有自动化、PostgreSQL 回归和运行时人工验收，但尚未执行
+  新的完整真实模型批次；不能用 r16 或历史 v0.2.6 基线冒充这些后续修复的全量模型
+  质量证明。
+- 统一可靠性评测报告已完成；检索 Evidence Precision 与 rerank／Verifier 的完整
+  消融对比尚未完成。
 - Playwright 全链路 E2E、真实供应商容量／延迟压测和商业 SLA 尚未实现；当前完整
   压测使用隔离 PostgreSQL、miniredis 和 fake provider。
+- 数据库短暂不可用的端到端恢复时延尚未形成独立 SLO 指标；已有 lease、事务恢复
+  和待对账自动化回归，但不冒充完整灾备演练。
 - 本系统不保证录取，不宣称“零幻觉”或“完整自主 Agent”，也不声称达到商业 SLA。
 
 ## 8. 面试演示顺序
@@ -228,7 +264,8 @@ ORCHESTRATOR_TEST_DSN='postgresql://.../orchestrator_test' \
 1. 说明高利害场景的分工：LLM 做语义，确定性代码做数值和资格；
 2. 展示一个完整 run 的 Jaeger Trace；
 3. 说明 durable checkpoint、lease fencing 和未知费用待对账；
-4. 说明签名评测与 CI 如何阻止回归。
+4. 用[统一评测报告](docs/qa/ai-reliability-report-20270102-zh.md)说明签名评测、
+   运行时压测和 CI 如何阻止回归。
 
 ### 十分钟
 
