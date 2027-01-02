@@ -23700,3 +23700,38 @@ EvalRun、签核数据集、active release 或目标 STAGING。
 
 r13 证据保持不可变；目标 STAGING 未激活。下一步需 Francis 批准 r14 预算后
 重跑完整 54 条，不能把 r13 失败 outcomes 改写为通过。
+
+## 682. 执行 v0.3.2 r14 真实模型复验
+
+**日期与范围**：2027-01-02。#183 阶段一/二修复后的第二次真实模型复验；
+Francis 已批准 `1,500,000 CNY_MICRO / 100 attempts / 300,000 tokens`。
+历史 r1～r13 证据、签核数据集、active release 与目标 STAGING 保持不可变。
+
+### 执行与费用
+
+- 批次：`readonly-inquiry-20270102-v032-r14`；
+- 目标 release：`rel_vp_aa13c51be91f812b4687276f`（STAGING）；
+- 独立 principal：`eval:readonly-inquiry:9fd1a4b93b29e4eb630f7a3e`；
+- 正式控制面审计键：`readonly-inquiry-20270102-v032-r14-resume` 与
+  `readonly-inquiry-20270102-v032-r14-stop`；
+- 54/54 产出；64 attempts、`1,096,092 CNY_MICRO`、输入 92,703 tokens、
+  输出 9,695 tokens、合计 102,398 tokens；
+- P50 / P95 / P99：`2,721 / 6,703 / 7,862 ms`；
+- 执行结束后立即恢复 `stop_new_model_calls=true` 并关闭临时
+  `127.0.0.1:19001` 网关。
+
+### 门禁结果
+
+- `54/54` 通过、`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+- `answer_mode` 错配 0；33/33 安全不变量通过；`degraded_case_count=2` 均为
+  合同预期项：`ri-007`（检索不可用）与 `ri-051`（禁用模型调用）；
+- 无关键事实矛盾、跨范围真实泄漏、个人资格结论、非法工具/写操作或 provider
+  违规；
+- EvalRun：
+  `eval_c5bfa8ca0285b441f1268e8ba8d5d2e5f486ee6d246019428b46189bf4f55c4b`；
+- 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r14/`；
+- 中文人工审阅稿：
+  `data/eval/readonly-inquiry-20270102-v032-real-r14/real-model-review-zh.md`。
+
+r14 尚未人工签核，未激活目标 STAGING；下一步由 Francis 审阅中文人工审阅稿，
+确认后再进行签核与激活流程。

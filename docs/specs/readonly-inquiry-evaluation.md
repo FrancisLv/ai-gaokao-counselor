@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.1 |
-| 状态 | v1.0 已启用；v0.3.2 r12 的 `ri-052`/`ri-055` 已修复，r13 为 `53/54`，唯一 `ri-009` 高校名前缀误判已修复；r1～r12 离线矩阵与 12 个合成变体无意外异常；待批准 r14 真实模型复验，目标 STAGING 不得提前激活 |
+| 状态 | v1.0 已启用；v0.3.2 r14 为 `54/54`、`hard_gate=PASS`，`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；r1～r12 离线矩阵与 12 个合成变体无意外异常；待 Francis 人工审阅签核，目标 STAGING 不得提前激活 |
 | GitHub tracking | [spec #146](https://github.com/FrancisLv/ai-gaokao-counselor/issues/146) · [评测发布 #150](https://github.com/FrancisLv/ai-gaokao-counselor/issues/150) |
 | 上游 | [PRD FR-28](../prd.md)、[Readonly Inquiry Agent Contract](./readonly-inquiry-agent.md)、[Evaluation and SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [Report Explanation Evaluation](./report-explain-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md) |
@@ -816,3 +816,15 @@ data/golden/
     高校仍拒绝；r13 原始回答离线复核与全量回归通过，r13 证据保持不可变；
   - 执行后已恢复 `stop_new_model_calls=true` 并关闭临时 `19001` 网关，
     目标 STAGING 未激活；下一步需批准 r14 复验预算。
+- 2027-01-02 按批准上限执行 v0.3.2 r14：
+  - 54/54 产出，64 attempts、`1,096,092 CNY_MICRO`、102,398 tokens；
+  - P50 / P95 / P99：`2,721 / 6,703 / 7,862 ms`；
+  - `54/54` 通过、`hard_gate=PASS`、`release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+    33/33 安全不变量通过，`answer_mode` 错配 0；
+  - 2 条降级均为预期项：`ri-007`（检索不可用）与 `ri-051`（禁用模型调用）；
+  - EvalRun
+    `eval_c5bfa8ca0285b441f1268e8ba8d5d2e5f486ee6d246019428b46189bf4f55c4b`
+    已持久化；证据位于
+    `data/eval/readonly-inquiry-20270102-v032-real-r14/`；
+  - 执行后已恢复 `stop_new_model_calls=true` 并关闭临时 `19001` 网关；
+    中文审阅稿位于证据目录 `real-model-review-zh.md`，目标 STAGING 保持未激活。

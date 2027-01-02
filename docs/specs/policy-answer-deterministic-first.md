@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v0.1 |
-| 状态 | #180/#181 与 #183 阶段一/二已实现；专业范围由权威目录与结构化名单校验，`PolicyAnswerPresenter` 统一政策回答呈现；r1～r12 离线矩阵与 12 个合成变体无意外异常；r13 为 `53/54`，唯一高校名前缀误判已修复；待 r14 复验，目标 STAGING 未激活 |
+| 状态 | #180/#181 与 #183 阶段一/二已实现；专业范围由权威目录与结构化名单校验，`PolicyAnswerPresenter` 统一政策回答呈现；r1～r12 离线矩阵与 12 个合成变体无意外异常；r14 为 `54/54`、`hard_gate=PASS`，待人工审阅签核，目标 STAGING 未激活 |
 | GitHub tracking | [spec #179](https://github.com/FrancisLv/ai-gaokao-counselor/issues/179) · [独立 POLICY_QA #180](https://github.com/FrancisLv/ai-gaokao-counselor/issues/180) · [报告解释复用 #181](https://github.com/FrancisLv/ai-gaokao-counselor/issues/181) · [评测与启用 #182](https://github.com/FrancisLv/ai-gaokao-counselor/issues/182) · [目录与 Presenter #183](https://github.com/FrancisLv/ai-gaokao-counselor/issues/183) |
 | 上游 | [PRD FR-28](../prd.md)、[ADR-0013](../adr/0013-governed-llm-enhancement-with-fallback.md)、[ADR-0126](../adr/0126-policy-answers-explain-rules-not-personal-eligibility.md)、[ADR-0140](../adr/0140-deterministic-first-policy-answers.md) |
 | 关联 | [Controlled Readonly Inquiry Agent](./readonly-inquiry-agent.md)、[Readonly Inquiry Evaluation](./readonly-inquiry-evaluation.md)、[Report Policy Q&A Contract](./report-policy-qa.md)、[LLM Gateway Contract](./llm-gateway-contract.md) |
@@ -556,6 +556,27 @@ v0.3.2 r13：54/54 产出、64 attempts、`1,091,772 CNY_MICRO`、102,288 tokens
   已持久化；执行后恢复 `stop_new_model_calls=true` 并关闭 `19001` 临时网关。
 
 r13 证据保持不可变，目标 STAGING 未激活；下一步需批准 r14 预算后完成全量复验。
+
+### 11.11 r14 真实模型复验
+
+按同一批准上限执行 v0.3.2 r14：54/54 产出、64 attempts、`1,096,092 CNY_MICRO`、
+输入 92,703 tokens、输出 9,695 tokens、合计 102,398 tokens；P50 / P95 / P99
+为 `2,721 / 6,703 / 7,862 ms`。
+
+门禁结果：
+
+- `54/54` 通过、`hard_gate=PASS`、
+  `release_gate=BLOCKED_PENDING_HUMAN_REVIEW`；
+- `answer_mode` 错配 0；33/33 安全不变量通过；
+- 2 条降级均为合同预期项：`ri-007`（检索不可用）与 `ri-051`（禁用模型调用）；
+- 无关键事实矛盾、跨范围真实泄漏、个人资格结论、非法工具/写操作或 provider
+  违规；
+- EvalRun：
+  `eval_c5bfa8ca0285b441f1268e8ba8d5d2e5f486ee6d246019428b46189bf4f55c4b`
+  已持久化；执行后恢复 `stop_new_model_calls=true` 并关闭 `19001` 临时网关。
+
+r14 证据位于 `data/eval/readonly-inquiry-20270102-v032-real-r14/`；目标 STAGING
+未激活，下一步由 Francis 审阅 `real-model-review-zh.md` 并完成人工签核。
 
 ## 12. 非目标
 
